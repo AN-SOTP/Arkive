@@ -257,6 +257,50 @@ internal static class ZoneViewerChecks
             }
             Check(highlighted == "1", $"The selected parts were not highlighted on the 3D map ({highlighted}).");
             Console.WriteLine("PASS: the 3D Map tab draws the map, and clicking a piece selects its mesh and material, which the map highlights");
+
+            // The map stands still, so it is drawn when something changes and about once a second otherwise.
+            async Task<(int Drawn, int ForChanges)> Frames()
+            {
+                var counts = JsonSerializer.Deserialize<int[]>(await browser.CoreWebView2.ExecuteScriptAsync("arkiveMap.frames()"))!;
+                return (counts[0], counts[1]);
+            }
+            var drawn = await Frames();
+            for (var attempt = 0; attempt < 100 && drawn.ForChanges == 0; attempt++)
+            {
+                await Task.Delay(50);
+                drawn = await Frames();
+            }
+            Check(drawn.ForChanges > 0, "The 3D map never drew a frame for a change.");
+            // The window may still be sending the map a preview of the selection; wait for 2.5 seconds without a change.
+            var rested = drawn;
+            var idle = drawn;
+            for (var attempt = 0; attempt < 6; attempt++)
+            {
+                rested = await Frames();
+                await Task.Delay(2500);
+                idle = await Frames();
+                if (idle.ForChanges == rested.ForChanges) break;
+            }
+            Check(idle.ForChanges == rested.ForChanges && idle.Drawn - rested.Drawn is >= 1 and <= 5,
+                $"A 3D map left alone was drawn {idle.Drawn - rested.Drawn} times in 2.5 seconds, {idle.ForChanges - rested.ForChanges} of them for a change.");
+            await browser.CoreWebView2.ExecuteScriptAsync("arkiveMap.baked(false)");
+            var changed = idle;
+            for (var attempt = 0; attempt < 100 && changed.ForChanges == idle.ForChanges; attempt++)
+            {
+                await Task.Delay(50);
+                changed = await Frames();
+            }
+            Check(changed.ForChanges > idle.ForChanges, "Turning baked lighting off did not draw the 3D map again.");
+            typeof(ZoneViewerWindow).GetMethod("OnMapMessage", BindingFlags.Instance | BindingFlags.NonPublic)!
+                .Invoke(viewer, ["{\"type\":\"pick\",\"mesh\":\"bg_fixture_stone.fixture_rock_sm\"}"]);
+            var selectedAgain = changed;
+            for (var attempt = 0; attempt < 100 && selectedAgain.ForChanges == changed.ForChanges; attempt++)
+            {
+                await Task.Delay(50);
+                selectedAgain = await Frames();
+            }
+            Check(selectedAgain.ForChanges > changed.ForChanges, "Selecting another part did not draw the 3D map again.");
+            Console.WriteLine("PASS: the 3D map is drawn when something changes and about once a second when nothing does");
         }
         finally
         {

@@ -23,6 +23,19 @@ const camera = new THREE.PerspectiveCamera(55, 1, 0.5, 60000);
 const controls = new OrbitControls(camera, canvas);
 controls.enableDamping = true;
 controls.screenSpacePanning = true;
+
+// ---- Drawing on demand: the map stands still, so a frame is drawn when something changed and not sixty times a
+// second. Whatever changes what is on screen calls invalidate(); the camera does so by itself while it moves or
+// settles, and so does anything the user does on the page. See render().
+let dirty = true;
+let lastDrawn = 0;
+let framesDrawn = 0;
+let framesForChanges = 0;
+const invalidate = () => { dirty = true; };
+controls.addEventListener('change', invalidate);
+for (const type of ['input', 'change', 'click', 'keydown', 'pointerdown', 'pointerup', 'wheel'])
+  window.addEventListener(type, invalidate, { capture: true, passive: true });
+canvas.addEventListener('webglcontextrestored', invalidate);
 const ambient = new THREE.HemisphereLight(0xffffff, 0x444444, 1);
 const sun = new THREE.DirectionalLight(0xffffff, 2);
 // The sun casts shadows over the area being looked at (refitted whenever the view is framed).
@@ -351,11 +364,11 @@ box.visible = false;
 scene.add(box);
 
 const bakedCheck = document.getElementById('bakedCheck');
-bakedCheck.addEventListener('change', () => { baked.on.value = bakedCheck.checked ? 1 : 0; });
+bakedCheck.addEventListener('change', () => { baked.on.value = bakedCheck.checked ? 1 : 0; invalidate(); });
 const layerChecks = { sky: document.getElementById('skyCheck'), effect: document.getElementById('effectCheck'), cutscene: document.getElementById('cutsceneCheck') };
 const layerVisible = (layer) => layerChecks[layer]?.checked ?? true;
 for (const check of Object.values(layerChecks))
-  check.addEventListener('change', () => { for (const batch of batches) batch.mesh.visible = layerVisible(batch.layer); });
+  check.addEventListener('change', () => { for (const batch of batches) batch.mesh.visible = layerVisible(batch.layer); invalidate(); });
 
 function resize() {
   const width = Math.max(1, canvas.clientWidth), height = Math.max(1, canvas.clientHeight);
@@ -364,10 +377,16 @@ function resize() {
   target.setSize(Math.floor(width * ratio), Math.floor(height * ratio));
   camera.aspect = width / height;
   camera.updateProjectionMatrix();
+  invalidate();
 }
 window.addEventListener('resize', resize);
 
 async function load(sceneUrl, baseUrl) {
+  try { await loadScene(sceneUrl, baseUrl); }
+  finally { invalidate(); }
+}
+
+async function loadScene(sceneUrl, baseUrl) {
   status.textContent = 'Loading the map…';
   description = await (await fetch(sceneUrl)).json();
   const data = await (await fetch(baseUrl + 'scene.bin')).arrayBuffer();
@@ -523,7 +542,13 @@ async function load(sceneUrl, baseUrl) {
 }
 
 const lutCache = new Map();
+// The lighting changes at once, and again when its cubemap and look-up table have loaded.
 async function applyEnvironment(baseUrl) {
+  invalidate();
+  try { await setEnvironment(baseUrl); }
+  finally { invalidate(); }
+}
+async function setEnvironment(baseUrl) {
   const plain = environmentSelect.value === 'plain';
   const environment = description.environments[plain ? description.environment : Number(environmentSelect.value)];
   const u = finish.uniforms;
@@ -582,6 +607,7 @@ arenaSelect.addEventListener('change', () => goToArena(Number(arenaSelect.value)
 function goToArena(index) {
   const arena = description.arenas?.[index];
   if (!arena) { frame(); return Promise.resolve(); }
+  invalidate();
   currentArena = index;
   restorePieces();
   showSkiesNear(new THREE.Vector3(...arena.centre), Math.max(1500, arena.size * 4));
@@ -602,6 +628,7 @@ function showSkiesNear(centre, reach) {
       batch.mesh.setMatrixAt(index, !any || near(batch.matrices, index) ? matrix.fromArray(batch.matrices, index * 16) : hidden);
     batch.mesh.instanceMatrix.needsUpdate = true;
   }
+  invalidate();
 }
 
 // ---- The game's camera: Lost Ark looks down at the player from a fixed angle, and anything higher than the
@@ -680,6 +707,7 @@ function gameView(arena) {
   renderer.clippingPlanes = [new THREE.Plane(new THREE.Vector3(0, -1, 0), target.y + distance * Math.sin(-pitch) - 2)];
   placeSkies(true);
   hideOccluders(target);
+  invalidate();
 }
 gameCheck.addEventListener('change', () => goToArena(currentArena));
 
@@ -715,6 +743,7 @@ function look(bounds) {
   camera.far = Math.max(40000, size * 40);
   camera.updateProjectionMatrix();
   controls.update();
+  invalidate();
 }
 
 // ---- Selection ----
@@ -736,12 +765,14 @@ function applySelection() {
     const on = matches(info.materialKey) || info.layers.some(matches);
     tile.material.emissive?.set(on ? 0x1a1206 : 0x000000);
   }
+  invalidate();
 }
 
 let down = null;
 canvas.addEventListener('pointerdown', (event) => { down = { x: event.clientX, y: event.clientY }; });
 canvas.addEventListener('pointerup', (event) => {
   if (!down || Math.hypot(event.clientX - down.x, event.clientY - down.y) > 4 || event.button !== 0) return;
+  invalidate();
   const rect = canvas.getBoundingClientRect();
   const pointer = new THREE.Vector2(((event.clientX - rect.left) / rect.width) * 2 - 1, -((event.clientY - rect.top) / rect.height) * 2 + 1);
   const raycaster = new THREE.Raycaster();
@@ -791,10 +822,12 @@ function applyTint(keys, tint) {
     const whole = chosen.has(info.materialKey);
     info.uniforms.layerTinted.value = info.uniforms.layerTinted.value.map((_, index) => whole || (info.layers[index] && chosen.has(info.layers[index])) ? 1 : 0);
   }
+  invalidate();
 }
 
 host?.addEventListener('message', (event) => {
   const message = event.data;
+  invalidate();
   if (message.type === 'load') {
     base = message.base;
     load(message.scene, message.base).catch((error) => { status.textContent = 'The map could not be drawn: ' + error.message; post({ type: 'error', message: String(error) }); });
@@ -831,14 +864,27 @@ window.arkiveMap = {
     bakedCheck.checked = on; baked.on.value = on ? 1 : 0;
     if (strength !== undefined) baked.strength.value = strength;
     if (gamma !== undefined) baked.gamma.value = gamma;
+    invalidate();
     return bakedCopies.size;
   },
+  // Frames drawn so far, and how many of them because something changed: a map left alone is drawn about once a
+  // second, and none of those frames is for a change.
+  frames() { return [framesDrawn, framesForChanges]; },
   pick(x, y) { canvas.dispatchEvent(new PointerEvent('pointerdown', { clientX: x, clientY: y, button: 0 })); canvas.dispatchEvent(new PointerEvent('pointerup', { clientX: x, clientY: y, button: 0 })); },
 };
 
 function render() {
   requestAnimationFrame(render);
+  // Moves the camera while a turn or a zoom is still settling, which marks the picture as changed.
   controls.update();
+  // A frame costs a 4096 shadow map and a multisampled scene, so one is drawn only when something changed, and
+  // once a second regardless so that nothing that slipped past invalidate() leaves a stale picture for long.
+  const now = performance.now();
+  if (!dirty && now - lastDrawn < 1000) return;
+  framesDrawn++;
+  if (dirty) framesForChanges++;
+  dirty = false;
+  lastDrawn = now;
   renderer.setRenderTarget(target);
   const clipping = renderer.clippingPlanes;
   renderer.clippingPlanes = [];
