@@ -577,6 +577,7 @@ public partial class MainWindow : Window
         Log($"Modified-UPKs mesh deployment started: restore={restore}, modId={preflight.Bundle.ModId}, " +
             $"target={preflight.TargetPath}, targetSha={preflight.CurrentTargetSha256}, " +
             $"payload={preflight.PayloadPath}, backup={preflight.BackupPath}. User confirmed operation.");
+        _skeletalMeshDeploymentWrites++;
         try
         {
             var result = restore
@@ -615,6 +616,7 @@ public partial class MainWindow : Window
         }
         finally
         {
+            _skeletalMeshDeploymentWrites--;
             _skeletalMeshDeploymentBusy = false;
             await RefreshModifiedMeshUpksAsync("mesh deployment completed", row.Entry.Manifest.EditId);
             await RefreshGuidedTextureModsAsync("mesh deployment changed target");

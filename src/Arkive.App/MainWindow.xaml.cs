@@ -142,6 +142,11 @@ public partial class MainWindow : Window
     private IReadOnlyList<SkeletalMeshEditWorkspaceEntry> _skeletalMeshEditedGlbs = [];
     private bool _skeletalMeshEditableWorkspaceBusy;
     private bool _skeletalMeshDeploymentBusy;
+    /// <summary>
+    /// Mesh mod prepare, install and restore runs in flight. A status refresh clears the busy flag above whoever set
+    /// it; it never touches this count.
+    /// </summary>
+    private int _skeletalMeshDeploymentWrites;
     private int _skeletalMeshDeploymentRefreshVersion;
     private CancellationTokenSource? _skeletalMeshDeploymentCancellation;
     private ModDeploymentInspection? _selectedSkeletalMeshDeploymentInspection;

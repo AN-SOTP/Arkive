@@ -268,6 +268,7 @@ internal static class Program
             Capture(window, screenshotDirectory, "mods.png");
         }
         BannerHeaderChecks.Verify();
+        await CloseGuardChecks.VerifyAsync(window);
         window.Close();
         await UntilAsync(() => !window.IsVisible);
         await ReadyCheckedChecks.VerifyAsync(root, CreateWindow);

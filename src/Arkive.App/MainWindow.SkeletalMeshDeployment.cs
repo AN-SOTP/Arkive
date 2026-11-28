@@ -334,6 +334,7 @@ public partial class MainWindow : Window
         SkeletalMeshDeploymentStatusText.Text = "Preparing bundle: revalidating source, staged UPK, UModel export, and backup capacity...";
         Log($"Mesh mod-bundle preparation started: editId={edit.Entry.Manifest.EditId}, " +
             $"stagedManifest={edit.StagedUpkManifestPath}, output={edit.MeshDeploymentDirectory}.");
+        _skeletalMeshDeploymentWrites++;
         try
         {
             var result = await _meshModBundleService.BuildAsync(
@@ -373,6 +374,7 @@ public partial class MainWindow : Window
         }
         finally
         {
+            _skeletalMeshDeploymentWrites--;
             _skeletalMeshDeploymentBusy = false;
             DisplayEditedSkeletalMeshesForSelectedExport(edit.Entry.Manifest.EditId);
             await RefreshModifiedMeshUpksAsync(
@@ -425,6 +427,7 @@ public partial class MainWindow : Window
             $"targetSha={preflight.CurrentTargetSha256}, payload={preflight.PayloadPath}, " +
             $"payloadSha={preflight.Bundle.PayloadSha256}, backup={preflight.BackupPath}. " +
             "User confirmed the on-disk package replacement.");
+        _skeletalMeshDeploymentWrites++;
         try
         {
             var result = await _modDeploymentService.InstallAsync(request);
@@ -454,6 +457,7 @@ public partial class MainWindow : Window
         }
         finally
         {
+            _skeletalMeshDeploymentWrites--;
             _skeletalMeshDeploymentBusy = false;
             await RefreshSelectedSkeletalMeshDeploymentAsync("mesh install completed");
             await RefreshModifiedMeshUpksAsync("mesh install completed", edit.Entry.Manifest.EditId);
@@ -503,6 +507,7 @@ public partial class MainWindow : Window
             $"bundle={preflight.BundleManifestPath}, target={preflight.TargetPath}, " +
             $"targetSha={preflight.CurrentTargetSha256}, backup={preflight.BackupPath}. " +
             "User confirmed the on-disk package restoration.");
+        _skeletalMeshDeploymentWrites++;
         try
         {
             var result = await _modDeploymentService.RestoreAsync(request);
@@ -531,6 +536,7 @@ public partial class MainWindow : Window
         }
         finally
         {
+            _skeletalMeshDeploymentWrites--;
             _skeletalMeshDeploymentBusy = false;
             await RefreshSelectedSkeletalMeshDeploymentAsync("mesh restore completed");
             await RefreshModifiedMeshUpksAsync("mesh restore completed", edit.Entry.Manifest.EditId);

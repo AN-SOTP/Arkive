@@ -464,9 +464,19 @@ public partial class MainWindow : Window
         }
     }
 
+    /// <summary>
+    /// True while Arkive writes files: mods, working files, mesh and static-mesh workspaces, the game's packages or
+    /// its login screen, the game database, or an update download. The window does not close until it is over.
+    /// </summary>
+    private bool FileWritingWorkInProgress =>
+        _applicationUpdateDownloading || _authoringBusy || _modLibraryBusy || _guidedTextureModInProgress || _modSetBusy ||
+        _databaseBuildCancellation is not null ||
+        _skeletalMeshDeploymentBusy || _skeletalMeshDeploymentWrites > 0 || _skeletalMeshEditableWorkspaceBusy ||
+        _staticMeshWorkspaceBusy || _proportionBusy || _loginScreenBusy;
+
     protected override async void OnClosing(System.ComponentModel.CancelEventArgs e)
     {
-        if (_applicationUpdateDownloading || _authoringBusy || _modLibraryBusy || _guidedTextureModInProgress || _modSetBusy || _databaseBuildCancellation is not null)
+        if (FileWritingWorkInProgress)
         {
             e.Cancel = true;
             StatusText.Text = "Finish or cancel the current operation before closing Arkive.";
