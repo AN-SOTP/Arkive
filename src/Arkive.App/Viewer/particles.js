@@ -34,40 +34,64 @@ const MULTIPLIERS = [
 const assets = new EffectAssets();
 // Exposed for Arkive's tests.
 const state = window.arkiveParticles = {
-  model: null, effect: null, playing: true, speed: 1, loop: true, last: 0, frames: 0, recipe: defaultRecipe(), assets,
+  model: null, effect: null, playing: true, speed: 1, loop: true, last: 0, frames: 0, drawn: 0, recipe: defaultRecipe(), assets,
   get emitters() { return this.effect?.emitters ?? []; },
   get time() { return this.effect?.time ?? 0; },
 };
 state.view = { renderer, camera, controls };
 
+// ---- Drawing ----
+// While the effect plays, every frame is new. Paused (or with nothing loaded) a frame is drawn only when something
+// changed: whatever changes the picture calls invalidate(), and so does anything the user does and anything the
+// host sends. A paused picture is also drawn once a second regardless, so nothing that slips past leaves it stale.
+let dirty = true;
+let lastDrawn = 0;
+const invalidate = () => { dirty = true; };
+controls.addEventListener('change', invalidate);
+for (const type of ['input', 'change', 'click', 'keydown', 'pointerdown', 'pointerup', 'wheel'])
+  window.addEventListener(type, invalidate, { capture: true, passive: true });
+renderer.domElement.addEventListener('webglcontextrestored', invalidate);
+// Textures and meshes arrive after the effect that uses them is on screen, and shaders that fail are replaced.
+assets.listeners.add(invalidate);
+THREE.DefaultLoadingManager.onProgress = invalidate;
+THREE.DefaultLoadingManager.onLoad = invalidate;
+THREE.DefaultLoadingManager.onError = invalidate;
+
 // ---- Playback ----
-function restart() { state.effect?.reset(); }
+function restart() { state.effect?.reset(); invalidate(); }
 
 function tick(now) {
   const dt = state.last ? Math.min(0.05, (now - state.last) / 1000) : 0;
   state.last = now;
   const effect = state.effect;
-  if (effect && state.playing) {
+  const playing = !!effect && state.playing;
+  if (playing) {
     effect.update(dt * state.speed);
     if (state.loop && effect.time > effect.finishedAt && !effect.alive) restart();
   }
-  effect?.write();
   if (effect && ++state.frames % 30 === 1) assets.checkPrograms(renderer, [effect]);
-  $('timeText').textContent = effect ? `${effect.time.toFixed(2)} s · ${effect.particleCount} particles` : '';
-  resize();
-  renderer.render(scene, camera);
-  effectsPass.render(scene, camera);
+  if (resize()) invalidate();
+  if (playing || dirty || now - lastDrawn >= 1000) {
+    dirty = false;
+    lastDrawn = now;
+    state.drawn++;
+    effect?.write();
+    $('timeText').textContent = effect ? `${effect.time.toFixed(2)} s · ${effect.particleCount} particles` : '';
+    renderer.render(scene, camera);
+    effectsPass.render(scene, camera);
+  }
   requestAnimationFrame(tick);
 }
 
+// True when the canvas changed size.
 function resize() {
   const canvas = renderer.domElement;
   const width = canvas.clientWidth, height = canvas.clientHeight;
-  if (canvas.width !== Math.floor(width * renderer.getPixelRatio()) || canvas.height !== Math.floor(height * renderer.getPixelRatio())) {
-    renderer.setSize(width, height, false);
-    camera.aspect = width / Math.max(1, height);
-    camera.updateProjectionMatrix();
-  }
+  if (canvas.width === Math.floor(width * renderer.getPixelRatio()) && canvas.height === Math.floor(height * renderer.getPixelRatio())) return false;
+  renderer.setSize(width, height, false);
+  camera.aspect = width / Math.max(1, height);
+  camera.updateProjectionMatrix();
+  return true;
 }
 
 function focus() {
@@ -83,6 +107,7 @@ function focus() {
   controls.target.copy(center);
   camera.position.copy(center).addScaledVector(direction, radius * 2.6);
   controls.update();
+  invalidate();
 }
 
 // ---- Controls ----
@@ -129,6 +154,7 @@ function recipeChanged() {
   refreshOutputs();
   state.recipe = readRecipe();
   state.effect?.applyRecipe(state.recipe);
+  invalidate();
   post({ type: 'recipe', recipe: state.recipe });
 }
 
@@ -206,6 +232,7 @@ function load(message) {
 
 host?.addEventListener('message', (event) => {
   const message = event.data;
+  invalidate();
   if (message?.type === 'load') load(message);
   else if (message?.type === 'textures') assets.add({ textures: message.items, meshes: message.meshes, prelude: message.prelude });
   else if (message?.type === 'status') $('status').textContent = message.text;
