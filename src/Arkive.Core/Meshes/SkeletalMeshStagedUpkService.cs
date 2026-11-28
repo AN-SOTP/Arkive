@@ -1491,32 +1491,14 @@ public sealed partial class SkeletalMeshStagedUpkService
         ReadOnlySpan<byte> output,
         int serialOffset,
         int serialSize,
-        IReadOnlyList<(long Offset, int Size)> metadataRanges)
-    {
-        if (source.Length != output.Length) return false;
-        for (var index = 0; index < source.Length; index++)
-        {
-            if (index >= serialOffset && index < serialOffset + serialSize) continue;
-            if (metadataRanges.Any(range => index >= range.Offset && index < range.Offset + range.Size)) continue;
-            if (source[index] != output[index]) return false;
-        }
-        return true;
-    }
+        IReadOnlyList<(long Offset, int Size)> metadataRanges) =>
+        LogicalByteComparison.UnrelatedBytesIdentical(source, output, serialOffset, serialSize, metadataRanges);
 
     private static bool VerifyRetainedSourceBytes(
         ReadOnlySpan<byte> source,
         ReadOnlySpan<byte> output,
-        IReadOnlyList<(long Offset, int Size)> metadataRanges)
-    {
-        if (output.Length < source.Length) return false;
-        for (var index = 0; index < source.Length; index++)
-        {
-            if (metadataRanges.Any(range =>
-                    index >= range.Offset && index < range.Offset + range.Size)) continue;
-            if (source[index] != output[index]) return false;
-        }
-        return true;
-    }
+        IReadOnlyList<(long Offset, int Size)> metadataRanges) =>
+        LogicalByteComparison.RetainedSourceBytesIdentical(source, output, metadataRanges);
 
     private static IReadOnlyList<RawExportLayout> ReadExportTableLayouts(
         byte[] logical,

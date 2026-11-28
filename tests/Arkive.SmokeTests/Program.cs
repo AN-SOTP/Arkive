@@ -4,6 +4,7 @@ var failures = new List<string>();
 IReadOnlyList<IReadOnlyList<SmokeTestCase>> groups =
 [
     PackageArchiveSmokeTests.Cases,
+    ByteComparisonSmokeTests.Cases,
     MeshSmokeTests.Cases,
     MeshRecordSmokeTests.Cases,
     ViewerSmokeTests.Cases,

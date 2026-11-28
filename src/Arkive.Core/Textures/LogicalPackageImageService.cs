@@ -510,18 +510,13 @@ public sealed class LogicalPackageImageService
             source.ReadExactly(sourceBuffer.AsSpan(0, count));
             await image.ReadExactlyAsync(imageBuffer.AsMemory(0, count), cancellationToken)
                 .ConfigureAwait(false);
-            for (var index = 0; index < count; index++)
+            var logicalOffset = LogicalByteComparison.FirstDifferenceFromPlan(
+                sourceBuffer.AsSpan(0, count), imageBuffer.AsSpan(0, count), position, patchBytes);
+            if (logicalOffset >= 0)
             {
-                var logicalOffset = position + index;
-                var expected = patchBytes.TryGetValue(logicalOffset, out var patched)
-                    ? patched
-                    : sourceBuffer[index];
-                if (imageBuffer[index] != expected)
-                {
-                    Refuse(
-                        "LPI026",
-                        $"Logical image differs from the audited plan at 0x{logicalOffset:X}.");
-                }
+                Refuse(
+                    "LPI026",
+                    $"Logical image differs from the audited plan at 0x{logicalOffset:X}.");
             }
             position += count;
         }
