@@ -1,3 +1,4 @@
+using System.Buffers;
 using System.Buffers.Binary;
 using System.Security.Cryptography;
 using Arkive.Core.Compression;
@@ -214,17 +215,30 @@ public sealed class LogicalPackageStream : Stream
         }
 
         var chunk = _summary.CompressedChunks[chunkIndex];
-        var physical = new byte[checked((int)chunk.CompressedSize)];
-        ReadPhysical(chunk.CompressedOffset, physical);
+        var physicalSize = checked((int)chunk.CompressedSize);
 
+        // The chunk held until now is let go before its buffer is written again: a read that fails leaves no chunk
+        // remembered, never a half-written one.
+        _cachedChunkIndex = -1;
         byte[] decoded;
         if (chunk.LostArkFlags == 0 && chunk.CompressedSize == chunk.UncompressedSize)
         {
-            decoded = physical;
+            decoded = ChunkBuffer(physicalSize);
+            ReadPhysical(chunk.CompressedOffset, decoded);
         }
         else
         {
-            decoded = DecodeCompressedChunk(chunk, physical);
+            // The stored bytes are only needed while they are decoded, so their buffer is borrowed.
+            var physical = ArrayPool<byte>.Shared.Rent(physicalSize);
+            try
+            {
+                ReadPhysical(chunk.CompressedOffset, physical.AsSpan(0, physicalSize));
+                decoded = DecodeCompressedChunk(chunk, physical.AsSpan(0, physicalSize));
+            }
+            finally
+            {
+                ArrayPool<byte>.Shared.Return(physical);
+            }
         }
 
         if (decoded.Length != chunk.UncompressedSize)
@@ -239,7 +253,15 @@ public sealed class LogicalPackageStream : Stream
         return decoded;
     }
 
-    private byte[] DecodeCompressedChunk(CompressedChunk chunk, ReadOnlySpan<byte> physical)
+    /// <summary>
+    /// A buffer for a decoded chunk: the one the last chunk was held in when it has the right size (a package's
+    /// chunks mostly share one size), otherwise a new one. The buffer never leaves this stream.
+    /// </summary>
+    private byte[] ChunkBuffer(int size) =>
+        _cachedChunk is { } held && held.Length == size ? held : new byte[size];
+
+    /// <summary>Decodes a compressed chunk. Protected blocks are unprotected in place, in <paramref name="physical"/>.</summary>
+    private byte[] DecodeCompressedChunk(CompressedChunk chunk, Span<byte> physical)
     {
         var cursor = 0;
         var tag = ReadUInt32(physical, ref cursor, "compressed chunk tag");
@@ -307,12 +329,13 @@ public sealed class LogicalPackageStream : Stream
             throw new PackageFormatException("Compressed chunk payload is truncated.");
         }
 
-        var output = new byte[summaryUncompressedSize];
+        var output = ChunkBuffer(summaryUncompressedSize);
         var outputOffset = 0;
         for (var blockIndex = 0; blockIndex < blocks.Count; blockIndex++)
         {
             var block = blocks[blockIndex];
-            var compressed = physical.Slice(cursor, block.CompressedSize).ToArray();
+            var compressed = physical.Slice(cursor, block.CompressedSize);
+            var uncompressed = output.AsSpan(outputOffset, block.UncompressedSize);
             cursor += block.CompressedSize;
 
             if (chunk.LostArkFlags == 1)
@@ -331,17 +354,17 @@ public sealed class LogicalPackageStream : Stream
                     compressed);
             }
 
-            byte[] uncompressed;
             try
             {
                 // Every block of a compressed chunk is LZ4, also one whose stream is exactly as long as its data (the
                 // game's own packages have them). Only Arkive 0.4.1 and earlier wrote blocks that did not shrink as raw
                 // bytes; those are the equal-size blocks that are not LZ4.
-                uncompressed = Lz4BlockDecoder.Decode(compressed, block.UncompressedSize);
+                Lz4BlockDecoder.Decode(compressed, uncompressed);
             }
             catch (InvalidDataException) when (block.CompressedSize == block.UncompressedSize)
             {
-                uncompressed = compressed;
+                // Whatever the refused decode wrote is replaced by the block's own bytes.
+                compressed.CopyTo(uncompressed);
             }
             catch (InvalidDataException exception)
             {
@@ -351,8 +374,7 @@ public sealed class LogicalPackageStream : Stream
                     exception);
             }
 
-            uncompressed.CopyTo(output, outputOffset);
-            outputOffset += uncompressed.Length;
+            outputOffset += block.UncompressedSize;
         }
 
         return output;
@@ -386,5 +408,5 @@ public sealed class LogicalPackageStream : Stream
         }
     }
 
-    private sealed record BlockDescriptor(int CompressedSize, int UncompressedSize);
+    private readonly record struct BlockDescriptor(int CompressedSize, int UncompressedSize);
 }
