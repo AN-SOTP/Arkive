@@ -32,6 +32,7 @@ public partial class ModelViewerWindow : Window
     private readonly DispatcherTimer _refreshTimer;
     private string? _pendingLoadMessage;
     private bool _pageReady;
+    private bool _browserClosed;
     private CancellationTokenSource? _loading;
     private TaskCompletionSource<bool> _sceneLoaded = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private BakeJob? _bake;
@@ -93,8 +94,18 @@ public partial class ModelViewerWindow : Window
             _loading?.Cancel();
             _refreshTimer.Stop();
             StopWatching();
+            // Nothing reaches the page from here on, so a bake or a load still waiting for it ends now.
+            _browserClosed = true;
+            _skillLoading?.Cancel();
+            _bake?.Completion.TrySetCanceled();
+            _sceneLoaded.TrySetCanceled();
+            // Ends the viewer's browser processes, which otherwise live until Arkive closes.
+            Browser.Dispose();
         };
     }
+
+    /// <summary>The page's browser; null before it has started and once the window has closed.</summary>
+    private CoreWebView2? PageBrowser => _browserClosed ? null : Browser.CoreWebView2;
 
     /// <summary>
     /// Shows an object as the game files have it and, when <paramref name="edits"/> is given, with a mod's
@@ -132,7 +143,7 @@ public partial class ModelViewerWindow : Window
             _log($"Model viewer scene ready: object={request.ObjectName}, cached={result.FromCache}, " +
                  $"geometry={result.Scene.GeometrySource}, lods={result.Scene.Lods.Count}, " +
                  $"materials={result.Scene.Materials.Count}, seconds={result.Scene.PreparationSeconds}.");
-            if (_pageReady) Browser.CoreWebView2.PostWebMessageAsJson(message);
+            if (_pageReady) PageBrowser?.PostWebMessageAsJson(message);
             else _pendingLoadMessage = message;
             if (!keepView) _ = OfferAnimationsAsync(request, loading.Token);
             if (!keepView) _ = OfferSkillsAsync(request, loading.Token);
@@ -322,6 +333,10 @@ public partial class ModelViewerWindow : Window
             _log($"Model viewer baked {textures.Count} texture(s) to {directory}.");
             System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(directory) { UseShellExecute = true });
         }
+        catch (OperationCanceledException) when (_browserClosed)
+        {
+            // The window closed while baking; there is no window left to report to.
+        }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or TimeoutException
                                               or OperationCanceledException)
         {
@@ -335,8 +350,9 @@ public partial class ModelViewerWindow : Window
         {
             Directory.CreateDirectory(_webViewDataFolder);
             var environment = await CoreWebView2Environment.CreateAsync(null, _webViewDataFolder);
+            if (_browserClosed) return;
             await Browser.EnsureCoreWebView2Async(environment);
-            var core = Browser.CoreWebView2;
+            if (PageBrowser is not { } core) return;
             core.Settings.AreDevToolsEnabled = false;
             core.Settings.AreDefaultContextMenusEnabled = false;
             core.Settings.IsStatusBarEnabled = false;
@@ -354,6 +370,11 @@ public partial class ModelViewerWindow : Window
             core.WebMessageReceived += OnWebMessage;
             core.NewWindowRequested += (_, args) => args.Handled = true;
             core.Navigate($"https://{ViewerHost}/index.html");
+        }
+        catch (Exception exception) when (_browserClosed && exception is ObjectDisposedException or InvalidOperationException
+                                              or COMException or OperationCanceledException)
+        {
+            // The window closed while its browser was starting.
         }
         catch (Exception exception) when (exception is WebView2RuntimeNotFoundException or COMException or IOException
                                               or UnauthorizedAccessException)
@@ -380,7 +401,7 @@ public partial class ModelViewerWindow : Window
                 _ = OfferEnvironmentsAsync();
                 if (_pendingLoadMessage is not null)
                 {
-                    Browser.CoreWebView2.PostWebMessageAsJson(_pendingLoadMessage);
+                    PageBrowser?.PostWebMessageAsJson(_pendingLoadMessage);
                     _pendingLoadMessage = null;
                 }
                 else if (_request is not null) Post(new { type = "progress", text = $"Preparing {_request.ObjectName}…" });
@@ -433,7 +454,7 @@ public partial class ModelViewerWindow : Window
 
     private void Post(object message)
     {
-        if (_pageReady) Browser.CoreWebView2.PostWebMessageAsJson(JsonSerializer.Serialize(message));
+        if (_pageReady) PageBrowser?.PostWebMessageAsJson(JsonSerializer.Serialize(message));
     }
 
     private void OpenInUmodel()

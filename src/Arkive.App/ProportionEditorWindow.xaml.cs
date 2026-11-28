@@ -72,9 +72,11 @@ public partial class ProportionEditorWindow : Window
 
     private void Post(object message)
     {
-        if (Browser.CoreWebView2 is not null)
-            Browser.CoreWebView2.PostWebMessageAsJson(JsonSerializer.Serialize(message, new JsonSerializerOptions(JsonSerializerDefaults.Web)));
+        PageBrowser?.PostWebMessageAsJson(JsonSerializer.Serialize(message, new JsonSerializerOptions(JsonSerializerDefaults.Web)));
     }
+
+    /// <summary>The page's browser; null before it has started and once the window has closed.</summary>
+    private CoreWebView2? PageBrowser => _closing.IsCancellationRequested ? null : Browser.CoreWebView2;
     private bool _loadingPresets;
 
     // The preset box also offers the outfit as the game has it, and a way back to the sliders it replaced.
@@ -118,6 +120,8 @@ public partial class ProportionEditorWindow : Window
         Closed += (_, _) =>
         {
             _closing.Cancel();
+            // Ends the editor's browser processes, which otherwise live until Arkive closes and hold its work folder.
+            Browser.Dispose();
             if (_workDirectory is not null)
                 try { Directory.Delete(_workDirectory, recursive: true); }
                 catch (Exception exception) when (exception is IOException or UnauthorizedAccessException) { }
@@ -171,7 +175,7 @@ public partial class ProportionEditorWindow : Window
             Directory.CreateDirectory(_workDirectory);
             var combined = BodyProportionSceneCombiner.Combine(scenes, root);
             await _pageReady.Task.WaitAsync(token);
-            Browser.CoreWebView2.PostWebMessageAsJson(
+            PageBrowser?.PostWebMessageAsJson(
                 $"{{\"type\":\"load\",\"theme\":\"{_theme}\",\"keepView\":false,\"hasEdits\":false," +
                 $"\"baseUrl\":\"https://{SceneHost}/\",\"scene\":{combined.SceneJson}}}");
             await _sceneLoaded.Task.WaitAsync(TimeSpan.FromMinutes(5), token);
@@ -462,8 +466,9 @@ public partial class ProportionEditorWindow : Window
         {
             Directory.CreateDirectory(_webViewDataFolder);
             var environment = await CoreWebView2Environment.CreateAsync(null, _webViewDataFolder);
+            if (_closing.IsCancellationRequested) return false;
             await Browser.EnsureCoreWebView2Async(environment);
-            var core = Browser.CoreWebView2;
+            if (PageBrowser is not { } core) return false;
             core.Settings.AreDevToolsEnabled = false;
             core.Settings.AreDefaultContextMenusEnabled = false;
             core.Settings.IsStatusBarEnabled = false;
@@ -476,6 +481,12 @@ public partial class ProportionEditorWindow : Window
             core.NewWindowRequested += (_, args) => args.Handled = true;
             core.Navigate($"https://{ViewerHost}/index.html");
             return true;
+        }
+        catch (Exception exception) when (_closing.IsCancellationRequested && exception is ObjectDisposedException
+                                              or InvalidOperationException or COMException or OperationCanceledException)
+        {
+            // The window closed while its browser was starting.
+            return false;
         }
         catch (Exception exception) when (exception is WebView2RuntimeNotFoundException or COMException or IOException
                                               or UnauthorizedAccessException)

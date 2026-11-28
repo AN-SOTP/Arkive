@@ -76,7 +76,7 @@ public partial class ModelViewerWindow
 
     private void PostSkill(object message)
     {
-        if (_pageReady) Browser.CoreWebView2.PostWebMessageAsJson(JsonSerializer.Serialize(message, SkillJson));
+        if (_pageReady) PageBrowser?.PostWebMessageAsJson(JsonSerializer.Serialize(message, SkillJson));
     }
 
     private async Task OfferSkillsAsync(ModelViewerRequest request, CancellationToken cancellationToken)
@@ -129,7 +129,7 @@ public partial class ModelViewerWindow
             if (playback.SceneJson is { } sceneJson && sceneJson != _skillScene)
             {
                 if (_sceneLoaded.Task.IsCompleted) _sceneLoaded = new(TaskCreationOptions.RunContinuationsAsynchronously);
-                Browser.CoreWebView2.PostWebMessageAsJson(
+                PageBrowser?.PostWebMessageAsJson(
                     $"{{\"type\":\"load\",\"theme\":\"{_theme}\",\"keepView\":true,\"skillScene\":true,\"hasEdits\":{(edits is { IsEmpty: false } ? "true" : "false")}," +
                     $"\"remember\":{(RememberViewSettings ? "true" : "false")}," +
                     $"\"baseUrl\":\"https://{SceneHost}/\",\"scene\":{sceneJson}}}");

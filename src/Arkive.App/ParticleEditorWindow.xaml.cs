@@ -75,8 +75,16 @@ public partial class ParticleEditorWindow : Window
         SaveButton.Visibility = save is null ? Visibility.Collapsed : Visibility.Visible;
         SourceInitialized += (_, _) => AppearanceManager.ApplyWindowChrome(this, effectiveTheme);
         Loaded += async (_, _) => await StartAsync();
-        Closed += (_, _) => _closing.Cancel();
+        Closed += (_, _) =>
+        {
+            _closing.Cancel();
+            // Ends the editor's browser processes, which otherwise live until Arkive closes.
+            Browser.Dispose();
+        };
     }
+
+    /// <summary>The page's browser; null before it has started and once the window has closed.</summary>
+    private CoreWebView2? PageBrowser => _closing.IsCancellationRequested ? null : Browser.CoreWebView2;
 
     /// <summary>The settings shown in the window.</summary>
     public ParticleEffectRecipe Recipe { get; private set; }
@@ -85,7 +93,7 @@ public partial class ParticleEditorWindow : Window
 
     private void Post(object message)
     {
-        if (Browser.CoreWebView2 is not null) Browser.CoreWebView2.PostWebMessageAsJson(JsonSerializer.Serialize(message, Json));
+        PageBrowser?.PostWebMessageAsJson(JsonSerializer.Serialize(message, Json));
     }
 
     /// <summary>Each game package's file by its alias, for modules the effect shares with effects in other packages.</summary>
@@ -167,8 +175,9 @@ public partial class ParticleEditorWindow : Window
             Directory.CreateDirectory(_webViewDataFolder);
             Directory.CreateDirectory(_textureRoot);
             var environment = await CoreWebView2Environment.CreateAsync(null, _webViewDataFolder);
+            if (_closing.IsCancellationRequested) return false;
             await Browser.EnsureCoreWebView2Async(environment);
-            var core = Browser.CoreWebView2;
+            if (PageBrowser is not { } core) return false;
             core.Settings.AreDevToolsEnabled = false;
             core.Settings.AreDefaultContextMenusEnabled = false;
             core.Settings.IsStatusBarEnabled = false;
@@ -180,6 +189,12 @@ public partial class ParticleEditorWindow : Window
             core.NewWindowRequested += (_, args) => args.Handled = true;
             core.Navigate($"https://{ViewerHost}/particles.html");
             return true;
+        }
+        catch (Exception exception) when (_closing.IsCancellationRequested && exception is ObjectDisposedException
+                                              or InvalidOperationException or COMException or OperationCanceledException)
+        {
+            // The window closed while its browser was starting.
+            return false;
         }
         catch (Exception exception) when (exception is WebView2RuntimeNotFoundException or COMException or IOException
                                               or UnauthorizedAccessException)
