@@ -382,6 +382,8 @@ internal static class TextureSmokeTests
         const int cacheOffset = 4096;
         var cache = new byte[cacheOffset + stored.Length + 64];
         stored.CopyTo(cache, cacheOffset);
+        // Looked for before it exists: the miss must not be remembered once the file is there.
+        Assert(TextureFileCache.Locate(path, "testcache") is null, "a texture file cache was found before it existed");
         File.WriteAllBytes(Path.Combine(root, "testcache.tfc"), cache);
         var streamedMip = mip with
         {

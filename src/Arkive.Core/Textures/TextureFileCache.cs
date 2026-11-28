@@ -15,7 +15,8 @@ public static class TextureFileCache
 {
     public const uint SeparateFileFlag = 0x1;
     private const string CacheNameProperty = "TextureFileCacheName";
-    private static readonly ConcurrentDictionary<(string Directory, string Name), string?> Located =
+    // Only files that were found: a cache that appears later, or moves, is looked for again.
+    private static readonly ConcurrentDictionary<(string Directory, string Name), string> Located =
         new(new FolderNameComparer());
 
     /// <summary>True when the mip's bytes are in the texture file cache rather than in the package.</summary>
@@ -41,8 +42,10 @@ public static class TextureFileCache
         // tens of thousands in Packages.
         foreach (var directory in new[] { Path.GetDirectoryName(folder), folder }.OfType<string>())
         {
-            var found = Located.GetOrAdd((directory, cacheName), key => Find(key.Directory, key.Name));
-            if (found is not null && File.Exists(found)) return found;
+            if (Located.TryGetValue((directory, cacheName), out var known) && File.Exists(known)) return known;
+            if (Find(directory, cacheName) is not { } found) continue;
+            Located[(directory, cacheName)] = found;
+            return found;
         }
         return null;
     }

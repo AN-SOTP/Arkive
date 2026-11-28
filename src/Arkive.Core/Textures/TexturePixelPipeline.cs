@@ -771,7 +771,7 @@ public static class TextureBlockRebuilder
                 if (colourChanged) dirty++;
                 if (alphaChanged) alphaEdited++;
                 var offset = mip.Offset + pixel * 4;
-                var before = candidate.AsSpan(offset, 4).ToArray();
+                var before = BinaryPrimitives.ReadUInt32LittleEndian(candidate.AsSpan(offset, 4));
                 if (colourChanged)
                 {
                     candidate[offset] = edited[pixel * 4 + 2];
@@ -781,7 +781,7 @@ public static class TextureBlockRebuilder
                 if (alphaPolicy == TextureImportAlphaPolicy.UseEdited && alphaChanged) candidate[offset + 3] = edited[pixel * 4 + 3];
                 else if (alphaPolicy == TextureImportAlphaPolicy.ForceOpaque) candidate[offset + 3] = 255;
                 if (colourChanged || alphaChanged || alphaPolicy == TextureImportAlphaPolicy.ForceOpaque) touched++;
-                if (!before.AsSpan().SequenceEqual(candidate.AsSpan(offset, 4))) changed++;
+                if (before != BinaryPrimitives.ReadUInt32LittleEndian(candidate.AsSpan(offset, 4))) changed++;
             }
         }
         var alphaAction = alphaPolicy switch
