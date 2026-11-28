@@ -10,6 +10,18 @@ public static class Lz4BlockDecoder
         }
 
         var output = new byte[expectedLength];
+        Decode(source, output);
+        return output;
+    }
+
+    /// <summary>
+    /// Decodes a block into <paramref name="output"/>, which must be exactly as long as the block's data and must
+    /// not share memory with <paramref name="source"/>. When the block is refused, part of the output may already
+    /// have been written.
+    /// </summary>
+    /// <exception cref="InvalidDataException">The block is not valid LZ4, or does not decode to that length.</exception>
+    public static void Decode(ReadOnlySpan<byte> source, Span<byte> output)
+    {
         var sourceIndex = 0;
         var outputIndex = 0;
 
@@ -25,7 +37,7 @@ public static class Lz4BlockDecoder
             }
 
             source.Slice(sourceIndex, literalLength)
-                .CopyTo(output.AsSpan(outputIndex, literalLength));
+                .CopyTo(output.Slice(outputIndex, literalLength));
             sourceIndex += literalLength;
             outputIndex += literalLength;
 
@@ -53,19 +65,27 @@ public static class Lz4BlockDecoder
             }
 
             var matchIndex = outputIndex - matchOffset;
-            for (var index = 0; index < matchLength; index++)
+            if (matchOffset >= matchLength)
             {
-                output[outputIndex++] = output[matchIndex + index];
+                // The match ends before the bytes it writes begin: one copy.
+                output.Slice(matchIndex, matchLength).CopyTo(output.Slice(outputIndex, matchLength));
+                outputIndex += matchLength;
+            }
+            else
+            {
+                // The match reads bytes it has just written, so it repeats them one by one.
+                for (var index = 0; index < matchLength; index++)
+                {
+                    output[outputIndex++] = output[matchIndex + index];
+                }
             }
         }
 
-        if (outputIndex != expectedLength)
+        if (outputIndex != output.Length)
         {
             throw new InvalidDataException(
-                $"LZ4 decoded {outputIndex:N0} bytes; expected {expectedLength:N0}.");
+                $"LZ4 decoded {outputIndex:N0} bytes; expected {output.Length:N0}.");
         }
-
-        return output;
     }
 
     private static int ReadExtendedLength(

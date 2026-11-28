@@ -5,6 +5,7 @@ IReadOnlyList<IReadOnlyList<SmokeTestCase>> groups =
 [
     PackageArchiveSmokeTests.Cases,
     ByteComparisonSmokeTests.Cases,
+    Lz4SmokeTests.Cases,
     MeshSmokeTests.Cases,
     MeshRecordSmokeTests.Cases,
     ViewerSmokeTests.Cases,
