@@ -741,6 +741,20 @@ function drawTexture() {
   const h = image.height * scale;
   const x = (view.width - w) / 2 + texView.panX;
   const y = (view.height - h) / 2 + texView.panY;
+  if (texView.channel === 'rgba') {
+    ctx.fillStyle = ctx.createPattern(checker(), 'repeat');
+    ctx.fillRect(x, y, w, h);
+  }
+  ctx.imageSmoothingEnabled = scale < 1;
+  ctx.drawImage(textureSource(), x, y, w, h);
+}
+
+// The image with the chosen channel picked out. Made once for an image and a channel: zooming and panning only
+// draw it again.
+let texSource = { image: null, channel: null, canvas: null };
+function textureSource() {
+  const image = texView.image;
+  if (texSource.image === image && texSource.channel === texView.channel) return texSource.canvas;
   const source = document.createElement('canvas');
   source.width = image.width;
   source.height = image.height;
@@ -755,12 +769,9 @@ function drawTexture() {
       p[i + 3] = 255;
     }
     sctx.putImageData(data, 0, 0);
-  } else {
-    ctx.fillStyle = ctx.createPattern(checker(), 'repeat');
-    ctx.fillRect(x, y, w, h);
   }
-  ctx.imageSmoothingEnabled = scale < 1;
-  ctx.drawImage(source, x, y, w, h);
+  texSource = { image, channel: texView.channel, canvas: source };
+  return source;
 }
 
 function checker() {
@@ -803,7 +814,10 @@ $('focusButton').addEventListener('click', focus);
 $('screenshotButton').addEventListener('click', (e) => screenshot(e.altKey));
 $('umodelButton').addEventListener('click', () => post({ type: 'openUmodel' }));
 $('bakeButton').addEventListener('click', () => post({ type: 'requestBake' }));
-$('textureClose').addEventListener('click', () => { $('texturePane').hidden = true; });
+$('textureClose').addEventListener('click', () => {
+  $('texturePane').hidden = true;
+  texSource = { image: null, channel: null, canvas: null };
+});
 document.querySelectorAll('[data-channel]').forEach((button) => button.addEventListener('click', () => {
   texView.channel = button.dataset.channel;
   document.querySelectorAll('[data-channel]').forEach((b) => b.classList.toggle('active', b === button));
@@ -893,6 +907,18 @@ function screenshot(transparent) {
   post({ type: 'screenshot', dataUrl: data, name: `${state.scene.object.objectName}_lod${state.lod}${transparent ? '_alpha' : ''}` });
 }
 
+// Frees the vertex buffers and bone textures of a model that is being replaced; the browser keeps them otherwise.
+function disposeModel(root) {
+  const geometries = new Set();
+  const skeletons = new Set();
+  root.traverse((object) => {
+    if (object.geometry) geometries.add(object.geometry);
+    if (object.skeleton) skeletons.add(object.skeleton);
+  });
+  for (const geometry of geometries) geometry.dispose();
+  for (const skeleton of skeletons) skeleton.dispose();
+}
+
 // Loading.
 async function load(message) {
   // A refresh of the same object (its files changed) keeps the camera and view settings.
@@ -907,7 +933,10 @@ async function load(message) {
   if (message.theme) document.documentElement.dataset.theme = message.theme;
   for (const t of state.textures.values()) t.dispose();
   for (const m of state.materialCache.values()) m.dispose();
-  if (state.model) world.remove(state.model);
+  if (state.model) {
+    disposeModel(state.model);
+    world.remove(state.model);
+  }
   clearHelpers();
   resetAnimation();
   $('animationSelect').value = '';
