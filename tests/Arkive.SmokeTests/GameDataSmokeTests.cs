@@ -100,7 +100,8 @@ internal static class GameDataSmokeTests
     private static void TestSqlImport() => InWorkspace((efGame, data) =>
     {
         var archive = Path.Combine(efGame, "data2.lpk");
-        CreateArchive(archive, data, Items());
+        CreateArchive(archive, data, Items() + "CREATE TABLE Loose ([Name] TEXT NOT NULL, [Value] INTEGER NOT NULL);" +
+                                     "INSERT INTO Loose VALUES ('first', 1), ('second', 2);");
         var original = File.ReadAllBytes(archive);
         var tables = new GameDataArchive(efGame, data, new Game());
         var import = GameDataAuthoring.ImportSqlAsync(tables, """
@@ -118,8 +119,19 @@ internal static class GameDataSmokeTests
                GameDataValues.Describe(cells["Grade:100"].Value) == "6" && GameDataValues.Describe(cells["Scale:100"].Value) == "3.5",
             "the patch's cell changes were not found: " + string.Join(", ", cells.Keys));
         Assert(import.Notes.Count == 1 && import.Notes[0].Contains("changed no rows", StringComparison.Ordinal),
-            "a statement that changed nothing was not noted");
+            "a statement that changed nothing was not noted, or a table the patch left alone was: " + string.Join(" | ", import.Notes));
         Assert(File.ReadAllBytes(archive).SequenceEqual(original), "importing a patch changed data2.lpk");
+
+        // A table without a key cannot be compared row by row: its changes are left out, and the import says so.
+        var loose = GameDataAuthoring.ImportSqlAsync(tables, """
+            --File:EFTable_Item.db
+            UPDATE Item SET Grade = 3 WHERE PrimaryKey = 100;
+            UPDATE Loose SET Value = 9 WHERE Name = 'second';
+            """).GetAwaiter().GetResult();
+        Assert(loose.Edits.Count == 1 && loose.Edits[0].Column == "Grade" &&
+               loose.Notes.Count == 1 && loose.Notes[0].Contains("Loose", StringComparison.Ordinal) &&
+               loose.Notes[0].Contains("not imported", StringComparison.Ordinal),
+            "a change to a table without a key was dropped without a note: " + string.Join(" | ", loose.Notes));
 
         foreach (var refused in new[]
                  {

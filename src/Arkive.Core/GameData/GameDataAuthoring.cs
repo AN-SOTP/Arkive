@@ -113,13 +113,14 @@ public static partial class GameDataAuthoring
                     }
                 }
             }
-            edits.AddRange(Differences(group.Key, clean, copy, cancellationToken));
+            edits.AddRange(Differences(group.Key, clean, copy, notes, cancellationToken));
         }
         return new GameDataSqlImport(edits, notes);
     }
 
     // Every cell that differs between the game's database and the changed copy, row by row on the primary key.
-    private static IEnumerable<GameDataCellEdit> Differences(string database, string clean, string changed, CancellationToken cancellationToken)
+    private static IEnumerable<GameDataCellEdit> Differences(string database, string clean, string changed, List<string> notes,
+        CancellationToken cancellationToken)
     {
         var edits = new List<GameDataCellEdit>();
         using var connection = GameDataTables.Open(changed, readOnly: false);
@@ -133,7 +134,18 @@ public static partial class GameDataAuthoring
         {
             cancellationToken.ThrowIfCancellationRequested();
             var schema = GameDataTables.Schema(connection, table)!;
-            if (schema.Key.Count == 0) continue;
+            if (schema.Key.Count == 0)
+            {
+                // Rows cannot be matched without a key, so such a table's changes cannot be imported. Say so when the
+                // patch made any, instead of dropping them without a word.
+                using var whole = connection.CreateCommand();
+                whole.CommandText =
+                    $"SELECT EXISTS (SELECT * FROM main.[{table}] EXCEPT SELECT * FROM clean.[{table}]) " +
+                    $"OR EXISTS (SELECT * FROM clean.[{table}] EXCEPT SELECT * FROM main.[{table}])";
+                if (Convert.ToInt64(whole.ExecuteScalar()) != 0)
+                    notes.Add($"{database}: {table} has no key column, so the patch's changes to it were not imported.");
+                continue;
+            }
             var join = string.Join(" AND ", schema.Key.Select(column => $"e.[{column.Name}] = c.[{column.Name}]"));
             var differs = string.Join(" OR ", schema.Columns.Select(column => $"e.[{column.Name}] IS NOT c.[{column.Name}]"));
             using (var count = connection.CreateCommand())
