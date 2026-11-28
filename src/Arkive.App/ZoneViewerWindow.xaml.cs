@@ -254,7 +254,17 @@ public partial class ZoneViewerWindow : Window
         UpdateCount();
     }
 
+    // Set while many rows are selected in one go; the selection is then handled once, when all of them are in.
+    private bool _selectingRows;
+    private bool _selectionChangedWhileSelecting;
+
     private void PartsGrid_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (_selectingRows) _selectionChangedWhileSelecting = true;
+        else PartsSelectionChanged();
+    }
+
+    private void PartsSelectionChanged()
     {
         PostMapSelection();
         UpdateCount();
@@ -574,8 +584,19 @@ public partial class ZoneViewerWindow : Window
 
     private void SelectOnlyMenuItem_Click(object sender, RoutedEventArgs e)
     {
-        PartsGrid.SelectedItems.Clear();
-        foreach (var row in _view.OfType<ZonePartRow>().Where(row => row.OtherMaps == 0)) PartsGrid.SelectedItems.Add(row);
+        // Every row added would otherwise send the whole selection to the map again and restart the preview.
+        _selectingRows = true;
+        _selectionChangedWhileSelecting = false;
+        try
+        {
+            PartsGrid.SelectedItems.Clear();
+            foreach (var row in _view.OfType<ZonePartRow>().Where(row => row.OtherMaps == 0)) PartsGrid.SelectedItems.Add(row);
+        }
+        finally
+        {
+            _selectingRows = false;
+        }
+        if (_selectionChangedWhileSelecting) PartsSelectionChanged();
     }
 
     private void SelectAllMenuItem_Click(object sender, RoutedEventArgs e) => PartsGrid.SelectAll();

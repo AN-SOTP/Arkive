@@ -21,7 +21,9 @@ public partial class TextureViewerWindow : Window
     private readonly string? _workingPath;
     private readonly Func<Task<RgbaImage>> _loadOriginal;
     private readonly Action<string> _log;
-    private readonly Stack<RgbaImage> _undo = new();
+    // Each step is a whole copy of the picture, so only the latest few are kept.
+    private const int UndoSteps = 10;
+    private readonly List<RgbaImage> _undo = [];
     private readonly DispatcherTimer _previewTimer = new() { Interval = TimeSpan.FromMilliseconds(60) };
     private RgbaImage _picture;
     private RgbaImage? _original;
@@ -347,9 +349,15 @@ public partial class TextureViewerWindow : Window
         Render();
     }
 
+    private void RememberForUndo(RgbaImage picture)
+    {
+        _undo.Add(picture);
+        if (_undo.Count > UndoSteps) _undo.RemoveAt(0);
+    }
+
     private void CommitPending()
     {
-        _undo.Push(_picture.DeepCopy());
+        RememberForUndo(_picture.DeepCopy());
         Recolour.Apply(_picture, SelectedRegion);
         var part = (PartsList.SelectedItem as PartRow)?.Label ?? "the picture";
         StatusText.Text = Selection switch
@@ -366,7 +374,8 @@ public partial class TextureViewerWindow : Window
     private void UndoButton_Click(object sender, RoutedEventArgs e)
     {
         if (_undo.Count == 0) return;
-        _picture = _undo.Pop();
+        _picture = _undo[^1];
+        _undo.RemoveAt(_undo.Count - 1);
         _savedChanges = false;
         StatusText.Text = "Undid the last change.";
         Render();
@@ -377,7 +386,7 @@ public partial class TextureViewerWindow : Window
         try
         {
             var original = _original ??= await _loadOriginal();
-            _undo.Push(_picture);
+            RememberForUndo(_picture);
             _picture = original.DeepCopy();
             _savedChanges = false;
             StatusText.Text = "Back to the game's picture. Save to keep it.";
