@@ -745,17 +745,48 @@ public sealed class UnifiedPackageComposerService
             }
         }
 
+        // An enlarged outfit picture is drawn no larger than its group allows (1024 for the character groups), so it
+        // takes the group the game keeps its own 2048 outfit pictures in. The value is a name, which the package may lack.
+        var pictureGroups = new List<(int NativeIndex, string ObjectName, int ValueOffset, string From, string To)>();
+        if (textureAssets.Count > 0)
+        {
+            var catalogue = _catalogReader.Read(currentPackagePath);
+            var inspector = new TextureReconnaissanceService(protectionProvider: _protectionProvider);
+            foreach (var texture in request.TextureProjects)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                var native = await Textures.NativeTextureExportService.LoadManifestAsync(
+                    texture.Manifest.NativeTextureManifestPath, cancellationToken).ConfigureAwait(false);
+                var asset = catalogue.Assets.SingleOrDefault(candidate => candidate.ExportIndex == native.NativeExportIndex);
+                if (asset is null) continue;
+                var report = await inspector.InspectAsync(new TextureReconnaissanceRequest(
+                    currentPackagePath, request.Package.Manifest.PackageAlias, asset.ExportIndex - 1, AssetKind.Texture,
+                    asset.ClassName, asset.ObjectName, asset.SerialOffset, asset.SerialSize), cancellationToken).ConfigureAwait(false);
+                long Number(string name) => report.Properties.FirstOrDefault(property =>
+                    property.Name.Equals(name, StringComparison.OrdinalIgnoreCase))?.NumericValue ?? 0;
+                if (Math.Max(Number("SizeX"), Number("SizeY")) <= Math.Max(native.Width, native.Height)) continue;
+                var group = report.Properties.FirstOrDefault(property =>
+                    property.Name.Equals("LODGroup", StringComparison.OrdinalIgnoreCase) &&
+                    property.Type.Equals("ByteProperty", StringComparison.OrdinalIgnoreCase) && property.Size == 8);
+                if (group is null || Textures.TextureDrawGroups.Larger(group.ValuePreview) is not { } larger ||
+                    group.ValueRelativeOffset < 0 || group.ValueRelativeOffset > asset.SerialSize - 8) continue;
+                pictureGroups.Add((asset.ExportIndex, asset.ObjectName, checked((int)group.ValueRelativeOffset), group.ValuePreview, larger));
+            }
+        }
+        var groupNames = pictureGroups.Select(item => item.To).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+
         // The imports go in before the meshes are compiled against the package. Every original name, import and export
         // keeps its index and bytes, so the stages before and after still find what they were proven against.
         PackageImportsStagedUpkResult? importStage = null;
-        if (materialReferences.Count > 0)
+        if (materialReferences.Count > 0 || groupNames.Length > 0)
         {
-            Report("Package", "Material imports",
-                $"Letting the package use {materialReferences.Count:N0} material(s) from other packages...");
+            if (materialReferences.Count > 0)
+                Report("Package", "Material imports",
+                    $"Letting the package use {materialReferences.Count:N0} material(s) from other packages...");
             var inputPackageHash = await HashFileAsync(currentPackagePath, cancellationToken).ConfigureAwait(false);
             importStage = await _meshStaging.BuildImportsAsync(new PackageImportsStagedUpkRequest(
                     currentPackagePath, inputPackageHash, Path.GetFileName(sourcePath), request.Package.Manifest.PackageAlias,
-                    materialReferences, Path.Combine(root, "i01-imports")), cancellationToken)
+                    materialReferences, Path.Combine(root, "i01-imports")) { ExtraNames = groupNames }, cancellationToken)
                 .ConfigureAwait(false);
             if (importStage is not null)
             {
@@ -769,6 +800,54 @@ public sealed class UnifiedPackageComposerService
                     stages.Count + 1, UnifiedPackageAssetKind.SkeletalMesh, "Material imports", 0, inputPackageHash,
                     importStage.Manifest.OutputPackageSha256, importStage.OutputUpkPath, importStage.ManifestPath));
             }
+        }
+
+        if (pictureGroups.Count > 0)
+        {
+            // Each picture's group value is a name index followed by a number: eight bytes, rewritten where they are.
+            var groupsRoot = Path.Combine(root, "g01-picture-groups");
+            Directory.CreateDirectory(groupsRoot);
+            var inputPackageHash = await HashFileAsync(currentPackagePath, cancellationToken).ConfigureAwait(false);
+            var catalogue = _catalogReader.Read(currentPackagePath);
+            int NameIndex(string name)
+            {
+                for (var index = 0; index < catalogue.Names.Count; index++)
+                    if (catalogue.Names[index].Value.Equals(name, StringComparison.OrdinalIgnoreCase)) return index;
+                return -1;
+            }
+            var replacements = new List<SerializedExportReplacement>();
+            foreach (var item in pictureGroups)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                var asset = catalogue.Assets.SingleOrDefault(candidate => candidate.ExportIndex == item.NativeIndex &&
+                                candidate.ObjectName.Equals(item.ObjectName, StringComparison.OrdinalIgnoreCase)) ??
+                            throw new InvalidDataException($"The package lost Texture2D {item.ObjectName} before its group was set.");
+                var bytes = await ReadLogicalExportAsync(catalogue.Summary, asset, cancellationToken).ConfigureAwait(false);
+                var (from, to) = (NameIndex(item.From), NameIndex(item.To));
+                if (from < 0 || to < 0 || item.ValueOffset > bytes.Length - 8 ||
+                    System.Buffers.Binary.BinaryPrimitives.ReadInt32LittleEndian(bytes.AsSpan(item.ValueOffset)) != from ||
+                    System.Buffers.Binary.BinaryPrimitives.ReadInt32LittleEndian(bytes.AsSpan(item.ValueOffset + 4)) != 0)
+                    throw new InvalidDataException($"{item.ObjectName}'s picture group is not where Arkive read it.");
+                var candidate = bytes.ToArray();
+                System.Buffers.Binary.BinaryPrimitives.WriteInt32LittleEndian(candidate.AsSpan(item.ValueOffset), to);
+                replacements.Add(new SerializedExportReplacement(asset.ExportIndex, asset.ClassName, asset.ObjectName,
+                    asset.SerialOffset, asset.SerialSize, Convert.ToHexString(SHA256.HashData(bytes)), candidate));
+            }
+            var evidencePath = Path.Combine(groupsRoot, "arkive-picture-groups.json");
+            await File.WriteAllTextAsync(evidencePath, JsonSerializer.Serialize(new
+            {
+                Pictures = pictureGroups.Select(item => new { item.ObjectName, item.NativeIndex, item.From, item.To }),
+            }, JsonOptions), cancellationToken).ConfigureAwait(false);
+            var staged = await _meshStaging.BuildSerializedExportsAsync(
+                new SerializedExportsStagedUpkRequest(
+                    currentPackagePath, inputPackageHash, Path.GetFileName(sourcePath), request.Package.Manifest.PackageAlias,
+                    replacements, evidencePath, Path.Combine(groupsRoot, "staged-upk")),
+                cancellationToken).ConfigureAwait(false);
+            currentPackagePath = staged.OutputUpkPath;
+            foreach (var item in pictureGroups)
+                stages.Add(new UnifiedPackageCompositionStage(
+                    stages.Count + 1, UnifiedPackageAssetKind.Texture2D, item.ObjectName, item.NativeIndex, inputPackageHash,
+                    staged.Manifest.OutputPackageSha256, staged.OutputUpkPath, staged.ManifestPath));
         }
 
         var meshAssets = new List<GuidedMeshPackageAssetRevision>(meshInputs.Count);

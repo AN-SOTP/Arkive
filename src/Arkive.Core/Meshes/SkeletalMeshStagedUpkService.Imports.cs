@@ -11,7 +11,11 @@ public sealed record PackageImportsStagedUpkRequest(
     string PhysicalPackageName,
     string PackageAlias,
     IReadOnlyList<PackageObjectReference> References,
-    string OutputDirectory);
+    string OutputDirectory)
+{
+    /// <summary>Names the package should have whether or not a reference needs them (a picture group to switch to).</summary>
+    public IReadOnlyList<string> ExtraNames { get; init; } = [];
+}
 
 public sealed record PackageImportsStagedUpkManifest(
     int SchemaVersion,
@@ -65,7 +69,7 @@ public sealed partial class SkeletalMeshStagedUpkService
     {
         ArgumentNullException.ThrowIfNull(request);
         var watch = Stopwatch.StartNew();
-        if (request.References.Count == 0) Refuse("SPI010", "No references were given to add.");
+        if (request.References.Count == 0 && request.ExtraNames.Count == 0) Refuse("SPI010", "No references or names were given to add.");
         var sourcePath = RequireFile(request.SourcePackagePath, "SPI011", "source package");
         var sourceHashBefore = await HashFileAsync(sourcePath, cancellationToken).ConfigureAwait(false);
         if (!sourceHashBefore.Equals(request.ExpectedSourcePackageSha256, StringComparison.OrdinalIgnoreCase))
@@ -81,7 +85,8 @@ public sealed partial class SkeletalMeshStagedUpkService
         {
             plan = PackageImportGrowth.Plan(sourceCatalog, sourceLogical, request.References, (className, serialOffset, bytes) =>
                 className.Equals("SkeletalMesh", StringComparison.OrdinalIgnoreCase) &&
-                Inspection.SkeletalMeshReconnaissanceService.HoldsNoFileOffsets(bytes, serialOffset, sourceCatalog.Names));
+                Inspection.SkeletalMeshReconnaissanceService.HoldsNoFileOffsets(bytes, serialOffset, sourceCatalog.Names),
+                request.ExtraNames);
         }
         catch (PackageImportGrowthRefusalException exception) { throw new SkeletalMeshStagedUpkRefusalException(exception.Code, exception.Message); }
         if (plan is null) return null;
@@ -141,6 +146,9 @@ public sealed partial class SkeletalMeshStagedUpkService
             foreach (var reference in request.References)
                 if (reference.FindImport(outputCatalog) is not { } index || index != plan.Imports[reference.Path])
                     Refuse("SPI020", $"The staged package does not import {reference.Path} where Arkive planned it.");
+            foreach (var name in request.ExtraNames)
+                if (!outputCatalog.Names.Any(item => item.Value.Equals(name, StringComparison.OrdinalIgnoreCase)))
+                    Refuse("SPI020", $"The staged package does not have the name {name}.");
 
             var outputHash = await HashFileAsync(temporaryPath, cancellationToken).ConfigureAwait(false);
             var sourceHashAfter = await HashFileAsync(sourcePath, cancellationToken).ConfigureAwait(false);

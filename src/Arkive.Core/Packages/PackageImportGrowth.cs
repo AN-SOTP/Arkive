@@ -33,7 +33,8 @@ public sealed class PackageImportGrowthRefusalException(string code, string mess
 
 /// <summary>
 /// Plans adding imports (and the names they need) to a cooked Lost Ark package, so one of its objects can reference an
-/// object in another package. Only exports that hold no file offsets of their own (material instances, redirectors,
+/// object in another package, and adding names on their own, so a property can take a value the package did not name
+/// (a picture's group). Only exports that hold no file offsets of their own (material instances, redirectors,
 /// group packages, and any export <c>holdsNoOffsets</c> proves so) are ever moved; anything else in the way refuses.
 /// </summary>
 public static class PackageImportGrowth
@@ -47,11 +48,12 @@ public static class PackageImportGrowth
     };
 
     /// <summary>
-    /// The plan, or null when the package already imports every reference. <paramref name="holdsNoOffsets"/> (class name,
-    /// serial offset, export bytes) may vouch for an export of another class in the way, such as an outfit's facewear mesh.
+    /// The plan, or null when the package already imports every reference and has every name in
+    /// <paramref name="extraNames"/>. <paramref name="holdsNoOffsets"/> (class name, serial offset, export bytes) may vouch
+    /// for an export of another class in the way, such as an outfit's facewear mesh.
     /// </summary>
     public static PackageImportGrowthPlan? Plan(AssetCatalog catalog, byte[] logical, IReadOnlyList<PackageObjectReference> references,
-        Func<string, long, byte[], bool>? holdsNoOffsets = null)
+        Func<string, long, byte[], bool>? holdsNoOffsets = null, IReadOnlyList<string>? extraNames = null)
     {
         var summary = catalog.Summary;
         if (references.Any(reference => reference.Chain.Count < 2))
@@ -105,8 +107,9 @@ public static class PackageImportGrowth
             }
             resolved[reference.Path] = outer;
         }
+        foreach (var name in extraNames ?? []) Name(name);
         var addedImports = imports.Count - catalog.Imports.Count;
-        if (addedImports == 0) return null;
+        if (addedImports == 0 && addedNames.Count == 0) return null;
 
         // The tables must be the usual cooked layout: names, imports, exports, depends, then the GUID list up to the
         // header's end, back to back, with the first export right after the header.

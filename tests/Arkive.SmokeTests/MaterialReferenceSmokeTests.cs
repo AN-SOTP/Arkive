@@ -15,6 +15,7 @@ internal static class MaterialReferenceSmokeTests
     [
         new("splits a trailing number off a name the way the game stores it", TestNameSplitting),
         new("adds imports of another package's material, keeping every original name, import and export byte", TestImportGrowth),
+        new("adds a picture group's name to a package on its own, and knows which group draws an outfit picture larger", TestNameGrowth),
         new("reads material references from a GLB and plans which slots they take or add", TestReferencePlan),
         new("swaps an outfit with its own materials: donor cloth takes the target's cloth slots, then added ones", TestOwnMaterialsPlan),
     ];
@@ -70,6 +71,52 @@ internal static class MaterialReferenceSmokeTests
                     "pc_test", [reference], Path.Combine(directory, "again")))
                 .GetAwaiter().GetResult();
             Assert(again is null, "a package that already imports the material is left alone");
+        }
+        finally
+        {
+            Directory.Delete(directory, recursive: true);
+        }
+    }
+
+    private static void TestNameGrowth()
+    {
+        Assert(Arkive.Core.Textures.TextureDrawGroups.Larger("TextureGroup_Character") == "texturegroup_worldextend" &&
+               Arkive.Core.Textures.TextureDrawGroups.Larger("texturegroup_characternormalmap") == "texturegroup_worldextendnormalmap",
+            "the character groups have a larger counterpart");
+        Assert(Arkive.Core.Textures.TextureDrawGroups.Larger("texturegroup_worldextend") is null &&
+               Arkive.Core.Textures.TextureDrawGroups.Larger("texturegroup_ui") is null && Arkive.Core.Textures.TextureDrawGroups.Larger(null) is null,
+            "other groups are left as they are");
+        var directory = Path.Combine(Path.GetTempPath(), "arkive-names-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(directory);
+        try
+        {
+            var path = Path.Combine(directory, "TESTPACKAGE.upk");
+            var (micBytes, meshBytes) = WriteMaterialPackage(path);
+            var reader = new AssetCatalogReader();
+            var source = reader.Read(path);
+            var known = source.Names[0].Value;
+            var hash = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(File.ReadAllBytes(path)));
+            var result = new SkeletalMeshStagedUpkService().BuildImportsAsync(new PackageImportsStagedUpkRequest(
+                    path, hash, "TESTPACKAGE.upk", "pc_test", [], Path.Combine(directory, "staged"))
+                    { ExtraNames = ["texturegroup_worldextend", known, "texturegroup_worldextendnormalmap"] })
+                .GetAwaiter().GetResult() ?? throw new InvalidOperationException("Nothing was added.");
+            var output = reader.Read(result.OutputUpkPath);
+            Assert(result.Manifest.AddedNames == 2 && result.Manifest.AddedImports == 0, "only the two names the package lacked are added");
+            Assert(output.Names.Take(source.Names.Count).SequenceEqual(source.Names) && output.Imports.SequenceEqual(source.Imports),
+                "the original names and imports keep their places");
+            Assert(output.Names[source.Names.Count].Value == "texturegroup_worldextend" &&
+                   output.Names[source.Names.Count + 1].Value == "texturegroup_worldextendnormalmap", "the new names follow the package's own");
+            var logical = File.ReadAllBytes(result.OutputUpkPath);
+            var mic = output.Exports[0];
+            Assert(logical.AsSpan(mic.SerialOffset, mic.SerialSize).SequenceEqual(micBytes), "the material instance the header grew over is unchanged");
+            var mesh = output.Exports[1];
+            Assert(mesh.SerialOffset == source.Exports[1].SerialOffset && logical.AsSpan(mesh.SerialOffset, mesh.SerialSize).SequenceEqual(meshBytes),
+                "the next export kept its place and bytes");
+            var again = new SkeletalMeshStagedUpkService().BuildImportsAsync(new PackageImportsStagedUpkRequest(
+                    result.OutputUpkPath, Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(logical)), "TESTPACKAGE.upk",
+                    "pc_test", [], Path.Combine(directory, "again")) { ExtraNames = ["texturegroup_worldextend"] })
+                .GetAwaiter().GetResult();
+            Assert(again is null, "a package that already has the name is left alone");
         }
         finally
         {
