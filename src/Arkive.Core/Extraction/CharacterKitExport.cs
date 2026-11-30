@@ -101,6 +101,48 @@ public static class CharacterKitExport
         return new CharacterKitResult(package, folder, meshes, animations, checks, failures, watch.Elapsed.TotalSeconds);
     }
 
+    /// <summary>
+    /// Saves single skeletal meshes (package.object keys) the way a kit saves its meshes, under
+    /// <c>characters/&lt;package&gt;/meshes</c>: for a cast member set in a map whose package holds many other bodies.
+    /// </summary>
+    public static async Task<IReadOnlyList<CharacterMeshExport>> ExportMeshesAsync(ExportGame game, ExportManifest manifest, IEnumerable<string> keys,
+        IProgress<ExportProgress>? progress, CancellationToken cancellationToken)
+    {
+        var results = new List<CharacterMeshExport>();
+        var textures = new ExportTextures(manifest, game.Protection, game.Tool);
+        var wanted = keys.Select(key => key.ToLowerInvariant()).Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal).ToArray();
+        var done = 0;
+        foreach (var group in wanted.GroupBy(key => key[..Math.Max(0, key.IndexOf('.'))], StringComparer.Ordinal))
+        {
+            var package = group.Key;
+            var folder = $"characters/{ExportManifest.SafeName(package)}";
+            if (game.PackageFile(package) is not { } packagePath)
+            {
+                foreach (var key in group) manifest.Skip(key, "The game has no package of that name.");
+                done += group.Count();
+                continue;
+            }
+            IReadOnlyList<(int ExportIndex, string Name)> found;
+            using (var opened = game.OpenPackageFile(packagePath)) found = AnimationExport.SkeletalMeshesOf(opened);
+            foreach (var key in group)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                progress?.Report(new ExportProgress("placed characters", ++done, wanted.Length, key));
+                var name = key[(key.IndexOf('.') + 1)..];
+                var mesh = found.FirstOrDefault(item => item.Name.Equals(name, StringComparison.OrdinalIgnoreCase));
+                if (mesh.ExportIndex == 0)
+                {
+                    manifest.Skip(key, "The package has no skeletal mesh of that name.");
+                    continue;
+                }
+                results.Add(await ExportMeshAsync(game, manifest, textures, new CharacterKitRequest { Package = package }, package, packagePath, folder, mesh,
+                    cancellationToken).ConfigureAwait(false));
+            }
+            manifest.Save();
+        }
+        return results;
+    }
+
     private static async Task<CharacterMeshExport> ExportMeshAsync(ExportGame game, ExportManifest manifest, ExportTextures textures,
         CharacterKitRequest request, string package, string packagePath, string folder, (int ExportIndex, string Name) mesh, CancellationToken cancellationToken)
     {
