@@ -62,7 +62,41 @@ public static partial class ZoneKitExporter
             }).ConfigureAwait(false);
         }
 
-        if (request.Sounds && plan.SoundSets.Count > 0)
+        var skillSounds = new List<string>();
+        if (request.Effects)
+        {
+            var placedSystems = context.MapResults.SelectMany(result => result.References).Where(reference => reference.Role == "template")
+                .Select(reference => reference.Target.Key).Concat(context.Cast.ParticleSystems).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+            if (placedSystems.Length > 0)
+            {
+                await step("Effects placed in the map and cutscenes", async () =>
+                {
+                    var result = await EffectExport.ExportPlacedAsync(game, manifest, context.Textures, placedSystems, request.TextureFormat, context.Progress,
+                        cancellationToken).ConfigureAwait(false);
+                    return Describe(result);
+                }).ConfigureAwait(false);
+            }
+            if (plan.EffectPackages.Count > 0 || plan.ActionFiles.Count > 0)
+            {
+                await step("Character effects and skills", async () =>
+                {
+                    var result = await EffectExport.ExportAsync(game, manifest, context.Textures, new EffectExportRequest
+                    {
+                        Packages = plan.EffectPackages,
+                        Actions = plan.ActionFiles,
+                    }, request.TextureFormat, context.Progress, cancellationToken).ConfigureAwait(false);
+                    skillSounds.AddRange(result.SoundEvents);
+                    return Describe(result);
+                }).ConfigureAwait(false);
+            }
+        }
+
+        // The sound sets the skills play from, besides those the packages import.
+        var soundSets = plan.SoundSets.Concat(skillSounds.Select(key => key[..Math.Max(0, key.IndexOf('.'))].ToLowerInvariant())
+                .Where(set => set.Length > 0 && game.PackageFile(set) is not null))
+            .Distinct(StringComparer.OrdinalIgnoreCase).Order(StringComparer.Ordinal).ToArray();
+        if (soundSets.Length > plan.SoundSets.Count) manifest.Fact("soundSetsFromSkills", string.Join(", ", soundSets.Except(plan.SoundSets, StringComparer.OrdinalIgnoreCase)));
+        if (request.Sounds && soundSets.Length > 0)
         {
             await step("Sound sets", async () =>
             {
@@ -77,7 +111,7 @@ public static partial class ZoneKitExporter
                     };
                 var result = await SoundSetExporter.ExportAsync(game, manifest, new SoundSetExportRequest
                 {
-                    Sets = plan.SoundSets,
+                    Sets = soundSets,
                     Format = request.SoundsAsWav ? SoundExportFormat.Wav : SoundExportFormat.Wem,
                     Languages = request.Languages,
                     ExcludeKinds = excluded,
@@ -99,5 +133,12 @@ public static partial class ZoneKitExporter
                 return text;
             }).ConfigureAwait(false);
         }
+    }
+
+    private static string Describe(EffectExportResult result)
+    {
+        var text = $"{result.Systems.Count:N0} effects, {result.Skills.Count:N0} skill tables, {result.Materials.Count:N0} materials, {result.Textures.Count:N0} textures, {result.Meshes.Count:N0} meshes";
+        if (result.Problems.Count > 0) throw new InvalidDataException($"{text}; problems: {string.Join("; ", result.Problems.Take(5))}");
+        return result.NotFound.Count > 0 ? $"{text}; {result.NotFound.Count:N0} not found (see the left-out list)" : text;
     }
 }
