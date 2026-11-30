@@ -15,7 +15,7 @@ Arkive operates on files **while the game, launcher and anti-cheat are closed**.
 
 ## Screenshots
 
-The actual desktop GUI. The library and mod screenshots use fictional demonstration data; the Asset Viewer, Zone Viewer and Recolour screenshots show game models and maps read from a locally installed client. None of them are installable mods, and the repository contains no game files or personal library data.
+The actual desktop GUI. The library and mod screenshots use fictional demonstration data; the Asset Viewer, Zone Viewer and Recolour screenshots show game models and maps read from a locally installed client, and the Custom Outfit Mods pictures show a mod made with Arkive running in the game. None of them are installable mods, and the repository contains no game files or personal library data.
 
 ### Asset Library
 
@@ -28,6 +28,20 @@ Search technical filenames and in-game names, then inspect an asset or its relat
 Keep a named draft, edit its working assets and add individual assets or a mesh's complete dependency kit.
 
 ![Arkive mod editor with demonstration working assets and asset search](docs/screenshots/edit-mods.png)
+
+**Outfit options…** lets a headwear take the place of the character's hair and gives an outfit a material of its own, so other outfits sharing the game's material keep their look. **Import texture set…** writes a painting tool's pictures into a material the way the game expects.
+
+![Arkive Outfit options window with demonstration material slots](docs/screenshots/outfit-options.png)
+
+![Arkive Import texture set window with demonstration pictures](docs/screenshots/texture-set.png)
+
+### Custom Outfit Mods
+
+A full asset replacement mod made with custom assets: a new outfit mesh and its own textures, shown in game.
+
+| | |
+|---|---|
+| ![A full asset replacement outfit mod with custom assets, on a plain background](docs/screenshots/custom-outfit-mod-preview.png) | ![A full asset replacement outfit mod with custom assets, in game](docs/screenshots/custom-outfit-mod-in-game.png) |
 
 ### Mod Library
 
@@ -52,6 +66,10 @@ Every LOD from Arkive's own decoder, coloured by the game's own compiled shaders
 Search a zone's name to open its map. Every part is grouped (terrain, sky, fog, lighting and colour grading, effects, characters, meshes, materials, textures) and marked as this map's own or shared with other maps, so a recolour changes only what you mean it to.
 
 ![Arkive Zone Viewer listing Final Day's terrain parts, which maps share each one, and a terrain material's colour settings](docs/screenshots/zone-viewer-parts.png)
+
+**Export Zone Kit…** (Early Preview) saves everything a map uses into one folder: its 3D scene as glTF with terrain, lights and cube maps, every texture once, the characters it sets with their animations, effect data for rebuilding effects by hand, cutscenes, sound sets and videos. A list of every file, and of anything left out with the reason, is saved with it. The Sounds tab's **Export Set…** and the Asset Library's **Export Effect Data…** and **Export Animations…** save single parts.
+
+![Arkive Export Zone Kit window with its choices for a demonstration map](docs/screenshots/zone-kit-export.png)
 
 ### Recolour
 
@@ -309,6 +327,12 @@ $packages = 'E:\Games\Lost Ark\EFGame\ReleasePC\Packages'
 & $cli catalog "$packages\PACKAGE.upk" --filter hero
 & $cli index-build $packages --cache "$data\cache\library-index" --workers 4
 & $cli index-search $packages --cache "$data\cache\library-index" --metadata "$data\staging\lpk\arkive-asset-metadata.json" --query 'Brelshaza' --scope ObjectAndInGameName --limit 50
+```
+
+Exports read the game's files only. `export-zone` gathers a whole zone; `export-zone-scene`, `export-effects`, `export-animations`, `export-characters`, `export-cutscenes`, `export-sounds` and `export-videos` save single parts. Music is left out of `export-zone` unless `--include-music` is given, and `--plan` lists what it would save:
+
+```powershell
+& $cli export-zone $packages --out 'D:\Exports\Zone' --zone ZONE_ID --family BOSS_FAMILY --plan
 ```
 
 Use the exact physical package/object identity from your own index. Do not rename client packages. Initialize the data root/game configuration in the GUI before library deployment commands.

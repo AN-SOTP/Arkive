@@ -1,0 +1,12 @@
+Save everything a zone uses in one step, new outfit options in Edit mods, and lighter, smoother viewer windows.
+
+- New (Early Preview): Export Zone Kit in the Zone Viewer saves everything a zone uses into one folder: its 3D map with terrain and lighting, the characters it shows with their animations, effect data for rebuilding effects by hand, cutscenes, sound sets and videos. The command line can do the same (export-zone).
+- New (Early Preview): Export Set on the Sounds tab saves a whole sound set, and the Asset Library can export an effect's data or a package's animations.
+- New in Edit mods: Outfit options (a headwear that takes the place of the hair, a material of the outfit's own), Import texture set, and Use my picture's transparency.
+- Edit mods: body shaping works on GLBs exported from Blender, and a clearer message when a picture can't be stored.
+- Work in progress: an enlarged outfit picture now uses the game's larger picture group.
+- Fixes: Arkive no longer closes while it is writing game files.
+- Viewer windows free their memory when closed, and the particle and 3D map views stop redrawing when nothing changes.
+- Faster package reading and checks, with the same results as before.
+- Texture undo keeps the last ten steps, and the Zone Viewer's export no longer writes shared textures twice.
+- Smaller fixes.
