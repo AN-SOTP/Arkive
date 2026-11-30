@@ -39,7 +39,7 @@ public partial class MainWindow
                 return empty;
             }
             var replacements = SoundReplacements;
-            var sounds = await Task.Run(() => FindSoundRows(catalog, replacements, query, "all"));
+            var sounds = await Task.Run(() => FindSoundRows(catalog, replacements, query, "all", new HashSet<string>(), favouritesOnly: false));
             _librarySoundEvents = sounds.Select(sound => sound.Event).ToArray();
             var rows = sounds.Select((sound, index) => new LibraryAssetRow(
                 catalog.AudioRoot, sound.Set, string.Empty, 0, index, AssetKind.Object, LibrarySoundClass, sound.Name, 0, 0, [],

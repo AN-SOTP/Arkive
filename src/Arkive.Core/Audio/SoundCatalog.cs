@@ -119,13 +119,19 @@ public sealed class SoundCatalog
     public SoundClip? Clip(uint sourceId) => _clips.GetValueOrDefault(sourceId);
 
     /// <summary>Named sounds matching <paramref name="query"/> (every word must appear), with their clips.</summary>
-    public IReadOnlyList<SoundEvent> Search(string query, int limit)
+    public IReadOnlyList<SoundEvent> Search(string query, int limit) => Search(null, query, limit);
+
+    /// <summary>The named sounds among <paramref name="names"/> that match <paramref name="query"/> (all of them when it is empty).</summary>
+    public IReadOnlyList<SoundEvent> SearchAmong(IReadOnlySet<string> names, string query, int limit) =>
+        names.Count == 0 ? [] : Search(names, query, limit);
+
+    private IReadOnlyList<SoundEvent> Search(IReadOnlySet<string>? names, string query, int limit)
     {
         var expanded = ExpandWesternNames(query);
         var results = new List<SoundEvent>();
         foreach (var (name, set, id) in _events)
         {
-            if (!AssetSearch.Matches(expanded, name, set)) continue;
+            if (names is not null && !names.Contains(name) || !AssetSearch.Matches(expanded, name, set)) continue;
             var sources = SourcesFor(id);
             if (sources.Count == 0) continue;
             results.Add(new SoundEvent(name, set, id, sources));

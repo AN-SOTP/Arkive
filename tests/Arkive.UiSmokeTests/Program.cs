@@ -39,6 +39,8 @@ internal static class Program
                     await ReleaseScreenshotCapture.RunAsync(shots);
                 else if (args is ["--extraction", ..])
                     await ExtractionWindowChecks.VerifyAsync(root);
+                else if (args is ["--sounds", ..])
+                    await SoundFavouriteChecks.VerifyAsync(root, args.ElementAtOrDefault(1));
                 else if (args is ["--fonts", ..])
                     await FontChecks.VerifyAsync(root, args.ElementAtOrDefault(1));
                 else
@@ -266,6 +268,7 @@ internal static class Program
         await ZoneViewerChecks.VerifyAsync(root, screenshotDirectory);
         await ExtractionWindowChecks.VerifyAsync(root);
         await FontChecks.VerifyAsync(root, screenshotDirectory);
+        await SoundFavouriteChecks.VerifyAsync(root, screenshotDirectory);
         if (screenshotDirectory is not null)
         {
             tabs = Control<TabControl>(window, "MainTabControl");

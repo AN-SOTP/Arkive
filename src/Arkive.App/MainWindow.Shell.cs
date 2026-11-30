@@ -447,6 +447,10 @@ public partial class MainWindow : Window
                 ShowValidationPane = _showValidationPane,
                 CheckForUpdatesOnStartup = _checkForUpdatesOnStartup ?? _restoredSettings.CheckForUpdatesOnStartup,
                 BlenderPath = _blenderPath ?? _restoredSettings.BlenderPath,
+                SoundFavourites = _soundFavourites is null
+                    ? _restoredSettings.SoundFavourites
+                    : Arkive.Core.Audio.SoundFavourites.ToSaved(_soundFavourites),
+                SoundFavouritesOnly = SoundFavouritesOnlyToggle.IsChecked == true,
             };
             _settingsStore.Save(settings);
             Log(

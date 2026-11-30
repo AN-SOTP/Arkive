@@ -10,6 +10,8 @@ namespace Arkive.App;
 /// <summary>One named game sound in the Sounds tab.</summary>
 public sealed record SoundRow(SoundEvent Event, string Length, string Kind, string Status)
 {
+    public bool IsFavourite { get; init; }
+    public string Star => IsFavourite ? "★" : string.Empty;
     public string Name => Event.Name;
     public string Set => Event.Set;
     public int ClipCount => Event.SourceIds.Count;
@@ -22,6 +24,12 @@ public partial class MainWindow
     private SoundReplacementService? _soundReplacements;
     private SoundPreviewService? _soundPreview;
     private bool _soundBusy;
+    private HashSet<string>? _soundFavourites;
+
+    /// <summary>Favourite sounds by name, saved with Arkive's settings.</summary>
+    private HashSet<string> FavouriteSounds => _soundFavourites ??= SoundFavourites.Read(_restoredSettings.SoundFavourites);
+
+    private bool SoundFavouritesOnly => SoundFavouritesOnlyToggle.IsChecked == true;
 
     private SoundReplacementService SoundReplacements =>
         _soundReplacements ??= new SoundReplacementService(_projectRoot, new LostArkProcessGuard());
@@ -39,7 +47,7 @@ public partial class MainWindow
 
     private async void SoundKindComboBox_SelectionChanged(object sender, SelectionChangedEventArgs e)
     {
-        if (IsLoaded && (_soundCatalog is not null || SelectedSoundKind() == "replaced")) await SearchSoundsAsync();
+        if (IsLoaded && (_soundCatalog is not null || SelectedSoundKind() == "replaced" || SoundFavouritesOnly)) await SearchSoundsAsync();
     }
 
     private void SoundResultsGrid_SelectionChanged(object sender, SelectionChangedEventArgs e) =>
@@ -99,7 +107,13 @@ public partial class MainWindow
         if (_soundBusy) return;
         var query = SoundSearchTextBox.Text.Trim();
         var kind = SelectedSoundKind();
-        if (query.Length == 0 && kind != "replaced")
+        var favouritesOnly = SoundFavouritesOnly;
+        if (favouritesOnly && FavouriteSounds.Count == 0)
+        {
+            ShowSoundRows([], kind, favouritesOnly);
+            return;
+        }
+        if (query.Length == 0 && kind != "replaced" && !favouritesOnly)
         {
             SoundStatusText.Text = "Enter part of a sound's name, for example kazeros battle or bgm login.";
             return;
@@ -110,16 +124,11 @@ public partial class MainWindow
         {
             var catalog = await EnsureSoundCatalogAsync();
             if (catalog is null) return;
-            SoundStatusText.Text = $"Searching for {(query.Length > 0 ? query : "your replaced sounds")}…";
+            SoundStatusText.Text = $"Searching for {(query.Length > 0 ? query : favouritesOnly ? "your favourite sounds" : "your replaced sounds")}…";
             var replacements = SoundReplacements;
-            var rows = await Task.Run(() => FindSoundRows(catalog, replacements, query, kind));
-            SoundResultsGrid.ItemsSource = rows;
-            SoundResultsGrid.SelectedItem = rows.FirstOrDefault();
-            SoundStatusText.Text = rows.Count == 0
-                ? kind == "replaced"
-                    ? "You have not replaced any sounds."
-                    : "No sound matched. Try fewer or shorter words; names use the developers' terms (bgm for music, vox for voices)."
-                : $"{rows.Count:N0} sound(s){(rows.Count >= SoundResultLimit ? $" (the first {SoundResultLimit:N0}; add words to narrow the search)" : string.Empty)}. Double-click one to listen and replace its clips.";
+            var favourites = new HashSet<string>(FavouriteSounds, SoundFavourites.NameComparer);
+            var rows = await Task.Run(() => FindSoundRows(catalog, replacements, query, kind, favourites, favouritesOnly));
+            ShowSoundRows(rows, kind, favouritesOnly);
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or InvalidDataException)
         {
@@ -135,17 +144,86 @@ public partial class MainWindow
 
     private const int SoundResultLimit = 300;
 
+    /// <summary>Shows search results, or the results after a favourite changed, and says how many there are.</summary>
+    private void ShowSoundRows(IReadOnlyList<SoundRow> rows, string kind, bool favouritesOnly, string? select = null)
+    {
+        SoundResultsGrid.ItemsSource = rows;
+        SoundResultsGrid.SelectedItem = rows.FirstOrDefault(row => row.Name == select) ?? rows.FirstOrDefault();
+        var cut = rows.Count >= SoundResultLimit ? $" (the first {SoundResultLimit:N0}; add words to narrow the search)" : string.Empty;
+        SoundStatusText.Text = rows.Count == 0
+            ? favouritesOnly
+                ? FavouriteSounds.Count == 0
+                    ? "No favourite sounds yet. Right-click a sound to add it."
+                    : "None of your favourite sounds matched. Clear the search or choose All sounds to see them all."
+                : kind == "replaced"
+                    ? "You have not replaced any sounds."
+                    : "No sound matched. Try fewer or shorter words; names use the developers' terms (bgm for music, vox for voices)."
+            : favouritesOnly
+                ? $"{rows.Count:N0} favourite sound(s){cut}. Double-click one to listen and replace its clips."
+                : $"{rows.Count:N0} sound(s){cut}. Double-click one to listen and replace its clips; right-click one to add it to your favourites.";
+    }
+
+    private async void SoundFavouritesOnlyToggle_Click(object sender, RoutedEventArgs e)
+    {
+        TrySaveSettings("sound favourites filter");
+        // Turning the filter off with no search leaves nothing to show, rather than the favourites as if they were a search.
+        if (!SoundFavouritesOnly && SoundSearchTextBox.Text.Trim().Length == 0 && SelectedSoundKind() != "replaced")
+            SoundResultsGrid.ItemsSource = Array.Empty<SoundRow>();
+        await SearchSoundsAsync();
+    }
+
+    private void SoundResultsGrid_ContextMenuOpening(object sender, ContextMenuEventArgs e)
+    {
+        if (SoundResultsGrid.SelectedItem is not SoundRow row || _soundBusy)
+        {
+            e.Handled = true;
+            return;
+        }
+        SoundFavouriteMenuItem.Header = row.IsFavourite ? "Remove from Favourites" : "Add to Favourites";
+    }
+
+    private void SoundFavouriteMenuItem_Click(object sender, RoutedEventArgs e)
+    {
+        if (SoundResultsGrid.SelectedItem is SoundRow row && !_soundBusy) ToggleSoundFavourite(row);
+    }
+
+    private void ToggleSoundFavourite(SoundRow row)
+    {
+        var favourite = SoundFavourites.Toggle(FavouriteSounds, row.Name);
+        TrySaveSettings(favourite ? "sound favourite added" : "sound favourite removed");
+        Log($"Sound favourite {(favourite ? "added" : "removed")}: {row.Name}.");
+        var favouritesOnly = SoundFavouritesOnly;
+        var rows = (SoundResultsGrid.ItemsSource as IEnumerable<SoundRow> ?? [])
+            .Select(item => SoundFavourites.NameComparer.Equals(item.Name, row.Name) ? item with { IsFavourite = favourite } : item)
+            .Where(item => item.IsFavourite || !favouritesOnly)
+            .ToArray();
+        ShowSoundRows(rows, SelectedSoundKind(), favouritesOnly, row.Name);
+    }
+
+    private void RestoreSoundFavourites(ArkiveSettings settings)
+    {
+        _soundFavourites = SoundFavourites.Read(settings.SoundFavourites);
+        SoundFavouritesOnlyToggle.IsChecked = settings.SoundFavouritesOnly;
+    }
+
     private static IReadOnlyList<SoundRow> FindSoundRows(
-        SoundCatalog catalog, SoundReplacementService replacements, string query, string kind)
+        SoundCatalog catalog, SoundReplacementService replacements, string query, string kind,
+        IReadOnlySet<string> favourites, bool favouritesOnly)
     {
         var state = replacements.LoadState();
         var replaced = state.Replacements.Select(record => record.SourceId).ToHashSet();
         IEnumerable<SoundEvent> events;
-        if (kind == "replaced")
+        if (kind == "replaced" || favouritesOnly)
         {
-            var names = state.Replacements.Select(record => record.SoundName).ToHashSet(StringComparer.OrdinalIgnoreCase);
-            events = names.SelectMany(name => catalog.Search(name, 50).Where(item => item.Name.Equals(name, StringComparison.OrdinalIgnoreCase)))
-                .Where(item => query.Length == 0 || Arkive.Core.Discovery.AssetSearch.Matches(query, item.Name, item.Set));
+            var names = new HashSet<string>(SoundFavourites.NameComparer);
+            if (favouritesOnly) names.UnionWith(favourites);
+            if (kind == "replaced")
+            {
+                var replacedNames = state.Replacements.Select(record => record.SoundName);
+                if (favouritesOnly) names.IntersectWith(replacedNames);
+                else names = replacedNames.ToHashSet(SoundFavourites.NameComparer);
+            }
+            events = catalog.SearchAmong(names, query, SoundResultLimit * 20);
         }
         else
         {
@@ -165,7 +243,10 @@ public partial class MainWindow
                 item,
                 FormatLengths(lengths),
                 isMusic ? "Music" : clips.Any(clip => clip.Files.Any(file => file.Language != "sfx")) ? "Voice" : "Effect",
-                replacedCount == 0 ? string.Empty : replacedCount == clips.Length ? "Replaced" : $"{replacedCount} of {clips.Length} replaced"));
+                replacedCount == 0 ? string.Empty : replacedCount == clips.Length ? "Replaced" : $"{replacedCount} of {clips.Length} replaced")
+            {
+                IsFavourite = favourites.Contains(item.Name),
+            });
             if (rows.Count >= SoundResultLimit) break;
         }
         return rows;

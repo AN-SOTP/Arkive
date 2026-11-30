@@ -30,6 +30,9 @@ public partial class SoundWindow : Window
     private bool _updatingPosition;
     private bool _busy;
 
+    /// <summary>The volume every sound window opens with: the last one chosen while Arkive runs.</summary>
+    internal static double Volume { get; private set; } = 0.8;
+
     public SoundWindow(
         SoundCatalog catalog,
         SoundEvent sound,
@@ -39,6 +42,7 @@ public partial class SoundWindow : Window
     {
         InitializeComponent();
         _catalog = catalog;
+        VolumeSlider.Value = Volume;
         _sound = sound;
         _replacements = replacements;
         _preview = preview;
@@ -264,6 +268,8 @@ public partial class SoundWindow : Window
 
     private void VolumeSlider_ValueChanged(object sender, RoutedPropertyChangedEventArgs<double> e)
     {
+        if (_catalog is null) return; // still being built: the slider's own starting value is not a choice
+        Volume = e.NewValue;
         if (_output is not null) _output.Volume = (float)e.NewValue;
     }
 

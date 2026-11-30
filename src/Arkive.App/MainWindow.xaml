@@ -1031,6 +1031,9 @@
                                     <ComboBoxItem Content="Sound effects and voices" Tag="effects" />
                                     <ComboBoxItem Content="Replaced by you" Tag="replaced" />
                                 </ComboBox>
+                                <ToggleButton x:Name="SoundFavouritesOnlyToggle" Content="★ Favourites Only"
+                                              Style="{StaticResource FilterToggleButtonStyle}" Click="SoundFavouritesOnlyToggle_Click"
+                                              ToolTip="Show only the sounds you marked as favourites (right-click a sound to add or remove it). With no search, every favourite is shown." />
                                 <Button x:Name="SoundOpenButton" Content="Listen and replace…" IsEnabled="False"
                                         Style="{StaticResource PrimaryButtonStyle}" Click="SoundOpenButton_Click"
                                         ToolTip="Open the selected sound to play its clips and replace or restore them." />
@@ -1045,8 +1048,15 @@
                         <DataGrid x:Name="SoundResultsGrid" IsReadOnly="True" AutoGenerateColumns="False"
                                   CanUserAddRows="False" CanUserResizeColumns="True" SelectionMode="Single" SelectionUnit="FullRow"
                                   SelectionChanged="SoundResultsGrid_SelectionChanged"
-                                  MouseDoubleClick="SoundResultsGrid_MouseDoubleClick">
+                                  MouseDoubleClick="SoundResultsGrid_MouseDoubleClick"
+                                  ContextMenuOpening="SoundResultsGrid_ContextMenuOpening">
+                            <DataGrid.ContextMenu>
+                                <ContextMenu>
+                                    <MenuItem x:Name="SoundFavouriteMenuItem" Header="Add to Favourites" Click="SoundFavouriteMenuItem_Click" />
+                                </ContextMenu>
+                            </DataGrid.ContextMenu>
                             <DataGrid.Columns>
+                                <DataGridTextColumn Header="★" Binding="{Binding Star}" Width="32" CanUserResize="False" />
                                 <DataGridTextColumn Header="Sound" Binding="{Binding Name}" Width="3*" MinWidth="220" />
                                 <DataGridTextColumn Header="Length" Binding="{Binding Length}" Width="130" />
                                 <DataGridTextColumn Header="Clips" Binding="{Binding ClipCount}" Width="55" />

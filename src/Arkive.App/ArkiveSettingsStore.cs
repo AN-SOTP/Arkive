@@ -60,6 +60,11 @@ internal sealed record ArkiveSettings
     public bool CheckForUpdatesOnStartup { get; init; } = true;
 
     public string? BlenderPath { get; init; }
+
+    /// <summary>Favourite sounds by name (see <see cref="Arkive.Core.Audio.SoundFavourites"/>).</summary>
+    public IReadOnlyList<string> SoundFavourites { get; init; } = [];
+
+    public bool SoundFavouritesOnly { get; init; }
 }
 
 internal sealed class ArkiveSettingsStore

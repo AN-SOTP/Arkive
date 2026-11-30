@@ -11,7 +11,36 @@ internal static class SoundSmokeTests
         new("writes PCM .wem files the format reader understands, and fits music length", TestPcmWem),
         new("names sounds, replaces a packaged clip and a loose music file, and restores both byte for byte", TestReplaceAndRestore),
         new("fits music segments and their intro to a replacement's length and restores the bank byte for byte", TestFitMusicLength),
+        new("keeps favourite sounds by name and finds them with or without a search", TestFavourites),
     ];
+
+    private static void TestFavourites()
+    {
+        var root = Path.Combine(fixtureDirectory, "sounds-favourites", "WwiseAudioPackage");
+        Directory.CreateDirectory(root);
+        File.WriteAllBytes(Path.Combine(root, "TESTPACKAGE.pck"), WwiseAudioFile.Scramble(BuildPackage()));
+        File.WriteAllBytes(Path.Combine(root, LostArkAudioFileNames.ForSource(MusicSourceId)), WwiseAudioFile.Scramble(VorbisWem(44100, 2)));
+        var catalog = SoundCatalog.Build(root, [("test_event", "s_test"), ("test_music", "s_test")]);
+
+        // Saved names come back as a set: blanks dropped, spaces trimmed, one name whatever its case.
+        var favourites = SoundFavourites.Read([" test_event ", "TEST_EVENT", "", null, "gone_after_update"]);
+        Assert(favourites.Count == 2 && favourites.Contains("Test_Event") && favourites.Contains("gone_after_update"),
+            $"saved favourites were read as {string.Join(", ", favourites)}");
+        string[] Names(IEnumerable<SoundEvent> events) => events.Select(item => item.Name).ToArray();
+        Assert(Names(catalog.SearchAmong(favourites, string.Empty, 10)).SequenceEqual(["test_event"]),
+            "an empty search did not show every favourite the game still has");
+        Assert(Names(catalog.SearchAmong(favourites, "event", 10)).SequenceEqual(["test_event"]) &&
+               catalog.SearchAmong(favourites, "music", 10).Count == 0, "the search did not narrow the favourites");
+        Assert(catalog.SearchAmong(new HashSet<string>(), string.Empty, 10).Count == 0, "no favourites listed sounds");
+
+        Assert(SoundFavourites.Toggle(favourites, "test_music") && !SoundFavourites.Toggle(favourites, "TEST_EVENT"),
+            "a favourite was not added, or not removed by another spelling");
+        Assert(Names(catalog.SearchAmong(favourites, string.Empty, 10)).SequenceEqual(["test_music"]),
+            "the favourites did not follow an add and a remove");
+        var saved = SoundFavourites.ToSaved(favourites);
+        Assert(saved.SequenceEqual(["gone_after_update", "test_music"]) && SoundFavourites.Read(saved).SetEquals(favourites),
+            $"favourites did not save and read back: {string.Join(", ", saved)}");
+    }
 
     private static void TestCipherOffsets()
     {

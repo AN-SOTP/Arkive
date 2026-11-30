@@ -266,6 +266,7 @@ public partial class MainWindow : Window
             LibraryScratchTextBox.Text = $"Fast scratch: {_libraryScratchPath}";
         }
 
+        RestoreSoundFavourites(settings);
         RestoreWorkflowLayout(settings);
         var ratio = Math.Clamp(settings.ResultsPaneRatio, 0.25, 0.9);
         _lastValidationPaneRatio = 1 - ratio;
