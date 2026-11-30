@@ -247,7 +247,8 @@ internal static class ReadyCheckedSmokeTests
             "a remembered working file was opened");
 
         Assert(ArkiveModListMemory.Load(fixture.Root, "9.9.8+test") is null, "a list remembered by another Arkive version was used");
-        Assert(ArkiveModListMemory.Recall(loaded, fixture.Library, "0" + sha[1..]) is null, "a list remembered for another library file was used");
+        var otherSha = (sha[0] == '0' ? "1" : "0") + sha[1..];
+        Assert(ArkiveModListMemory.Recall(loaded, fixture.Library, otherSha) is null, "a list remembered for another library file was used");
         Assert(ArkiveModListMemory.Recall(loaded, fixture.Library, null) is null, "a list was used for a library whose file is unknown");
         var replaced = fixture.Library with
         {
