@@ -39,17 +39,7 @@ public partial class MainWindow
         ShowExtraction(new ExtractionJob(
             ExtractionMessages.ZoneKitTitle,
             ExtractionMessages.ZoneKitExplanation(map.Name),
-            [
-                new ExtractionOption("textures", ExtractionMessages.TextureFormat, ExtractionMessages.TextureFormatTip, Choices: ["DDS", "PNG", "TGA"]),
-                new ExtractionOption("cutscenes", ExtractionMessages.Cutscenes),
-                new ExtractionOption("characters", ExtractionMessages.Characters, ExtractionMessages.CharactersTip),
-                new ExtractionOption("families", ExtractionMessages.Families, ExtractionMessages.FamiliesTip, On: false),
-                new ExtractionOption("animations", ExtractionMessages.Animations),
-                new ExtractionOption("effects", ExtractionMessages.Effects, ExtractionMessages.EffectsTip),
-                new ExtractionOption("sounds", ExtractionMessages.Sounds),
-                new ExtractionOption("music", ExtractionMessages.LeaveOutMusic),
-                new ExtractionOption("soundFormat", ExtractionMessages.SoundFormat, Choices: ["WAV", "WEM"]),
-            ],
+            ExtractionMessages.ZoneKitOptions(),
             ExportManifest.SafeName(map.Name),
             async (folder, choices, progress, token) =>
             {
@@ -187,8 +177,22 @@ public partial class MainWindow
 }
 
 /// <summary>The words of the export actions, in one place.</summary>
-internal static class ExtractionMessages
+public static class ExtractionMessages
 {
+    /// <summary>The choices the zone kit export offers.</summary>
+    public static IReadOnlyList<ExtractionOption> ZoneKitOptions() =>
+    [
+        new ExtractionOption("textures", TextureFormat, TextureFormatTip, Choices: ["DDS", "PNG", "TGA"]),
+        new ExtractionOption("cutscenes", Cutscenes),
+        new ExtractionOption("characters", Characters, CharactersTip),
+        new ExtractionOption("families", Families, FamiliesTip, On: false),
+        new ExtractionOption("animations", Animations),
+        new ExtractionOption("effects", Effects, EffectsTip),
+        new ExtractionOption("sounds", Sounds),
+        new ExtractionOption("music", LeaveOutMusic),
+        new ExtractionOption("soundFormat", SoundFormat, Choices: ["WAV", "WEM"]),
+    ];
+
     public const string NoGameFolder = "Choose the game's Packages folder in the Asset Library first; exports read the game's files from there.";
 
     public const string ZoneKitTitle = "Export Zone Kit";

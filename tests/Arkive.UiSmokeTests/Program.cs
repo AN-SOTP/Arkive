@@ -35,6 +35,8 @@ internal static class Program
                     await PublicScreenshotCapture.RunAsync(root, destination);
                 else if (args is ["--zone-viewer", ..])
                     await ZoneViewerChecks.VerifyAsync(root, args.ElementAtOrDefault(1));
+                else if (args is ["--release-screenshots", var shots])
+                    await ReleaseScreenshotCapture.RunAsync(shots);
                 else if (args is ["--extraction", ..])
                     await ExtractionWindowChecks.VerifyAsync(root);
                 else if (args is ["--fonts", ..])
