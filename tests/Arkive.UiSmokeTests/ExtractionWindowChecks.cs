@@ -87,6 +87,21 @@ internal static class ExtractionWindowChecks
         }
     }
 
+    /// <summary>The main window's export actions show only where they apply.</summary>
+    internal static void VerifyMainWindow(MainWindow window)
+    {
+        var exportSet = Control<Button>(window, "SoundExportSetButton");
+        Check((string)exportSet.Content == "Export Set…" && (Control<DataGrid>(window, "SoundResultsGrid").SelectedItem is not null || !exportSet.IsEnabled),
+            "The Sounds tab's Export Set can be pressed with no sound chosen.");
+        var effect = Control<MenuItem>(window, "LibraryExportEffectButton");
+        var animations = Control<MenuItem>(window, "LibraryExportAnimationsButton");
+        Check((string)effect.Header == "Export Effect Data…" && (string)animations.Header == "Export Animations…",
+            "The Asset Library's export actions are missing or not in Title Case.");
+        Check(Control<DataGrid>(window, "LibraryGrid").SelectedItem is not null || effect.Visibility == Visibility.Collapsed && animations.Visibility == Visibility.Collapsed,
+            "The Asset Library offers effect or animation export with nothing chosen.");
+        Console.WriteLine("PASS: the Sounds tab and Asset Library offer their exports only where they apply");
+    }
+
     private static ExtractionWindow Open(ExtractionJob job, string parent)
     {
         var window = new ExtractionWindow(job, parent)

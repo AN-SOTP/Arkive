@@ -105,6 +105,79 @@ public partial class MainWindow
             }));
     }
 
+    // Shown only for the rows they apply to: an effect, or an animation set or skeletal mesh.
+    private void UpdateLibraryExtractionActions(LibraryAssetRow? row)
+    {
+        LibraryExportEffectButton.Visibility = row is not null && IsParticleRow(row) ? Visibility.Visible : Visibility.Collapsed;
+        LibraryExportAnimationsButton.Visibility = row is not null && IsAnimationRow(row) ? Visibility.Visible : Visibility.Collapsed;
+    }
+
+    private static bool IsAnimationRow(LibraryAssetRow row) =>
+        row.ClassName.Equals("AnimSet", StringComparison.OrdinalIgnoreCase) || row.ClassName.Equals("AnimSequence", StringComparison.OrdinalIgnoreCase) ||
+        row.ClassName.Equals("SkeletalMesh", StringComparison.OrdinalIgnoreCase);
+
+    private void LibraryExportEffectButton_Click(object sender, RoutedEventArgs e)
+    {
+        if (LibraryGrid.SelectedItem is not LibraryAssetRow row || !IsParticleRow(row) || OpenExportGame() is not { } game) return;
+        var system = $"{row.PackageAlias}.{row.ObjectName}";
+        ShowExtraction(new ExtractionJob(
+            ExtractionMessages.EffectTitle,
+            ExtractionMessages.EffectExplanation(system),
+            [
+                new ExtractionOption("textures", ExtractionMessages.TextureFormat, ExtractionMessages.TextureFormatTip, Choices: ["DDS", "PNG", "TGA"]),
+                new ExtractionOption("package", ExtractionMessages.WholeEffectPackage(row.PackageAlias), On: false),
+            ],
+            ExportManifest.SafeName(row.ObjectName),
+            async (folder, choices, progress, token) =>
+            {
+                var manifest = new ExportManifest(folder);
+                var textures = new ExportTextures(manifest, game.Protection, game.Tool);
+                var request = choices.On("package") ? new EffectExportRequest { Packages = [row.PackageAlias] } : new EffectExportRequest { Systems = [system] };
+                var result = await EffectExport.ExportAsync(game, manifest, textures, request, Format(choices.Choice("textures")), progress, token).ConfigureAwait(false);
+                manifest.Save();
+                Log($"Effect data exported: {system}, folder={folder}, systems={result.Systems.Count}, problems={result.Problems.Count}.");
+                return ExtractionMessages.EffectDone(result);
+            }));
+    }
+
+    private void LibraryExportAnimationsButton_Click(object sender, RoutedEventArgs e)
+    {
+        if (LibraryGrid.SelectedItem is not LibraryAssetRow row || !IsAnimationRow(row) || OpenExportGame() is not { } game) return;
+        var package = row.PackageAlias;
+        var isSet = row.ClassName.Equals("AnimSet", StringComparison.OrdinalIgnoreCase);
+        ShowExtraction(new ExtractionJob(
+            ExtractionMessages.AnimationsTitle,
+            ExtractionMessages.AnimationsExplanation(package),
+            [
+                new ExtractionOption("only", ExtractionMessages.OnlyThisSet(row.ObjectName), On: isSet),
+                new ExtractionOption("meshes", ExtractionMessages.WithMeshes, On: !isSet),
+                new ExtractionOption("gltf", ExtractionMessages.AnimationGltf),
+            ],
+            ExportManifest.SafeName(package),
+            async (folder, choices, progress, token) =>
+            {
+                var manifest = new ExportManifest(folder);
+                string message;
+                if (choices.On("meshes"))
+                {
+                    var kit = await CharacterKitExport.ExportAsync(game, manifest, new CharacterKitRequest { Package = package, AnimationGltf = choices.On("gltf") },
+                        progress, token).ConfigureAwait(false);
+                    message = ExtractionMessages.CharacterDone(kit);
+                }
+                else
+                {
+                    var request = choices.On("only") && isSet
+                        ? new AnimationExportRequest { Sets = [$"{package}.{row.ObjectName}"], Gltf = choices.On("gltf") }
+                        : new AnimationExportRequest { Packages = [package], Gltf = choices.On("gltf") };
+                    var result = await AnimationExport.ExportAsync(game, manifest, request, progress, token).ConfigureAwait(false);
+                    message = ExtractionMessages.AnimationsDone(result);
+                }
+                manifest.Save();
+                Log($"Animations exported: package={package}, folder={folder}. {message}");
+                return message;
+            }));
+    }
+
     private static ExportTextureFormat Format(string choice) => choice switch
     {
         "PNG" => ExportTextureFormat.Png,
@@ -154,6 +227,46 @@ internal static class ExtractionMessages
         var text = $"Saved {result.Clips:N0} clips of {result.Events:N0} sounds ({result.FilesWritten:N0} files written, {result.FilesKept:N0} already there).";
         if (result.ClipsLeftOut > 0 || result.SetsLeftOut > 0) text += $" Left out: {result.ClipsLeftOut:N0} clips, each listed with its reason in {ExportManifest.FileName}.";
         if (result.Failures > 0) text += $" {result.Failures:N0} clips failed.";
+        return text;
+    }
+
+    public const string EffectTitle = "Export Effect Data";
+
+    public static string EffectExplanation(string system) =>
+        $"Saves {system} as a data dump for rebuilding it by hand in another program: every emitter, detail level, module and curve as JSON, " +
+        "with its materials, textures and meshes once each. It is not a playable effect. " + ExtractionText.ReadOnlyNote;
+
+    public static string WholeEffectPackage(string package) => $"Every Effect in {package}";
+
+    public static string EffectDone(EffectExportResult result)
+    {
+        var text = $"Saved {result.Systems.Count:N0} effects with {result.Materials.Count:N0} materials, {result.Textures.Count:N0} textures and {result.Meshes.Count:N0} meshes.";
+        if (result.NotFound.Count > 0) text += $" {result.NotFound.Count:N0} were not found.";
+        if (result.Problems.Count > 0) text += $" Problems: {string.Join("; ", result.Problems.Take(3))}";
+        return text;
+    }
+
+    public const string AnimationsTitle = "Export Animations";
+
+    public static string AnimationsExplanation(string package) =>
+        $"Saves the animation sets of {package} as .psa (written by UModel) and, if chosen, as glTF animations on the skeleton of its mesh (written by Arkive), " +
+        "with a list of each set's sequences. " + ExtractionText.ReadOnlyNote;
+
+    public static string OnlyThisSet(string set) => $"Only the Set {set}";
+    public const string WithMeshes = "With the Package's Skeletal Meshes (glTF)";
+    public const string AnimationGltf = "Also as glTF";
+
+    public static string AnimationsDone(AnimationExportResult result)
+    {
+        var text = $"Saved {result.Sets.Count(set => set.Psa is not null):N0} animation sets ({result.Sets.Sum(set => set.Sequences):N0} sequences).";
+        if (result.Failures > 0) text += $" {result.Failures:N0} parts were not written; see {ExportManifest.FileName}.";
+        return text;
+    }
+
+    public static string CharacterDone(CharacterKitResult result)
+    {
+        var text = $"Saved {result.Meshes.Count(mesh => mesh.Gltf.Count > 0):N0} meshes and {result.Animations?.Sets.Count ?? 0:N0} animation sets.";
+        if (result.Failures > 0) text += $" {result.Failures:N0} parts were not written; see {ExportManifest.FileName}.";
         return text;
     }
 

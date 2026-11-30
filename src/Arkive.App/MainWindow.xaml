@@ -593,6 +593,12 @@
                                     <Separator />
                                     <MenuItem x:Name="LibraryExportButton" Header="Export selected" Click="LibraryExportButton_Click"
                                               ToolTip="Export this texture, mesh, or material into an isolated Arkive export workspace session." />
+                                    <MenuItem x:Name="LibraryExportEffectButton" Header="Export Effect Data…" Visibility="Collapsed"
+                                              Click="LibraryExportEffectButton_Click"
+                                              ToolTip="Saves this effect as data (every emitter, module and curve, its materials and textures) for rebuilding it by hand. Early Preview." />
+                                    <MenuItem x:Name="LibraryExportAnimationsButton" Header="Export Animations…" Visibility="Collapsed"
+                                              Click="LibraryExportAnimationsButton_Click"
+                                              ToolTip="Saves this package's animation sets as .psa and glTF, with its skeletal meshes. Early Preview." />
                                     <MenuItem x:Name="LibraryExploreRelationshipsButton" Header="Explore relationships"
                                               Click="LibraryExploreRelationshipsButton_Click" />
                                     <MenuItem x:Name="LibraryBaselineButton" Header="Create asset baseline" Click="LibraryBaselineButton_Click" />

@@ -260,6 +260,7 @@ internal static class Program
         await ModPackChecks.VerifyAsync(window, root, screenshotDirectory);
         await ModSearchDropChecks.VerifyAsync(window, root, screenshotDirectory);
         await RefreshOrderChecks.VerifyAsync(window, root);
+        ExtractionWindowChecks.VerifyMainWindow(window);
         await ZoneViewerChecks.VerifyAsync(root, screenshotDirectory);
         await ExtractionWindowChecks.VerifyAsync(root);
         await FontChecks.VerifyAsync(root, screenshotDirectory);

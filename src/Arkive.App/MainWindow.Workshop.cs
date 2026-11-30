@@ -567,6 +567,7 @@ public partial class MainWindow : Window
     private void UpdateLibraryActionState()
     {
         var row = LibraryGrid.SelectedItem as LibraryAssetRow;
+        UpdateLibraryExtractionActions(row);
         if (row is not null && IsLibrarySoundRow(row))
         {
             UpdateLibrarySoundActionState();
