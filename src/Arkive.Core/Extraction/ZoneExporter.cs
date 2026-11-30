@@ -41,7 +41,7 @@ public sealed record ZoneExportResult(string Name, string Folder, string SceneFi
 public static class ZoneExporter
 {
     public const int FormatVersion = 1;
-    private static readonly JsonSerializerOptions Indented = new(JsonSerializerDefaults.Web) { WriteIndented = true };
+    private static readonly JsonSerializerOptions Indented = ExportJson.Indented;
 
     public static async Task<ZoneExportResult> ExportAsync(ExportGame game, ZoneLevelSet map, ExportManifest manifest, ZoneExportOptions? options = null,
         IProgress<ExportProgress>? progress = null, CancellationToken cancellationToken = default)
@@ -646,7 +646,7 @@ public static class ZoneExporter
         JsonObject conventions)
     {
         using var stream = File.Create(path);
-        using var writer = new Utf8JsonWriter(stream, new JsonWriterOptions { Indented = true });
+        using var writer = new Utf8JsonWriter(stream, ExportJson.Writer);
         writer.WriteStartObject();
         writer.WriteString("what", "Every mesh placement of a game map: which mesh, with which materials, in which level, and where.");
         writer.WriteString("map", map.Name);

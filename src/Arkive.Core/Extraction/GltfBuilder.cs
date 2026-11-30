@@ -22,7 +22,7 @@ public sealed class GltfBuilder : IDisposable
     public const int ElementArrayBuffer = 34963;
     public const string LightsExtension = "KHR_lights_punctual";
 
-    private static readonly JsonSerializerOptions Indented = new() { WriteIndented = true };
+    private static readonly JsonSerializerOptions Indented = ExportJson.Indented;
     private readonly Stream _buffer;
     private readonly string? _gltfPath;
     private readonly JsonArray _views = [], _accessors = [], _nodes = [], _meshes = [], _materials = [], _textures = [],
