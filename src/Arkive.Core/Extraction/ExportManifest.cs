@@ -32,7 +32,7 @@ public sealed class ExportManifest
 {
     public const string FileName = "arkive-export.json";
     public const int CurrentVersion = 1;
-    private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web) { WriteIndented = true };
+    private static readonly JsonSerializerOptions Json = ExportJson.Indented;
 
     private readonly object _gate = new();
     private readonly Dictionary<string, ExportedFile> _files = new(StringComparer.OrdinalIgnoreCase);
