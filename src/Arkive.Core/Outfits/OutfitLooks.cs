@@ -15,12 +15,24 @@ public sealed record OutfitLookEdit(string Entry, int Slot, string Material, str
     [JsonIgnore]
     public string Key => $"{Entry.ToLowerInvariant()}#{Slot}";
 
+    /// <summary>
+    /// True for a change to the look's settings rather than to a material slot (slot <see cref="OutfitLooks.SettingsSlot"/>):
+    /// Material and OriginalMaterial then hold the look's twelve settings as numbers separated by spaces, and the dyed
+    /// fields are empty. A headwear's settings say, among other things, whether it takes the place of the character's hair.
+    /// </summary>
     [JsonIgnore]
-    public bool Added => OriginalMaterial is null;
+    public bool Settings => Slot == OutfitLooks.SettingsSlot;
+
+    [JsonIgnore]
+    public bool Added => OriginalMaterial is null && !Settings;
 }
 
 /// <summary>An item look: the mesh it puts on the character and the materials (by mesh slot) it draws it with, normally and dyed.</summary>
-public sealed record OutfitLook(string Entry, string Mesh, IReadOnlyList<string> Materials, IReadOnlyList<string> DyeMaterials);
+public sealed record OutfitLook(string Entry, string Mesh, IReadOnlyList<string> Materials, IReadOnlyList<string> DyeMaterials)
+{
+    /// <summary>The look's twelve settings (after its name), as numbers separated by spaces; empty when they could not be read.</summary>
+    public string Settings { get; init; } = "";
+}
 
 /// <summary>
 /// The game's item look files. The game draws an outfit piece with the materials its item's look lists, slot by slot,
@@ -39,7 +51,45 @@ public static class OutfitLooks
     public static OutfitLook? Read(string entry, byte[] bytes) => Find(bytes) is { } layout
         ? new OutfitLook(entry, layout.Mesh.Text, layout.Materials.Items.Select(item => item.Text).ToArray(),
             layout.Materials.Items.Select((_, slot) => slot < layout.Dyes.Items.Count ? layout.Dyes.Items[slot].Text : "").ToArray())
+        {
+            Settings = SettingsAt(bytes) is { } settings ? SettingsText(settings.Values) : "",
+        }
         : null;
+
+    /// <summary>The slot number of an edit that changes a look's settings instead of a material slot.</summary>
+    public const int SettingsSlot = -1;
+
+    private const int SettingCount = 12;
+
+    /// <summary>
+    /// The settings a headwear look has when it takes the place of the character's hair, as the game's own hair-replacing
+    /// headwear has them (Radiant and Gentle Snowfield Formal Party); headwear worn over the hair has 3 0 8 8 0 0 0 0 0 0 0 0.
+    /// </summary>
+    public const string HeadwearReplacingHair = "3 0 0 0 0 0 0 0 0 1 0 0";
+
+    /// <summary>A look's settings from their text (twelve whole numbers separated by spaces); null when it is not that.</summary>
+    public static int[]? ParseSettings(string? text)
+    {
+        var parts = (text ?? "").Split(' ', StringSplitOptions.RemoveEmptyEntries);
+        if (parts.Length != SettingCount) return null;
+        var values = new int[SettingCount];
+        for (var index = 0; index < SettingCount; index++)
+            if (!int.TryParse(parts[index], System.Globalization.NumberStyles.AllowLeadingSign,
+                    System.Globalization.CultureInfo.InvariantCulture, out values[index])) return null;
+        return values;
+    }
+
+    private static string SettingsText(IEnumerable<int> values) =>
+        string.Join(' ', values.Select(value => value.ToString(System.Globalization.CultureInfo.InvariantCulture)));
+
+    // A look starts with three values and its own name; its twelve settings follow, and then more text.
+    private static (int Start, int[] Values)? SettingsAt(byte[] bytes)
+    {
+        if (TextAt(bytes, 12) is not { Text.Length: > 0 } name) return null;
+        var start = name.End;
+        if (start + SettingCount * 4 > bytes.Length || TextAt(bytes, start + SettingCount * 4) is not { Text.Length: > 0 }) return null;
+        return (start, Enumerable.Range(0, SettingCount).Select(index => BinaryPrimitives.ReadInt32LittleEndian(bytes.AsSpan(start + index * 4))).ToArray());
+    }
 
     /// <summary>
     /// The look with <paramref name="edits"/> written into its slots. Slots added after the look's own are appended to
@@ -53,6 +103,15 @@ public static class OutfitLooks
         var added = new SortedDictionary<int, OutfitLookEdit>();
         foreach (var edit in edits)
         {
+            if (edit.Settings)
+            {
+                var settings = SettingsAt(bytes) ?? throw new InvalidDataException($"{entry} has no settings Arkive can change.");
+                if (!SettingsText(settings.Values).Equals(edit.OriginalMaterial, StringComparison.Ordinal))
+                    throw new InvalidDataException($"{entry}'s settings are no longer {edit.OriginalMaterial} in this game version.");
+                var values = ParseSettings(edit.Material) ?? throw new InvalidDataException($"{entry}'s new settings are not twelve numbers.");
+                changes.Add((settings.Start, settings.Start + SettingCount * 4, [.. values.SelectMany(Int)]));
+                continue;
+            }
             if (edit.Added)
             {
                 if (!added.TryAdd(edit.Slot, edit)) throw new InvalidDataException($"{entry} slot {edit.Slot} is added twice.");

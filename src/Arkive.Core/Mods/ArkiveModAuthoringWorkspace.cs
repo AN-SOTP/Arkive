@@ -14,6 +14,9 @@ public sealed record ArkiveModAuthoringDraft(
     public IReadOnlyList<string> ReferenceEditIds { get; init; } = [];
     public IReadOnlyDictionary<string, string> SavedBindings { get; init; } = new Dictionary<string, string>();
 
+    /// <summary>The artist's choices for the mod's outfit pieces (see <see cref="Outfits.OutfitPieceOptions"/>), one per mesh.</summary>
+    public IReadOnlyList<Outfits.OutfitPieceOptions> OutfitPieces { get; init; } = [];
+
     public ArkiveModAuthoringDraft RemoveAssets(IEnumerable<string> editIds, IEnumerable<string> assetIds)
     {
         var edits = editIds.ToHashSet(StringComparer.OrdinalIgnoreCase);

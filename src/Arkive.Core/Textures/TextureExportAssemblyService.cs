@@ -175,7 +175,22 @@ public sealed class TextureExportAssemblyService
             !payload.MipPayloadLayoutConfirmed || !payload.AllStoragePayloadsDecode ||
             !payload.AllQualityGatesPassed)
         {
-            Refuse("TEA006", "A fully passing, staging-only replacement payload set is required.");
+            // The usual cause is a picture the game's compressed format cannot hold closely enough: say which picture,
+            // how far off it was, and what brings it within reach.
+            var worst = payload.Mips.Where(mip => !mip.Quality.QualityGatePassed)
+                .OrderByDescending(mip => mip.Quality.MaximumNormalAngularErrorDegrees ?? 0).ThenBy(mip => mip.MipIndex).FirstOrDefault();
+            Refuse("TEA006", worst switch
+            {
+                null => $"{payload.ObjectName} could not be prepared for the game: its replacement pictures did not all pass Arkive's checks.",
+                { Quality.MaximumNormalAngularErrorDegrees: { } angle } =>
+                    $"The normal map {payload.ObjectName} has edges too sharp for the game's compressed format: at {worst.Width}x{worst.Height} " +
+                    $"some directions came back {angle:N0} degrees off (60 is the most allowed; the average was " +
+                    $"{worst.Quality.MeanNormalAngularErrorDegrees:N1}). Soften the normal map by about a pixel (a slight blur) and save it " +
+                    "again, or import it with Import texture set, which softens it only as much as needed.",
+                _ => $"The picture {payload.ObjectName} lost too much detail in the game's compressed format at {worst.Width}x{worst.Height} " +
+                     $"(quality {worst.Quality.PsnrDb:N1} dB, 24 is the least allowed). Very noisy or dithered pictures do this: " +
+                     "smooth the noise a little and save it again.",
+            });
         }
         var layoutPath = RequireFile(
             payload.LayoutConfirmationManifestPath, "TEA007", "layout-confirmation manifest");
@@ -570,6 +585,8 @@ public sealed class TextureExportAssemblyService
         }
         Add("SizeX", value => value << levels, required: true);
         Add("SizeY", value => value << levels, required: true);
+        // OriginalSize grows with the size. Tested in game on 2026-11-29 with a resolution chart: leaving it as the game
+        // had it makes no difference to what is drawn (a player outfit picture is drawn at 1024 at most either way).
         Add("OriginalSizeX", value => value << levels, required: false);
         Add("OriginalSizeY", value => value << levels, required: false);
         Add("MipTailBaseIdx", value => value + levels, required: false);

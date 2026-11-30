@@ -323,6 +323,21 @@ public sealed class TextureImportCandidateService
                 $"Edited-image decoding failed: {exception.Message}");
         }
 
+        // "Use the picture's transparency" with a picture that stores none (a PNG saved without an alpha channel reads
+        // back solid everywhere): the game's own alpha stays. Writing solid over it would change what the alpha holds,
+        // and some pictures keep data there (an outfit's part mask must stay 0 or the game hides the outfit).
+        var alphaPolicy = request.AlphaPolicy;
+        if (alphaPolicy == TextureImportAlphaPolicy.UseEdited &&
+            Path.GetExtension(editedPath).Equals(".png", StringComparison.OrdinalIgnoreCase) &&
+            !PngRgbaCodec.StoresTransparency(editedPath))
+        {
+            alphaPolicy = TextureImportAlphaPolicy.PreserveOriginal;
+            checks.Add(new TextureImportPreflightCheck(
+                "TIC_ALPHA_KEPT",
+                TextureImportPreflightStatus.Information,
+                "The picture stores no transparency, so the game's own transparency was kept."));
+        }
+
         var parsedOriginalHash = Convert.ToHexString(SHA256.HashData(original.Bytes));
         if (!parsedOriginalHash.Equals(originalHash, StringComparison.OrdinalIgnoreCase))
         {
@@ -395,7 +410,7 @@ public sealed class TextureImportCandidateService
                     original,
                     edited.Image,
                     nativeManifest.ObjectName,
-                    request.AlphaPolicy,
+                    alphaPolicy,
                     cancellationToken)
                 : TextureBlockRebuilder.TransplantExactDds(
                     original,
@@ -475,7 +490,7 @@ public sealed class TextureImportCandidateService
             original.Width,
             original.Height,
             original.MipCount,
-            request.AlphaPolicy,
+            alphaPolicy,
             rebuild.AlphaAction,
             originalPath,
             originalInfo.Length,

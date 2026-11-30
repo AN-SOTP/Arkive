@@ -1,0 +1,62 @@
+<Window x:Class="Arkive.App.TextureSetWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="Import texture set"
+        Width="640"
+        SizeToContent="Height"
+        ResizeMode="NoResize"
+        ShowInTaskbar="False"
+        Background="{DynamicResource SurfaceBrush}"
+        Foreground="{DynamicResource TextPrimaryBrush}"
+        FontFamily="Segoe UI Variable Text, Segoe UI" FontSize="13"
+        WindowStartupLocation="CenterOwner">
+    <StackPanel Margin="18,14,18,18">
+        <TextBlock x:Name="IntroText" TextWrapping="Wrap" Foreground="{DynamicResource TextSecondaryBrush}" Margin="0,0,0,10" />
+        <Button x:Name="DetectButton" Content="Choose one file of the set…" HorizontalAlignment="Left" Margin="0,0,0,10"
+                Click="DetectButton_Click"
+                ToolTip="Pick any PNG your painting tool exported (name_BaseColor.png, name_Normal.png, …). Arkive finds the others beside it by their endings." />
+        <Grid x:Name="FilesGrid">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="130" />
+                <ColumnDefinition Width="*" />
+                <ColumnDefinition Width="Auto" />
+            </Grid.ColumnDefinitions>
+            <Grid.RowDefinitions>
+                <RowDefinition Height="Auto" /><RowDefinition Height="Auto" /><RowDefinition Height="Auto" />
+                <RowDefinition Height="Auto" /><RowDefinition Height="Auto" /><RowDefinition Height="Auto" />
+            </Grid.RowDefinitions>
+            <TextBlock Grid.Row="0" Text="Base colour" VerticalAlignment="Center" />
+            <TextBox Grid.Row="0" Grid.Column="1" x:Name="BaseColourBox" Margin="0,2,6,2" />
+            <Button Grid.Row="0" Grid.Column="2" Content="Browse…" Tag="BaseColourBox" Click="BrowseButton_Click" Margin="0,2,0,2" />
+            <TextBlock Grid.Row="1" Text="Normal" VerticalAlignment="Center" />
+            <TextBox Grid.Row="1" Grid.Column="1" x:Name="NormalBox" Margin="0,2,6,2" />
+            <Button Grid.Row="1" Grid.Column="2" Content="Browse…" Tag="NormalBox" Click="BrowseButton_Click" Margin="0,2,0,2" />
+            <TextBlock Grid.Row="2" Text="Roughness" VerticalAlignment="Center" />
+            <TextBox Grid.Row="2" Grid.Column="1" x:Name="RoughnessBox" Margin="0,2,6,2" />
+            <Button Grid.Row="2" Grid.Column="2" Content="Browse…" Tag="RoughnessBox" Click="BrowseButton_Click" Margin="0,2,0,2" />
+            <TextBlock Grid.Row="3" Text="Metallic" VerticalAlignment="Center" />
+            <TextBox Grid.Row="3" Grid.Column="1" x:Name="MetallicBox" Margin="0,2,6,2" />
+            <Button Grid.Row="3" Grid.Column="2" Content="Browse…" Tag="MetallicBox" Click="BrowseButton_Click" Margin="0,2,0,2" />
+            <TextBlock Grid.Row="4" Text="Ambient occlusion" VerticalAlignment="Center" />
+            <TextBox Grid.Row="4" Grid.Column="1" x:Name="OcclusionBox" Margin="0,2,6,2" />
+            <Button Grid.Row="4" Grid.Column="2" Content="Browse…" Tag="OcclusionBox" Click="BrowseButton_Click" Margin="0,2,0,2" />
+            <TextBlock Grid.Row="5" Text="Opacity" VerticalAlignment="Center" />
+            <TextBox Grid.Row="5" Grid.Column="1" x:Name="OpacityBox" Margin="0,2,6,2" />
+            <Button Grid.Row="5" Grid.Column="2" Content="Browse…" Tag="OpacityBox" Click="BrowseButton_Click" Margin="0,2,0,2" />
+        </Grid>
+        <CheckBox x:Name="OpenGlCheckBox" Margin="0,10,0,0" VerticalContentAlignment="Center"
+                  Content="The normal map is OpenGL style (as Blender bakes it)"
+                  ToolTip="The game's normal maps are DirectX style: green points down. An OpenGL one has its green turned over on import. If bumps look pressed in in the preview, change this and import again." />
+        <CheckBox x:Name="OcclusionCheckBox" Margin="0,6,0,0" IsChecked="True" VerticalContentAlignment="Center"
+                  Content="Darken the colour a little in the creases (half the ambient occlusion)"
+                  ToolTip="Many outfit materials ignore the ambient occlusion in their combined picture, so creases baked there would not show. This puts half of it into the colour picture." />
+        <TextBlock x:Name="TargetsText" TextWrapping="Wrap" FontSize="12" Foreground="{DynamicResource TextSecondaryBrush}" Margin="0,10,0,0" />
+        <TextBlock x:Name="MessageText" Margin="0,8,0,0" TextWrapping="Wrap" Foreground="{DynamicResource DangerTextBrush}"
+                   Visibility="Collapsed" />
+        <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,14,0,0">
+            <Button x:Name="ImportButton" Content="Import" MinWidth="110" IsDefault="True"
+                    Style="{StaticResource PrimaryButtonStyle}" Click="ImportButton_Click" />
+            <Button Content="Cancel" MinWidth="80" Margin="0" IsCancel="True" />
+        </StackPanel>
+    </StackPanel>
+</Window>

@@ -393,6 +393,71 @@ public sealed class GuidedTextureModWorkspace
         return entry with { Manifest = updated };
     }
 
+    /// <summary>
+    /// Switches a picture between keeping the game's transparency and taking the working picture's. The working picture
+    /// Arkive prepares shows the game's picture as solid, which is right for painting but would be written as "solid
+    /// everywhere" once its transparency counts. So while the working picture is still the one Arkive prepared, it is
+    /// rewritten to match the choice: with the game's real transparency when the picture's own is used, solid again when
+    /// it is not. A picture the artist has already changed is left alone.
+    /// </summary>
+    /// <returns>The updated project and whether the working picture was rewritten.</returns>
+    public async Task<(GuidedTextureModProjectEntry Entry, bool WorkingPictureRewritten)> SetOwnTransparencyAsync(
+        string manifestPath,
+        bool useWorkingPicture,
+        CancellationToken cancellationToken = default)
+    {
+        var entry = await SetAlphaPolicyAsync(manifestPath,
+            useWorkingPicture ? TextureImportAlphaPolicy.UseEdited : TextureImportAlphaPolicy.PreserveOriginal,
+            cancellationToken).ConfigureAwait(false);
+        var editablePath = RequireWithinRoot(entry.Manifest.EditableImagePath, "guided editable image");
+        if (!Path.GetExtension(editablePath).Equals(".png", StringComparison.OrdinalIgnoreCase) || !File.Exists(editablePath))
+            return (entry, false);
+        var native = await NativeTextureExportService.LoadManifestAsync(entry.Manifest.NativeTextureManifestPath, cancellationToken)
+            .ConfigureAwait(false);
+        var ddsPath = Path.Combine(Path.GetDirectoryName(Path.GetFullPath(entry.Manifest.NativeTextureManifestPath))!, native.DdsRelativePath);
+        if (!File.Exists(ddsPath)) return (entry, false);
+        var game = await DdsBlockTexture.ReadAsync(ddsPath, cancellationToken).ConfigureAwait(false);
+        if (game.Format == BlockTextureFormat.Bc5) return (entry, false);
+        var solid = game.DecodeMip(0, editableView: true);
+        var real = game.DecodeMip(0, editableView: false);
+        if (solid.Pixels.AsSpan().SequenceEqual(real.Pixels)) return (entry, false);
+        var working = await PngRgbaCodec.ReadAsync(editablePath, cancellationToken).ConfigureAwait(false);
+        var (from, to) = useWorkingPicture ? (solid, real) : (real, solid);
+        if (working.Width != from.Width || working.Height != from.Height || !working.Pixels.AsSpan().SequenceEqual(from.Pixels))
+            return (entry, false);
+        await PngRgbaCodec.WriteAsync(editablePath, to, cancellationToken, overwrite: true).ConfigureAwait(false);
+        return (entry, true);
+    }
+
+    /// <summary>
+    /// A picture as its mod would put it in game, alpha included: the game's own while the working picture is untouched;
+    /// the working picture's colours otherwise, with its own transparency when the mod uses that and the picture stores
+    /// some, and the game's (resized to fit) when it does not.
+    /// </summary>
+    public static async Task<RgbaImage> ReadEffectivePictureAsync(GuidedTextureModProjectEntry entry, CancellationToken cancellationToken = default)
+    {
+        var native = await NativeTextureExportService.LoadManifestAsync(entry.Manifest.NativeTextureManifestPath, cancellationToken)
+            .ConfigureAwait(false);
+        var ddsPath = Path.Combine(Path.GetDirectoryName(Path.GetFullPath(entry.Manifest.NativeTextureManifestPath))!, native.DdsRelativePath);
+        var game = await DdsBlockTexture.ReadAsync(ddsPath, cancellationToken).ConfigureAwait(false);
+        var real = game.DecodeMip(0, editableView: false);
+        var editablePath = entry.Manifest.EditableImagePath;
+        if (!Path.GetExtension(editablePath).Equals(".png", StringComparison.OrdinalIgnoreCase) || !File.Exists(editablePath)) return real;
+        var working = await PngRgbaCodec.ReadAsync(editablePath, cancellationToken).ConfigureAwait(false);
+        if (working.Width == real.Width && working.Height == real.Height &&
+            (working.Pixels.AsSpan().SequenceEqual(real.Pixels) ||
+             working.Pixels.AsSpan().SequenceEqual(game.DecodeMip(0, editableView: true).Pixels)))
+            return real;
+        if (game.Format == BlockTextureFormat.Bc5 ||
+            (entry.Manifest.AlphaPolicy == TextureImportAlphaPolicy.UseEdited && PngRgbaCodec.StoresTransparency(editablePath)))
+            return working;
+        var alpha = Outfits.OutfitSwapPictures.Resize(real, working.Width, working.Height);
+        var pixels = working.Pixels.ToArray();
+        for (var index = 3; index < pixels.Length; index += 4)
+            pixels[index] = entry.Manifest.AlphaPolicy == TextureImportAlphaPolicy.ForceOpaque ? (byte)255 : alpha.Pixels[index];
+        return new RgbaImage(working.Width, working.Height, pixels);
+    }
+
     public async Task<GuidedTextureModProjectEntry> TouchAsync(
         string manifestPath,
         CancellationToken cancellationToken = default)

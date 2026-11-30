@@ -12,6 +12,10 @@ internal static class OutfitLookSmokeTests
         new("resolves item looks between mods, notices a game update and rebases the mod", TestLookMods),
         new("points a swapped piece's look at the donor's materials and their dyed versions", TestSwapLooks),
         new("gives a swapped piece's colour variant look the donor's matching variant", TestSwapLookVariants),
+        new("turns an outfit piece's options into item look changes and mesh links, and undoes them", TestPieceOptions),
+        new("tells a picture that stores transparency from one that stores none", TestPngTransparency),
+        new("finds a painting tool's texture set by its file endings and packs it the way an outfit material draws it", TestTextureSet),
+        new("offers a spare material only when it is the same kind and its extra pictures can be switched off", TestSpareMaterialRules),
     ];
 
     private sealed class NoGame : IModDeploymentProcessGuard
@@ -26,7 +30,7 @@ internal static class OutfitLookSmokeTests
 
     // A look laid out as the game's are: a header, the mesh, its materials, a few values, a setting per slot, the dyed
     // materials and a tail of flags.
-    private static byte[] Look(string mesh, string[] materials, string[] dyes)
+    private static byte[] Look(string mesh, string[] materials, string[] dyes, int[]? settings = null)
     {
         using var stream = new MemoryStream();
         using var writer = new BinaryWriter(stream);
@@ -39,7 +43,7 @@ internal static class OutfitLookSmokeTests
         }
         writer.Write(1f); writer.Write(26); writer.Write(0);
         Text(mesh.Replace("_SK", "") + ".look");
-        foreach (var value in new[] { 4, 0, 4, 4, 0, 0, 0, 0, 0, 0, 0, 0 }) writer.Write(value);
+        foreach (var value in settings ?? [4, 0, 4, 4, 0, 0, 0, 0, 0, 0, 0, 0]) writer.Write(value);
         Text("None"); writer.Write(1); Text("CEFData_PartsMeshCuttingRule");
         for (var i = 0; i < 4; i++) writer.Write(0);
         Text($"SkeletalMesh'{mesh.Split('_')[0]}_{mesh.Split('_')[1]}.Mesh.{mesh}'");
@@ -92,6 +96,20 @@ internal static class OutfitLookSmokeTests
                    Material = look.Materials[1], DyeMaterial = look.DyeMaterials[1], OriginalMaterial = edits[0].Material,
                    OriginalDyeMaterial = edits[0].DyeMaterial,
                }]).SequenceEqual(bytes), "changing a slot and back gives the game's look byte for byte");
+        // The look's twelve settings are read, and changed together with a slot without moving anything else.
+        Assert(look.Settings == "4 0 4 4 0 0 0 0 0 0 0 0", "the look's settings are read: " + look.Settings);
+        var settings = new OutfitLookEdit(UpperEntry, OutfitLooks.SettingsSlot, OutfitLooks.HeadwearReplacingHair, "", look.Settings, "");
+        var withSettings = OutfitLooks.Patch(UpperEntry, bytes, [settings, edits[0]]);
+        var readSettings = OutfitLooks.Read(UpperEntry, withSettings) ?? throw new InvalidOperationException("The look with changed settings was not read.");
+        Assert(readSettings.Settings == OutfitLooks.HeadwearReplacingHair && readSettings.Materials[1] == Mat("PC_D_Upper_MI") &&
+               withSettings.Length == back.Length && settings is { Settings: true, Added: false },
+            "the settings and a slot are changed in one write");
+        Assert(OutfitLooks.Patch(UpperEntry, OutfitLooks.Patch(UpperEntry, bytes, [settings]),
+                   [settings with { Material = look.Settings, OriginalMaterial = settings.Material }]).SequenceEqual(bytes),
+            "changing the settings and back gives the game's look byte for byte");
+        Refused(() => OutfitLooks.Patch(UpperEntry, bytes, [settings with { OriginalMaterial = "4 0 0 0 0 0 0 0 0 0 0 0" }]),
+            "settings the game changed since the edit was made");
+        Refused(() => OutfitLooks.Patch(UpperEntry, bytes, [settings with { Material = "1 2 3" }]), "settings that are not twelve numbers");
         // An item that cannot be dyed lists only empty dyed entries.
         var plain = Look("PC_T_Upper_SK", [Mat("PC_T_Upper_MI"), Mat("PC_B_Base_Upper_MI")], ["", ""]);
         var plainLook = OutfitLooks.Read(UpperEntry, plain) ?? throw new InvalidOperationException("A look that cannot be dyed was not read.");
@@ -248,6 +266,254 @@ internal static class OutfitLookSmokeTests
         Assert(OutfitLooks.ForMesh(stream, entries, "PC_T_Upper_SK").All(look => look.Materials.Count == 5),
             "both looks of the mesh are written into data4.lpk");
     });
+
+    private const string HeadEntry = OutfitLooks.Folder + "EFDLItem_PC_T_Head.PC_T_Head.loa";
+    private const string OtherHeadEntry = OutfitLooks.Folder + "EFDLItem_PC_X_Head.PC_X_Head.loa";
+    private const string HeadSlot = "MaterialInstanceConstant'mat.pc_t_head_mi'";
+
+    private static void TestPieceOptions() => InWorkspace((efGame, data) =>
+    {
+        // A headwear worn over the hair, whose material another class's headwear draws too.
+        int[] overHair = [3, 0, 8, 8, 0, 0, 0, 0, 0, 0, 0, 0];
+        var path = Path.Combine(efGame, "data4.lpk");
+        LostArkDataArchive.Create(
+        [
+            new(UpperEntry, TargetUpper()),
+            new(HeadEntry, Look("PC_T_Head_SK", [Mat("PC_T_Head_MI")], [Mat("PC_T_Head_MI_DYE")], overHair)),
+            new(OtherHeadEntry, Look("PC_X_Head_SK", [Mat("PC_T_Head_MI")], [Mat("PC_T_Head_MI_DYE")], overHair)),
+        ], path);
+        var archive = new OutfitLookArchive(efGame, data, new NoGame());
+        var info = OutfitPieces.Describe(archive, "PC_T_Head_SK");
+        Assert(info is { Headwear: true, GameTakesPlaceOfHair: false, Looks.Count: 1 }, "the headwear look is recognised as worn over the hair");
+        Assert(!OutfitPieces.Describe(archive, "PC_T_Upper_SK").Headwear, "an upper body look is not headwear");
+        Assert(archive.LooksDrawing("pc_t_head_mi").Count == 2 && archive.LooksDrawing("PC_T_Head_MI_DYE").Count == 2 &&
+               archive.LooksDrawing("PC_T_Upper_MI").Count == 1 && archive.LooksDrawing("PC_S_Spare_MI").Count == 0,
+            "the looks drawing a material are found, also through its dyed version, and a spare material has none");
+        Assert(OutfitPieces.SlotObject(HeadSlot) == "pc_t_head_mi" && OutfitPieces.SlotObject(HeadSlot + ".001") == "pc_t_head_mi" &&
+               OutfitPieces.IsBodySlot("MaterialInstanceConstant'mat.pc_wr_f_av_basebody_lower_mi'") && !OutfitPieces.IsBodySlot(HeadSlot),
+            "slot names give their material, and body skin slots are told apart");
+
+        var spare = new OutfitOwnMaterial(HeadSlot,
+        [
+            new PackageObjectLink("pc_s_spare", "package", "core"), new PackageObjectLink("Mat", "package", "core"),
+            new PackageObjectLink("PC_S_Spare_MI", "materialinstanceconstant", "engine"),
+        ]);
+        Assert(spare.LookPath == "MaterialInstanceConstant'PC_S_SPARE.Mat.PC_S_Spare_MI'", "an own material is named as looks name materials");
+        var piece = new OutfitPieceOptions("PC_T_Head_SK") { TakesPlaceOfHair = true, OwnMaterials = [spare] };
+        var notes = new List<string>();
+        var edits = OutfitPieces.LookEdits(archive, [piece, new OutfitPieceOptions("PC_T_Upper_SK") { TakesPlaceOfHair = true }], notes);
+        Assert(edits.Count == 2 && edits.All(edit => edit.Entry == HeadEntry) &&
+               edits.Single(edit => edit.Settings) is { Material: OutfitLooks.HeadwearReplacingHair, OriginalMaterial: "3 0 8 8 0 0 0 0 0 0 0 0" } &&
+               edits.Single(edit => !edit.Settings) is { Slot: 0 } material && material.Material == spare.LookPath &&
+               material.DyeMaterial == spare.LookPath && material.OriginalMaterial == Mat("PC_T_Head_MI") &&
+               notes.Count == 1,
+            "the options become one settings change and one material change on the piece's own look, and a look that is not headwear is left alone");
+        archive.WriteAsync(edits).GetAwaiter().GetResult();
+        using (var stream = File.OpenRead(path))
+        {
+            var entries = LostArkDataArchive.ReadEntries(stream);
+            OutfitLook Live(string entry) => OutfitLooks.Read(entry, LostArkDataArchive.Read(stream, entries.Single(item => item.Path == entry)))!;
+            Assert(Live(HeadEntry).Settings == OutfitLooks.HeadwearReplacingHair && Live(HeadEntry).Materials[0] == spare.LookPath &&
+                   Live(OtherHeadEntry).Settings == "3 0 8 8 0 0 0 0 0 0 0 0" && Live(OtherHeadEntry).Materials[0] == Mat("PC_T_Head_MI"),
+                "the piece's look is changed in data4.lpk and the other outfit's look is not");
+        }
+        Assert(OutfitPieces.LookEdits(archive, [piece], notes).Count == 2, "the changes are still made against the game's own looks");
+
+        // A later save: an unrelated change stays, the options' earlier changes go, the new ones come in.
+        var swap = new OutfitLookEdit(UpperEntry, 1, Mat("PC_D_Upper_MI"), Mat("PC_D_Upper_MI"), Mat("PC_T_Upper1_MI"), Mat("PC_T_Upper1_MI_DYE"));
+        var hairOnly = OutfitPieces.LookEdits(archive, [piece with { OwnMaterials = [] }], notes);
+        var merged = OutfitPieces.Merge(new ArkiveModLooks([swap, .. edits]), edits.Select(edit => edit.Key), hairOnly);
+        Assert(merged is { Edits.Count: 2 } && merged.Edits.Contains(swap) && merged.Edits.Single(edit => edit.Settings).Entry == HeadEntry,
+            "turning the own material off takes its look change out and keeps the others");
+        Assert(OutfitPieces.Merge(new ArkiveModLooks(edits), edits.Select(edit => edit.Key), []) is null,
+            "with every option off the mod has no look changes left");
+
+        // The mesh: the link goes on the slot's material, once, and survives a re-export that drops it.
+        var glb = PieceGlb("""{"name":"MaterialInstanceConstant'mat.pc_t_head_mi'","extras":{"arkiveMaterialSlot":0}},{"name":"MaterialInstanceConstant'mat.pc_b_base_upper_mi'"}""");
+        Assert(OutfitPieces.MaterialNames(glb).SequenceEqual([HeadSlot, "MaterialInstanceConstant'mat.pc_b_base_upper_mi'"]), "the mesh's slots are read");
+        var linked = OutfitPieces.LinkMaterials(glb, piece) ?? throw new InvalidOperationException("the own material was not linked");
+        var used = SkeletalMeshMaterialReferences.ReadUsed(linked);
+        Assert(used.Count == 1 && used[0].Material.Path == "pc_s_spare.Mat.PC_S_Spare_MI" && used[0].Replaces == HeadSlot,
+            "the mesh draws the slot with the own material in the slot's place");
+        Assert(OutfitPieces.MaterialNames(linked)[0] == OutfitPieces.LinkName(spare) &&
+               OutfitPieces.LinkName(spare) == "MaterialInstanceConstant'pc_s_spare.Mat.PC_S_Spare_MI'",
+            "the linked material is named after the own material, so the mesh no longer counts as drawing the game's slot");
+        Assert(OutfitPieces.LinkMaterials(linked, piece) is null && OutfitPieces.LinkMaterials(glb, piece with { OwnMaterials = [] }) is null,
+            "a linked mesh and a piece with no own materials are left as they are");
+        Assert(OutfitPieces.DrawnSlots(glb).SetEquals([HeadSlot, "MaterialInstanceConstant'mat.pc_b_base_upper_mi'"]) &&
+               OutfitPieces.DrawnSlots(linked, piece).Contains(HeadSlot) && !OutfitPieces.DrawnSlots(linked).Contains(HeadSlot),
+            "the slots a mesh draws are read, a linked material counting as its slot");
+        // A modelling tool keeps the material's new name and drops the link: the next save finds it by that name.
+        var exported = PieceGlb("""{"name":"MaterialInstanceConstant'pc_s_spare.Mat.PC_S_Spare_MI'"},{"name":"MaterialInstanceConstant'mat.pc_b_base_upper_mi'"}""");
+        var relinked = OutfitPieces.LinkMaterials(exported, piece) ?? throw new InvalidOperationException("the re-exported mesh was not linked again");
+        Assert(SkeletalMeshMaterialReferences.ReadUsed(relinked) is [{ Replaces: HeadSlot }], "a re-exported mesh gets its link back");
+        // Going back to the game's material undoes the link and the name.
+        var undone = OutfitPieces.LinkMaterials(linked, piece with { OwnMaterials = [] }) ?? throw new InvalidOperationException("the link was not undone");
+        Assert(SkeletalMeshMaterialReferences.ReadUsed(undone).Count == 0 && OutfitPieces.MaterialNames(undone)[0] == HeadSlot,
+            "a slot that goes back to the game's material loses its link and gets its name back");
+    });
+
+    private static byte[] PieceGlb(string materials)
+    {
+        var json = Encoding.UTF8.GetBytes("{\"asset\":{\"version\":\"2.0\"},\"materials\":[" + materials +
+                                          "],\"meshes\":[{\"primitives\":[{\"attributes\":{},\"material\":0},{\"attributes\":{},\"material\":1}]}]}");
+        var padded = (json.Length + 3) & ~3;
+        var glb = new byte[20 + padded];
+        BinaryPrimitives.WriteUInt32LittleEndian(glb, 0x46546C67);
+        BinaryPrimitives.WriteUInt32LittleEndian(glb.AsSpan(4), 2);
+        BinaryPrimitives.WriteUInt32LittleEndian(glb.AsSpan(8), (uint)glb.Length);
+        BinaryPrimitives.WriteUInt32LittleEndian(glb.AsSpan(12), (uint)padded);
+        BinaryPrimitives.WriteUInt32LittleEndian(glb.AsSpan(16), 0x4E4F534A);
+        json.CopyTo(glb, 20);
+        glb.AsSpan(20 + json.Length).Fill((byte)' ');
+        return glb;
+    }
+
+    private static void TestPngTransparency()
+    {
+        var folder = Path.Combine(Path.GetTempPath(), "arkive-png-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(folder);
+        try
+        {
+            // What Arkive writes always has an alpha channel.
+            var rgba = Path.Combine(folder, "rgba.png");
+            PngRgbaCodec.WriteAsync(rgba, new RgbaImage(2, 2, Enumerable.Repeat((byte)255, 16).ToArray())).GetAwaiter().GetResult();
+            Assert(PngRgbaCodec.StoresTransparency(rgba), "a picture with an alpha channel stores transparency");
+            // A painting tool's export with no alpha channel: colour type 2 (RGB), and the same with a transparent colour.
+            var rgb = Path.Combine(folder, "rgb.png");
+            File.WriteAllBytes(rgb, Png(2, []));
+            Assert(!PngRgbaCodec.StoresTransparency(rgb), "a picture saved without an alpha channel stores none");
+            Assert(PngRgbaCodec.ReadAsync(rgb).GetAwaiter().GetResult().Pixels.Where((_, index) => index % 4 == 3).All(alpha => alpha == 255),
+                "and reads back solid everywhere");
+            var keyed = Path.Combine(folder, "keyed.png");
+            File.WriteAllBytes(keyed, Png(2, [("tRNS", new byte[] { 0, 0, 0, 0, 0, 0 })]));
+            Assert(PngRgbaCodec.StoresTransparency(keyed), "a transparent colour counts as stored transparency");
+            File.WriteAllBytes(Path.Combine(folder, "not.png"), [1, 2, 3]);
+            Assert(!PngRgbaCodec.StoresTransparency(Path.Combine(folder, "not.png")), "a file that is not a PNG stores none");
+        }
+        finally { Directory.Delete(folder, recursive: true); }
+    }
+
+    private static void TestTextureSet()
+    {
+        var folder = Path.Combine(Path.GetTempPath(), "arkive-set-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(folder);
+        try
+        {
+            static RgbaImage Flat(byte r, byte g, byte b, byte a = 255, int size = 4) =>
+                new(size, size, Enumerable.Range(0, size * size).SelectMany(_ => new[] { r, g, b, a }).ToArray());
+            void Save(string name, RgbaImage image) => PngRgbaCodec.WriteAsync(Path.Combine(folder, name), image).GetAwaiter().GetResult();
+            Save("Suit_BaseColor.png", Flat(200, 100, 50));
+            Save("Suit_Normal_OpenGL.png", Flat(128, 200, 255));
+            Save("Suit_Roughness.png", Flat(90, 90, 90));
+            Save("Suit_Metallic.png", Flat(255, 255, 255));
+            Save("Suit_AO.png", Flat(155, 155, 155));
+            Save("Other_BaseColor.png", Flat(1, 2, 3));
+            Save("Suit_notes.png", Flat(9, 9, 9));
+            var set = OutfitTextureSet.Detect(Path.Combine(folder, "Suit_Roughness.png"));
+            Assert(Path.GetFileName(set.BaseColour) == "Suit_BaseColor.png" && Path.GetFileName(set.Normal) == "Suit_Normal_OpenGL.png" &&
+                   Path.GetFileName(set.Roughness) == "Suit_Roughness.png" && Path.GetFileName(set.Metallic) == "Suit_Metallic.png" &&
+                   Path.GetFileName(set.Occlusion) == "Suit_AO.png" && set.Opacity is null && set.NormalIsOpenGl,
+                "picking any file of a set finds the others beside it by their endings, leaves other sets alone and notices an OpenGL normal map");
+            Assert(OutfitTextureSet.Detect(Path.Combine(folder, "Suit_notes.png")) is { Normal: null } alone &&
+                   Path.GetFileName(alone.BaseColour) == "Suit_notes.png",
+                "a file with no known ending is taken as the base colour on its own");
+
+            var colour = OutfitTextureSet.Colour(Flat(200, 100, 50), Flat(155, 155, 155), null, 0.5);
+            Assert(colour.Pixels[..4].SequenceEqual(new byte[] { 161, 80, 40, 255 }),
+                "the colour picture is the base colour darkened by half the occlusion, solid when the set has no opacity");
+            Assert(OutfitTextureSet.Colour(Flat(200, 100, 50), null, Flat(7, 7, 7), 0.5).Pixels[..4].SequenceEqual(new byte[] { 200, 100, 50, 7 }),
+                "the opacity picture goes into the colour picture's alpha");
+            Assert(OutfitTextureSet.Normal(Flat(128, 200, 255), openGl: true).Pixels[1] == 55 &&
+                   OutfitTextureSet.Normal(Flat(128, 200, 255), openGl: false).Pixels[1] == 200,
+                "an OpenGL normal map has its green turned over, a DirectX one is kept");
+            Assert(OutfitTextureSet.Combined(Flat(155, 155, 155), Flat(90, 90, 90), Flat(255, 255, 255), 0.5).Pixels[..4]
+                       .SequenceEqual(new byte[] { 205, 90, 255, 255 }) &&
+                   OutfitTextureSet.Combined(Flat(155, 155, 155), null, null).Pixels[..4].SequenceEqual(new byte[] { 155, 128, 0, 255 }),
+                "the combined picture holds the occlusion's other half in red, roughness in green and metallic in blue, with plain values for missing files");
+            var edge = new RgbaImage(8, 1, Enumerable.Range(0, 8).SelectMany(x => new[] { (byte)(x < 4 ? 0 : 255), (byte)0, (byte)0, (byte)255 }).ToArray());
+            var soft = OutfitTextureSet.Soften(edge, 1.0);
+            Assert(soft.Pixels[0] < 10 && soft.Pixels[3 * 4] is > 40 and < 127 && soft.Pixels[4 * 4] is > 128 and < 215 && soft.Pixels[7 * 4] > 245 &&
+                   ReferenceEquals(OutfitTextureSet.Soften(edge, 0), edge),
+                "softening spreads a hard edge over its neighbours and leaves the rest, and no softening changes nothing");
+
+            Assert(OutfitTextureSetTargets.Stem("pc_wr_av_197_dress_orm") == "pc_wr_av_197_dress" && OutfitTextureSetTargets.Stem("pc_wr_av_197_dress_m") is null &&
+                   OutfitTextureSetTargets.For("PC_WR_AV_197_Dress_D", ["pc_wr_av_197_dress_d", "pc_wr_av_197_dress_n", "pc_wr_av_197_head_orm"])
+                       is { Colour: "pc_wr_av_197_dress_d", Normal: "pc_wr_av_197_dress_n", Combined: null, DyeMask: null },
+                "a material's pictures in a mod are found by the name they share");
+            Assert(OutfitSpareMaterials.Fit(Flat(1, 2, 3, 255, 16), 4, 4).Width == 16 && OutfitSpareMaterials.Fit(Flat(1, 2, 3, 255, 12), 4, 4).Width == 8 &&
+                   OutfitSpareMaterials.Fit(Flat(1, 2, 3, 255, 2), 4, 4).Width == 4 && OutfitSpareMaterials.Off(2, 2).Pixels.All(value => value == 0),
+                "a picture is sized to its game picture's size, twice it or four times it, never larger than it came, and an off picture is all zero");
+        }
+        finally { Directory.Delete(folder, recursive: true); }
+    }
+
+    private static void TestSpareMaterialRules()
+    {
+        static OutfitMaterialKind Kind(string name, string parent, params string[] slots) =>
+            new(name, parent, slots.Select(slot => new OutfitMaterialPicture(slot, $"{name}_{slot}")).ToArray());
+        var own = Kind("own", "realpbr_avatarparts_msk", "texture_basecolor", "texture_normal", "texture_orm");
+        Assert(OutfitSpareMaterials.Problem(own, Kind("spare", "RealPBR_AvatarParts_MSK", "texture_basecolor", "texture_normal", "texture_orm")) is null &&
+               OutfitSpareMaterials.Problem(own, Kind("masked", "realpbr_avatarparts_msk", "texture_basecolor", "texture_normal", "texture_orm",
+                   "texture_mask_variation", "texture_emissive")) is null,
+            "a material of the same parent with a place for every picture can stand in, also with a part mask or a glow map to switch off");
+        Assert(OutfitSpareMaterials.Problem(own, Kind("other", "pbr_base_msk", "texture_basecolor", "texture_normal", "texture_orm")) is not null &&
+               OutfitSpareMaterials.Problem(own, Kind("short", "realpbr_avatarparts_msk", "texture_basecolor", "texture_normal")) is not null &&
+               OutfitSpareMaterials.Problem(own, Kind("extra", "realpbr_avatarparts_msk", "texture_basecolor", "texture_normal", "texture_orm", "texture_flow")) is not null &&
+               OutfitSpareMaterials.Problem(Kind("unknown", "", "texture_basecolor"), Kind("spare", "", "texture_basecolor")) is not null,
+            "another kind of material, one missing a picture slot, one with an extra slot Arkive cannot switch off, and an unread parent cannot");
+        var pictures = OutfitSpareMaterials.Pictures(own, Kind("masked", "realpbr_avatarparts_msk", "texture_basecolor", "texture_normal", "texture_orm", "texture_mask_variation"));
+        Assert(pictures.Count == 4 && pictures.Single(picture => picture.Off) is { Slot: "texture_mask_variation", From: null } &&
+               pictures.First() is { Picture: "masked_texture_basecolor", From: "own_texture_basecolor", Off: false },
+            "each of the spare's pictures takes the outfit's picture of the same slot, and the part mask is switched off");
+        Assert(OutfitSpareMaterials.ClassCode("pc_wr_f_av_213d_dress_sk") == "wr" && OutfitSpareMaterials.ClassCode("PC_DL_AV_213D_Dress_MI") == "dl" &&
+               OutfitSpareMaterials.IsDyeTwin("pc_dl_av_213d_dress_mi_dye") && !OutfitSpareMaterials.IsDyeTwin("pc_dl_av_213d_dress_mi"),
+            "an asset's class and a dyed twin are read from its name");
+        OutfitSpareChoice Choice(string slot, bool spare, params string[] ownPictures) => new(slot,
+            new OutfitMaterialKind(slot, "p", ownPictures.Select(picture => new OutfitMaterialPicture(picture, picture)).ToArray()),
+            spare ? new OutfitMaterialAsset("p.upk", "p", 1, AssetKind.Material, "MaterialInstanceConstant", "spare", 0, 0) : null, null, null);
+        var cloth = Choice("cloth", true, "shared_d", "cloth_n");
+        var sheer = Choice("sheer", false, "shared_d", "sheer_n");
+        Assert(OutfitSpareMaterials.PicturesLeaving([cloth], [cloth, sheer], new HashSet<string> { "cloth", "sheer" }).SetEquals(["cloth_n"]) &&
+               OutfitSpareMaterials.PicturesLeaving([cloth], [cloth, sheer], new HashSet<string> { "cloth" }).SetEquals(["shared_d", "cloth_n"]),
+            "a shared picture stays in the mod while the mesh still draws a slot that keeps the game's material, and leaves once it does not");
+    }
+
+    private static uint Crc(byte[] data)
+    {
+        var crc = 0xFFFFFFFFu;
+        foreach (var value in data)
+        {
+            crc ^= value;
+            for (var bit = 0; bit < 8; bit++) crc = (crc & 1) != 0 ? (crc >> 1) ^ 0xEDB88320u : crc >> 1;
+        }
+        return ~crc;
+    }
+
+    // A 2 by 2 PNG of the given colour type with 8 bits a channel, black, with extra chunks before its pixels.
+    private static byte[] Png(byte colourType, (string Type, byte[] Data)[] extra)
+    {
+        using var stream = new MemoryStream();
+        stream.Write([137, 80, 78, 71, 13, 10, 26, 10]);
+        void Chunk(string type, byte[] chunk)
+        {
+            Span<byte> length = stackalloc byte[4];
+            BinaryPrimitives.WriteUInt32BigEndian(length, (uint)chunk.Length);
+            stream.Write(length);
+            var body = Encoding.ASCII.GetBytes(type).Concat(chunk).ToArray();
+            stream.Write(body);
+            BinaryPrimitives.WriteUInt32BigEndian(length, Crc(body));
+            stream.Write(length);
+        }
+        Chunk("IHDR", [0, 0, 0, 2, 0, 0, 0, 2, 8, colourType, 0, 0, 0]);
+        foreach (var (type, chunk) in extra) Chunk(type, chunk);
+        using var packed = new MemoryStream();
+        using (var zlib = new System.IO.Compression.ZLibStream(packed, System.IO.Compression.CompressionLevel.Optimal, leaveOpen: true))
+            zlib.Write(new byte[2 * (1 + 2 * (colourType == 2 ? 3 : 4))]);
+        Chunk("IDAT", packed.ToArray());
+        Chunk("IEND", []);
+        return stream.ToArray();
+    }
 
     private static PackageObjectReference Reference(string package, string material) => new([
         new(package, "package", "core"), new("Mat", "package", "core"), new(material, "MaterialInstanceConstant", "engine")]);

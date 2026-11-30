@@ -379,6 +379,7 @@ public partial class MainWindow : Window
         AuthoringRecolourButton.Content = selectionCount > 0 && tintable > 0 ? $"Recolour selected ({tintable:N0})…" : "Recolour all…";
         AuthoringReplaceButton.IsEnabled = idle && selected?.Edit is { } edit && EditablePath(edit) is not null;
         AuthoringFolderButton.IsEnabled = idle && selected?.Edit is not null;
+        UpdateOutfitToolActions(idle, selected);
         AuthoringCompareButton.IsEnabled = idle && selected?.Edit is not null;
         AuthoringAssetsGrid.IsEnabled = idle || _authoringExtractionCancellation is not null;
         AuthoringAssetsGrid.Tag = idle;
@@ -488,6 +489,7 @@ public partial class MainWindow : Window
         await PersistAuthoringDraftAsync();
         if (_authoringDraft is null) throw new InvalidOperationException("Create or select a mod first.");
         var draft = _authoringDraft;
+        await LinkOutfitMaterialsAsync(draft);
         var saved = await Task.Run(() => _arkiveModAuthoring.SaveDraftAsync(draft, skippedMeshes: skippedMeshes, parallelism: parallelism,
             progress: progress));
         _authoringDraft = await _modAuthoringWorkspace.SaveAsync(_authoringDraft with
@@ -497,6 +499,7 @@ public partial class MainWindow : Window
             RemovedAssetIds = [],
             SavedBindings = saved.Bindings.ToDictionary(binding => binding.AssetId, binding => binding.EditId),
         });
+        saved = await AttachOutfitOptionsAsync(saved);
         await ArkiveModSelectionService.SynchronizeAsync(_arkiveModLibrary, _arkiveModEdits);
         AuthoringStatusText.Text = $"Saved {saved.FileName}. Enable the mod in Mods to apply it.";
         return saved;

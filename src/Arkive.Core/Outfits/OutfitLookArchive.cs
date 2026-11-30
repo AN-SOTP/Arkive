@@ -25,6 +25,8 @@ public sealed class OutfitLookArchive
     private readonly string _backupDirectory;
     private readonly IModDeploymentProcessGuard _processGuard;
     private Dictionary<string, (string Material, string Dye)>? _materials;
+    private Dictionary<string, IReadOnlyList<string>>? _users;
+    private HashSet<string>? _drawn;
 
     /// <param name="efGameDirectory">The game's EFGame folder (the one holding data4.lpk).</param>
     /// <param name="dataRoot">Arkive's data folder, for the copy of the game's file and the record of what was changed.</param>
@@ -60,9 +62,37 @@ public sealed class OutfitLookArchive
     /// </summary>
     public (string Material, string Dye)? GameMaterial(string path, CancellationToken cancellationToken = default)
     {
+        ReadMaterials(cancellationToken);
+        return _materials!.TryGetValue(path, out var found) ? found : null;
+    }
+
+    /// <summary>
+    /// The game's own item looks (by entry) that draw a material, as a material or as the dyed version of one. More than
+    /// one outfit's looks here means the material, and so its pictures, is shared between them.
+    /// </summary>
+    public IReadOnlyList<string> LooksDrawing(string materialObject, CancellationToken cancellationToken = default)
+    {
+        ReadMaterials(cancellationToken);
+        return _users!.TryGetValue(materialObject, out var looks) ? looks : [];
+    }
+
+    /// <summary>
+    /// Whether any look in the game draws a material: an item's, or an NPC's, a prop's or any other look (NPCs wear
+    /// player outfits too). A material no look draws is one a mod can repaint without changing anything in the game.
+    /// </summary>
+    public bool DrawnByAnyLook(string materialObject, CancellationToken cancellationToken = default)
+    {
+        ReadMaterials(cancellationToken);
+        return _drawn!.Contains(materialObject);
+    }
+
+    private void ReadMaterials(CancellationToken cancellationToken)
+    {
         if (_materials is null)
         {
             var materials = new Dictionary<string, (string Material, string Dye)>(StringComparer.OrdinalIgnoreCase);
+            var users = new Dictionary<string, List<string>>(StringComparer.OrdinalIgnoreCase);
+            var drawn = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             using var stream = File.OpenRead(GameArchivePath());
             foreach (var entry in LostArkDataArchive.ReadEntries(stream, cancellationToken)
                          .Where(entry => entry.Path.StartsWith(OutfitLooks.Folder, StringComparison.OrdinalIgnoreCase)))
@@ -73,10 +103,33 @@ public sealed class OutfitLookArchive
                     if (look.Materials[slot].Length > 0)
                         materials.TryAdd(OutfitLooks.InnerPath(look.Materials[slot]),
                             (look.Materials[slot], look.DyeMaterials[slot].Length > 0 ? look.DyeMaterials[slot] : look.Materials[slot]));
+                foreach (var material in look.Materials.Concat(look.DyeMaterials).Where(material => material.Length > 0)
+                             .Select(OutfitLooks.ObjectName).Distinct(StringComparer.OrdinalIgnoreCase))
+                {
+                    if (!users.TryGetValue(material, out var list)) users[material] = list = [];
+                    list.Add(entry.Path);
+                    drawn.Add(material);
+                }
             }
+            // Every other look, and item looks Arkive could not lay out: any material path in the file counts.
+            stream.Position = 0;
+            foreach (var entry in LostArkDataArchive.ReadEntries(stream, cancellationToken)
+                         .Where(entry => entry.Path.Contains("/LookInfo/", StringComparison.OrdinalIgnoreCase)))
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                var text = System.Text.Encoding.Latin1.GetString(LostArkDataArchive.Read(stream, entry));
+                for (var at = text.IndexOf("MaterialInstanceConstant'", StringComparison.OrdinalIgnoreCase); at >= 0;
+                     at = text.IndexOf("MaterialInstanceConstant'", at + 1, StringComparison.OrdinalIgnoreCase))
+                {
+                    var start = at + "MaterialInstanceConstant'".Length;
+                    var end = text.IndexOf('\'', start);
+                    if (end > start && end - start < 300) drawn.Add(OutfitLooks.ObjectName(text[start..end]));
+                }
+            }
+            _drawn = drawn;
+            _users = users.ToDictionary(pair => pair.Key, pair => (IReadOnlyList<string>)pair.Value, StringComparer.OrdinalIgnoreCase);
             _materials = materials;
         }
-        return _materials.TryGetValue(path, out var found) ? found : null;
     }
 
     /// <summary>The game's own looks at <paramref name="entries"/> (an entry the game has no look at is left out).</summary>

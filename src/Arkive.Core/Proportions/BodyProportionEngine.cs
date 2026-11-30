@@ -56,11 +56,10 @@ public static partial class BodyProportionEngine
         for (var meshIndex = 0; meshIndex < meshArray.Count; meshIndex++)
         {
             var mesh = meshArray[meshIndex]!.AsObject();
-            var attributes = mesh["primitives"]![0]!["attributes"]!.AsObject();
-            if (attributes["POSITION"] is null || attributes["JOINTS_0"] is null || attributes["WEIGHTS_0"] is null) continue;
-            var positionAccessor = (int)attributes["POSITION"]!;
-            if (!seen.Add(positionAccessor)) continue;
-            var vertices = ReadVertices(container, attributes, jointNames);
+            var sets = VertexSets(container, mesh);
+            if (sets.Length == 0 || sets.Any(set => set.Attributes["JOINTS_0"] is null || set.Attributes["WEIGHTS_0"] is null)) continue;
+            if (!seen.Add((int)sets[0].Attributes["POSITION"]!)) continue;
+            var vertices = sets.SelectMany(set => ReadVertices(container, set.Attributes, jointNames)).ToArray();
             looseVertices += vertices.Count(vertex => vertex.Loose > 0.01f);
             hairVertices += vertices.Count(vertex => vertex.Hair > 0.01f);
             var shaper = new Shaper(profile, bones, vertices);
@@ -88,9 +87,10 @@ public static partial class BodyProportionEngine
         var meshArray = container.Json["meshes"]!.AsArray();
         foreach (var basis in model.Meshes)
         {
-            var attributes = meshArray[basis.MeshIndex]!["primitives"]![0]!["attributes"]!.AsObject();
-            var view = container.Accessor((int)attributes["POSITION"]!);
-            if (view.Count != basis.VertexCount || view.ComponentType != 5126 || view.Components != 3)
+            var sets = VertexSets(container, meshArray[basis.MeshIndex]!.AsObject());
+            var views = sets.Select(set => container.Accessor((int)set.Attributes["POSITION"]!)).ToArray();
+            var count = views.Sum(view => view.Count);
+            if (count != basis.VertexCount || views.Any(view => view.ComponentType != 5126 || view.Components != 3))
                 throw new InvalidDataException($"{basis.MeshName} no longer matches the mesh the sliders were prepared from.");
             var active = basis.Offsets
                 .Select(pair => (Offsets: pair.Value, Scale: zones.TryGetValue(pair.Key, out var zone) &&
@@ -98,32 +98,41 @@ public static partial class BodyProportionEngine
                         ? (float)(Math.Clamp(value, zone.Minimum, zone.Maximum) / 100.0) : 0f))
                 .Where(item => item.Scale != 0).ToArray();
             if (active.Length == 0) continue;
-            var minimum = new Vector3(float.MaxValue);
-            var maximum = new Vector3(float.MinValue);
-            var before = new Vector3[view.Count];
-            var after = new Vector3[view.Count];
-            for (var vertex = 0; vertex < view.Count; vertex++)
+            var before = new Vector3[count];
+            var after = new Vector3[count];
+            for (var index = 0; index < sets.Length; index++)
             {
-                var position = new Vector3(container.ReadFloat(view, vertex, 0), container.ReadFloat(view, vertex, 1),
-                    container.ReadFloat(view, vertex, 2));
-                before[vertex] = position;
-                foreach (var (offsets, scale) in active)
-                    position += new Vector3(offsets[vertex * 3], offsets[vertex * 3 + 1], offsets[vertex * 3 + 2]) * scale;
-                after[vertex] = position;
+                var view = views[index];
+                for (var local = 0; local < view.Count; local++)
+                {
+                    var vertex = sets[index].Start + local;
+                    var position = new Vector3(container.ReadFloat(view, local, 0), container.ReadFloat(view, local, 1),
+                        container.ReadFloat(view, local, 2));
+                    before[vertex] = position;
+                    foreach (var (offsets, scale) in active)
+                        position += new Vector3(offsets[vertex * 3], offsets[vertex * 3 + 1], offsets[vertex * 3 + 2]) * scale;
+                    after[vertex] = position;
+                }
             }
-            KeepEdgesFromCollapsing(container, meshArray[basis.MeshIndex]!.AsObject(), before, after);
-            for (var vertex = 0; vertex < view.Count; vertex++)
+            KeepEdgesFromCollapsing(container, meshArray[basis.MeshIndex]!.AsObject(), sets, before, after);
+            for (var index = 0; index < sets.Length; index++)
             {
-                var position = after[vertex];
-                container.WriteFloat(view, vertex, 0, position.X);
-                container.WriteFloat(view, vertex, 1, position.Y);
-                container.WriteFloat(view, vertex, 2, position.Z);
-                minimum = Vector3.Min(minimum, position);
-                maximum = Vector3.Max(maximum, position);
+                var view = views[index];
+                var minimum = new Vector3(float.MaxValue);
+                var maximum = new Vector3(float.MinValue);
+                for (var local = 0; local < view.Count; local++)
+                {
+                    var position = after[sets[index].Start + local];
+                    container.WriteFloat(view, local, 0, position.X);
+                    container.WriteFloat(view, local, 1, position.Y);
+                    container.WriteFloat(view, local, 2, position.Z);
+                    minimum = Vector3.Min(minimum, position);
+                    maximum = Vector3.Max(maximum, position);
+                }
+                view.Accessor["min"] = new JsonArray(minimum.X, minimum.Y, minimum.Z);
+                view.Accessor["max"] = new JsonArray(maximum.X, maximum.Y, maximum.Z);
             }
-            view.Accessor["min"] = new JsonArray(minimum.X, minimum.Y, minimum.Z);
-            view.Accessor["max"] = new JsonArray(maximum.X, maximum.Y, maximum.Z);
-            TurnNormals(container, meshArray[basis.MeshIndex]!.AsObject(), before, after);
+            TurnNormals(container, meshArray[basis.MeshIndex]!.AsObject(), sets, before, after);
         }
         return container.ToBytes();
     }
@@ -137,7 +146,7 @@ public static partial class BodyProportionEngine
     /// their move, easing back to the full move over the next two rings of points. A folded edge stretches many times
     /// over once the body animates, which the stress poses checked when a mod is saved refuse.
     /// </summary>
-    private static void KeepEdgesFromCollapsing(GlbContainer container, JsonObject mesh, Vector3[] before, Vector3[] after)
+    private static void KeepEdgesFromCollapsing(GlbContainer container, JsonObject mesh, VertexSet[] sets, Vector3[] before, Vector3[] after)
     {
         // Split vertices (UV seams, hard edges) share a position and must keep moving together.
         var groups = new int[before.Length];
@@ -159,13 +168,13 @@ public static partial class BodyProportionEngine
         var edges = new HashSet<(int, int)>();
         foreach (var primitive in mesh["primitives"]!.AsArray())
         {
-            if (primitive?["indices"] is null) continue;
+            if (primitive?["indices"] is null || VertexStart(sets, primitive) is not { } first) continue;
             var indices = container.Accessor((int)primitive["indices"]!);
             for (var corner = 0; corner + 2 < indices.Count; corner += 3)
             {
-                var a = groups[container.ReadInt(indices, corner, 0)];
-                var b = groups[container.ReadInt(indices, corner + 1, 0)];
-                var c = groups[container.ReadInt(indices, corner + 2, 0)];
+                var a = groups[first + container.ReadInt(indices, corner, 0)];
+                var b = groups[first + container.ReadInt(indices, corner + 1, 0)];
+                var c = groups[first + container.ReadInt(indices, corner + 2, 0)];
                 foreach (var (x, y) in new[] { (a, b), (b, c), (c, a) })
                     if (x != y) edges.Add(x < y ? (x, y) : (y, x));
             }
@@ -210,15 +219,14 @@ public static partial class BodyProportionEngine
     /// and hard edges share it), and the stored normal is turned by the same amount the surface turned, which keeps
     /// the game's own smoothing, hard edges and normal-map alignment.
     /// </summary>
-    private static void TurnNormals(GlbContainer container, JsonObject mesh, Vector3[] before, Vector3[] after)
+    private static void TurnNormals(GlbContainer container, JsonObject mesh, VertexSet[] sets, Vector3[] before, Vector3[] after)
     {
         var primitives = mesh["primitives"]!.AsArray();
-        var attributes = primitives[0]!["attributes"]!.AsObject();
-        if (attributes["NORMAL"] is null) return;
-        var normals = container.Accessor((int)attributes["NORMAL"]!);
-        var tangents = attributes["TANGENT"] is null ? null : container.Accessor((int)attributes["TANGENT"]!);
-        if (normals.ComponentType != 5126 || normals.Count != before.Length) return;
-        if (tangents is not null && (tangents.ComponentType != 5126 || tangents.Count != before.Length)) tangents = null;
+        if (sets.Any(set => set.Attributes["NORMAL"] is null)) return;
+        var normalViews = sets.Select(set => container.Accessor((int)set.Attributes["NORMAL"]!)).ToArray();
+        if (normalViews.Where((view, index) => view.ComponentType != 5126 || view.Count != sets[index].Count).Any()) return;
+        var tangentViews = sets.Select(set => set.Attributes["TANGENT"] is null ? null : container.Accessor((int)set.Attributes["TANGENT"]!))
+            .Select((view, index) => view is null || view.ComponentType != 5126 || view.Count != sets[index].Count ? null : view).ToArray();
 
         // Split vertices share a position; give them one surface direction.
         var groups = new int[before.Length];
@@ -237,13 +245,13 @@ public static partial class BodyProportionEngine
             if (Vector3.DistanceSquared(before[vertex], after[vertex]) > 1e-12f) moved[groups[vertex]] = true;
         foreach (var primitive in primitives)
         {
-            if (primitive?["indices"] is null) continue;
+            if (primitive?["indices"] is null || VertexStart(sets, primitive) is not { } first) continue;
             var indices = container.Accessor((int)primitive["indices"]!);
             for (var corner = 0; corner + 2 < indices.Count; corner += 3)
             {
-                var a = container.ReadInt(indices, corner, 0);
-                var b = container.ReadInt(indices, corner + 1, 0);
-                var c = container.ReadInt(indices, corner + 2, 0);
+                var a = first + container.ReadInt(indices, corner, 0);
+                var b = first + container.ReadInt(indices, corner + 1, 0);
+                var c = first + container.ReadInt(indices, corner + 2, 0);
                 if (a >= before.Length || b >= before.Length || c >= before.Length) continue;
                 if (!moved[groups[a]] && !moved[groups[b]] && !moved[groups[c]]) continue;
                 // Area-weighted face directions.
@@ -260,6 +268,8 @@ public static partial class BodyProportionEngine
         {
             var group = groups[vertex];
             if (!moved[group]) continue;
+            var set = Array.FindLastIndex(sets, item => item.Start <= vertex);
+            var (normals, tangents, local) = (normalViews[set], tangentViews[set], vertex - sets[set].Start);
             var from = oldSurface[group];
             var to = newSurface[group];
             if (from.LengthSquared() < 1e-20f || to.LengthSquared() < 1e-20f) continue;
@@ -270,23 +280,23 @@ public static partial class BodyProportionEngine
             var dot = Vector3.Dot(from, to);
             if (dot < 0) continue;
             var turn = Quaternion.Slerp(Quaternion.Identity, Turn(from, to), Math.Min(1f, (MathF.PI / 4) / MathF.Acos(Math.Min(1f, dot)) ));
-            var normal = new Vector3(container.ReadFloat(normals, vertex, 0), container.ReadFloat(normals, vertex, 1),
-                container.ReadFloat(normals, vertex, 2));
+            var normal = new Vector3(container.ReadFloat(normals, local, 0), container.ReadFloat(normals, local, 1),
+                container.ReadFloat(normals, local, 2));
             if (normal.LengthSquared() > 1e-12f)
             {
                 normal = Vector3.Normalize(Vector3.Transform(normal, turn));
-                container.WriteFloat(normals, vertex, 0, normal.X);
-                container.WriteFloat(normals, vertex, 1, normal.Y);
-                container.WriteFloat(normals, vertex, 2, normal.Z);
+                container.WriteFloat(normals, local, 0, normal.X);
+                container.WriteFloat(normals, local, 1, normal.Y);
+                container.WriteFloat(normals, local, 2, normal.Z);
             }
             if (tangents is null) continue;
-            var tangent = new Vector3(container.ReadFloat(tangents, vertex, 0), container.ReadFloat(tangents, vertex, 1),
-                container.ReadFloat(tangents, vertex, 2));
+            var tangent = new Vector3(container.ReadFloat(tangents, local, 0), container.ReadFloat(tangents, local, 1),
+                container.ReadFloat(tangents, local, 2));
             if (tangent.LengthSquared() <= 1e-12f) continue;
             tangent = Vector3.Normalize(Vector3.Transform(tangent, turn));
-            container.WriteFloat(tangents, vertex, 0, tangent.X);
-            container.WriteFloat(tangents, vertex, 1, tangent.Y);
-            container.WriteFloat(tangents, vertex, 2, tangent.Z);
+            container.WriteFloat(tangents, local, 0, tangent.X);
+            container.WriteFloat(tangents, local, 1, tangent.Y);
+            container.WriteFloat(tangents, local, 2, tangent.Z);
         }
     }
 
@@ -336,6 +346,39 @@ public static partial class BodyProportionEngine
     internal static bool IsHangingBone(string bone) => LooseBone().IsMatch(bone) || HairBone().IsMatch(bone);
 
     private sealed record Vertex(Vector3 Position, (string Bone, float Weight)[] Influences, float Loose, float Hair);
+
+    /// <summary>One vertex array of a mesh and where its vertices start among all of the mesh's vertices.</summary>
+    private sealed record VertexSet(JsonObject Attributes, int Start, int Count);
+
+    /// <summary>
+    /// A mesh's vertex arrays in primitive order. Arkive's own exports give every primitive (material) the same arrays;
+    /// Blender writes one set per material. Either way the mesh's vertices are these sets one after another.
+    /// </summary>
+    private static VertexSet[] VertexSets(GlbContainer container, JsonObject mesh)
+    {
+        var sets = new List<VertexSet>();
+        var seen = new HashSet<int>();
+        var total = 0;
+        foreach (var primitive in mesh["primitives"]?.AsArray() ?? [])
+        {
+            if (primitive?["attributes"] is not JsonObject attributes || attributes["POSITION"] is null) continue;
+            if (!seen.Add((int)attributes["POSITION"]!)) continue;
+            var count = container.Accessor((int)attributes["POSITION"]!).Count;
+            sets.Add(new VertexSet(attributes, total, count));
+            total += count;
+        }
+        return sets.ToArray();
+    }
+
+    /// <summary>Where a primitive's vertices start among the mesh's (its indices count from there).</summary>
+    private static int? VertexStart(VertexSet[] sets, JsonNode primitive)
+    {
+        if (primitive["attributes"]?["POSITION"] is not { } position) return null;
+        var accessor = (int)position;
+        foreach (var set in sets)
+            if ((int)set.Attributes["POSITION"]! == accessor) return set.Start;
+        return null;
+    }
 
     private static Vertex[] ReadVertices(GlbContainer container, JsonObject attributes, string[] jointNames)
     {

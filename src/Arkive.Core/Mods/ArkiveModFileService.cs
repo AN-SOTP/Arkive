@@ -346,8 +346,19 @@ public static class ArkiveModFileService
         foreach (var edit in looks.Edits)
         {
             if (edit is null || edit.Entry is not { Length: <= 400 } entry || !entry.StartsWith(OutfitLooks.Folder, StringComparison.OrdinalIgnoreCase) ||
-                entry.Contains("..", StringComparison.Ordinal) || entry.Any(c => c is < ' ' or > '~' or '\\') || edit.Slot is < 0 or > 63)
+                entry.Contains("..", StringComparison.Ordinal) || entry.Any(c => c is < ' ' or > '~' or '\\') ||
+                edit.Slot is (< 0 or > 63) and not OutfitLooks.SettingsSlot)
                 Refuse("ARK047", "An item look change names an invalid look or slot.");
+            if (edit.Settings)
+            {
+                // A change to the look's settings: twelve numbers, the game's own twelve, and no dyed material.
+                if (OutfitLooks.ParseSettings(edit.Material) is null || OutfitLooks.ParseSettings(edit.OriginalMaterial) is null ||
+                    edit.DyeMaterial is not { Length: 0 } || edit.OriginalDyeMaterial is not (null or { Length: 0 }))
+                    Refuse("ARK047", "An item look settings change is not twelve numbers.");
+                if (!slots.Add(edit.Key))
+                    Refuse("ARK047", $"The settings of {edit.Entry} are changed twice.");
+                continue;
+            }
             if (!Material(edit.Material, false) || !Material(edit.DyeMaterial, false) || (edit.OriginalMaterial is null) != (edit.OriginalDyeMaterial is null) ||
                 edit.OriginalMaterial is not null && (!Material(edit.OriginalMaterial, true) || !Material(edit.OriginalDyeMaterial, true)))
                 Refuse("ARK047", $"An item look change for slot {edit.Slot} names an invalid material.");

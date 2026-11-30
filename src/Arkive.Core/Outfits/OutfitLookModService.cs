@@ -75,7 +75,9 @@ public sealed class OutfitLookResolution
 /// <summary>How a mod's change to one item look compares with the game's look now.</summary>
 public sealed record OutfitLookCheck(ArkiveModLibraryEntry Mod, string Entry, IReadOnlyList<OutfitLookEdit> Edits, OutfitLook? GameLook)
 {
-    public bool Exact => GameLook is { } look && Edits.All(edit => edit.Added
+    public bool Exact => GameLook is { } look && Edits.All(edit => edit.Settings
+        ? look.Settings.Equals(edit.OriginalMaterial, StringComparison.Ordinal)
+        : edit.Added
         ? edit.Slot >= look.Materials.Count && Edits.Where(item => item.Added).Min(item => item.Slot) == look.Materials.Count
         : edit.Slot < look.Materials.Count &&
           look.Materials[edit.Slot].Equals(edit.OriginalMaterial, StringComparison.OrdinalIgnoreCase) &&
@@ -180,8 +182,10 @@ public sealed class OutfitLookModService
                 continue;
             }
             var count = game.Materials.Count;
-            var kept = check.Edits.Where(edit => !edit.Added && edit.Slot < count)
-                .Select(edit => edit with { OriginalMaterial = game.Materials[edit.Slot], OriginalDyeMaterial = game.DyeMaterials[edit.Slot] })
+            var kept = check.Edits.Where(edit => edit.Settings && game.Settings.Length > 0)
+                .Select(edit => edit with { OriginalMaterial = game.Settings })
+                .Concat(check.Edits.Where(edit => !edit.Added && !edit.Settings && edit.Slot < count)
+                    .Select(edit => edit with { OriginalMaterial = game.Materials[edit.Slot], OriginalDyeMaterial = game.DyeMaterials[edit.Slot] }))
                 .Concat(check.Edits.Where(edit => edit.Added).Select((edit, index) => edit with { Slot = count + index }))
                 .ToArray();
             edits.AddRange(kept);

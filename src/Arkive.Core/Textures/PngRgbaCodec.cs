@@ -30,10 +30,12 @@ public static class PngRgbaCodec
 {
     private static readonly byte[] Signature = [137, 80, 78, 71, 13, 10, 26, 10];
 
+    /// <param name="overwrite">Replaces a file already at <paramref name="path"/>; by default one there is an error.</param>
     public static async Task WriteAsync(
         string path,
         RgbaImage image,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        bool overwrite = false)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(path);
         ArgumentNullException.ThrowIfNull(image);
@@ -94,12 +96,41 @@ public static class PngRgbaCodec
                     cancellationToken).ConfigureAwait(false);
             }
 
-            File.Move(temporaryPath, Path.GetFullPath(path), overwrite: false);
+            File.Move(temporaryPath, Path.GetFullPath(path), overwrite);
         }
         finally
         {
             if (File.Exists(temporaryPath)) File.Delete(temporaryPath);
         }
+    }
+
+    /// <summary>
+    /// Whether a PNG stores transparency at all: an alpha channel, or a transparent colour or palette entry. A picture
+    /// saved without one reads back fully solid, which says nothing about what its alpha should be.
+    /// </summary>
+    public static bool StoresTransparency(string path)
+    {
+        using var file = File.OpenRead(path);
+        Span<byte> header = stackalloc byte[8];
+        if (file.Read(header) != 8 || !header.SequenceEqual(Signature)) return false;
+        Span<byte> chunk = stackalloc byte[8];
+        Span<byte> ihdr = stackalloc byte[13];
+        while (file.Read(chunk) == 8)
+        {
+            var length = BinaryPrimitives.ReadUInt32BigEndian(chunk);
+            var type = System.Text.Encoding.ASCII.GetString(chunk[4..]);
+            if (type == "IHDR")
+            {
+                if (length != 13 || file.Read(ihdr) != 13) return false;
+                if (ihdr[9] is 4 or 6) return true;
+                file.Seek(4, SeekOrigin.Current);
+                continue;
+            }
+            if (type == "tRNS") return true;
+            if (type is "IDAT" or "IEND") return false;
+            file.Seek(length + 4L, SeekOrigin.Current);
+        }
+        return false;
     }
 
     public static async Task<RgbaImage> ReadAsync(

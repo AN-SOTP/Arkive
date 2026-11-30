@@ -797,6 +797,13 @@
                                                 Click="AuthoringProportionsButton_Click"
                                                 ToolTip="Reopen this Simple upscale mod's outfit from the clean game files with the mod's sliders; saving there updates this mod." />
                                         <Button x:Name="AuthoringReplaceButton" Content="Replace file…" Click="AuthoringReplaceButton_Click" />
+                                        <CheckBox x:Name="AuthoringTransparencyCheckBox" Content="Use my picture's transparency" Margin="4,0,8,0"
+                                                  VerticalAlignment="Center" VerticalContentAlignment="Center" Click="AuthoringTransparencyCheckBox_Click"
+                                                  ToolTip="For the selected picture. Off, the game's own transparency is kept whatever your picture has, which suits repainting. On, see-through parts of your picture are see-through in game: for hair strands, cut-outs and new shapes. Turning it on rewrites an untouched working picture so it shows the game's real transparency." />
+                                        <Button x:Name="AuthoringTextureSetButton" Content="Import texture set…" Click="AuthoringTextureSetButton_Click"
+                                                ToolTip="For the selected picture of an outfit material (its colour, normal, combined or dye mask picture): bring in the base colour, normal, roughness, metallic, ambient occlusion and opacity files a painting tool exports. Arkive writes them into the material's pictures in this mod the way the game expects." />
+                                        <Button x:Name="AuthoringOutfitButton" Content="Outfit options…" Click="AuthoringOutfitButton_Click"
+                                                ToolTip="For the selected player outfit mesh: make a headwear take the place of the character's hair, see which other outfits share its materials, and give it a material of its own so they keep their look." />
                                         <Button x:Name="AuthoringCompareButton" Content="Compare with original" Click="AuthoringCompareButton_Click" />
                                         <Button x:Name="AuthoringViewButton" Content="Preview with edits" Click="AuthoringViewButton_Click"
                                                 ToolTip="Open the selected mesh (or the mod's first mesh, or the model its textures belong to) in Arkive's Asset Viewer with this mod's edited mesh, textures and material values, also on the skills it plays. The view refreshes when you save a working file." />

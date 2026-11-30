@@ -165,6 +165,27 @@ static int Run(string[] arguments)
                 ReadTextOption(arguments, "--game"),
                 ReadTextOption(arguments, "--upscale"),
                 json),
+            "lpk-find" => LpkFind(target, ReadTextOption(arguments, "--text"), ReadTextOption(arguments, "--path")),
+            "look-dump" => LookDump(target, ReadTextOption(arguments, "--filter"), ReadTextOption(arguments, "--out")),
+            "texture-groups" => TextureGroups(target, ReadTextOption(arguments, "--every"), ReadTextOption(arguments, "--name")),
+            "outfit-spares" => OutfitSpares(target, ReadTextOption(arguments, "--mesh"), ReadTextOption(arguments, "--root"),
+                ReadTextOptions(arguments, "--in-use"), arguments.Contains("--list", StringComparer.OrdinalIgnoreCase)),
+            "custom-mod" => CustomMod(
+                target,
+                ReadTextOption(arguments, "--root"),
+                ReadTextOption(arguments, "--name"),
+                ReadTextOption(arguments, "--author"),
+                ReadTextOption(arguments, "--description"),
+                ReadTextOptions(arguments, "--mesh"),
+                ReadTextOptions(arguments, "--texture"),
+                ReadTextOptions(arguments, "--look-settings"),
+                ReadTextOptions(arguments, "--look-material"),
+                ReadTextOption(arguments, "--data4"),
+                ReadTextOptions(arguments, "--own-material"),
+                ReadTextOptions(arguments, "--takes-place-of-hair"),
+                ReadTextOptions(arguments, "--texture-set"),
+                arguments.Contains("--opengl-normals", StringComparer.OrdinalIgnoreCase),
+                json),
             "body-proportions" => BodyProportions(
                 target,
                 ReadTextOption(arguments, "--out"),
@@ -1265,6 +1286,490 @@ static int OutfitSwap(string packagesRoot, string? indexCache, string? wear, str
 /// donor material from its own package, nothing is repainted) and saves it as a mod in an Arkive project root, headless.
 /// </summary>
 /// <param name="gamePath">The Packages folder the mod is made for (a scratch copy for tests); the library folder by default.</param>
+/// <summary>
+/// Diagnostic: lists the entries of a game data archive (data3.lpk, data4.lpk) whose path contains --path and, with
+/// --text, whose content contains that text (ASCII or UTF-16, any case), with how often.
+/// </summary>
+static int LpkFind(string archivePath, string? text, string? pathFilter)
+{
+    using var stream = File.OpenRead(archivePath);
+    var ascii = text is null ? null : System.Text.Encoding.ASCII.GetBytes(text.ToLowerInvariant());
+    var wide = text is null ? null : System.Text.Encoding.Unicode.GetBytes(text.ToLowerInvariant());
+    static int Count(byte[] haystack, byte[] needle)
+    {
+        var count = 0;
+        var at = 0;
+        while (at <= haystack.Length - needle.Length)
+        {
+            var next = haystack.AsSpan(at).IndexOf(needle);
+            if (next < 0) break;
+            count++;
+            at += next + needle.Length;
+        }
+        return count;
+    }
+    int entries = 0, shown = 0;
+    foreach (var entry in Arkive.Core.Skills.LostArkDataArchive.ReadEntries(stream, CancellationToken.None))
+    {
+        entries++;
+        if (pathFilter is not null && !entry.Path.Contains(pathFilter, StringComparison.OrdinalIgnoreCase)) continue;
+        if (ascii is null) { Console.WriteLine(entry.Path); shown++; continue; }
+        byte[] bytes;
+        try { bytes = Arkive.Core.Skills.LostArkDataArchive.Read(stream, entry); }
+        catch (Exception exception) when (exception is InvalidDataException or IOException) { continue; }
+        // Lower-case ASCII letters in place so the search ignores case.
+        for (var index = 0; index < bytes.Length; index++)
+            if (bytes[index] is >= (byte)'A' and <= (byte)'Z') bytes[index] += 32;
+        var hits = Count(bytes, ascii!) + Count(bytes, wide!);
+        if (hits == 0) continue;
+        Console.WriteLine($"{hits,6}  {bytes.Length,10:N0} bytes  {entry.Path}");
+        shown++;
+    }
+    Console.WriteLine($"{shown:N0} of {entries:N0} entries");
+    return 0;
+}
+
+/// <summary>Diagnostic: writes the raw item look files of data4.lpk whose name contains the filter to a folder.</summary>
+static int LookDump(string archivePath, string? filter, string? output)
+{
+    if (string.IsNullOrWhiteSpace(filter) || string.IsNullOrWhiteSpace(output))
+        throw new ArgumentException("look-dump requires --filter TEXT --out DIR.");
+    Directory.CreateDirectory(output);
+    using var stream = File.OpenRead(archivePath);
+    var count = 0;
+    foreach (var entry in Arkive.Core.Skills.LostArkDataArchive.ReadEntries(stream, CancellationToken.None)
+                 .Where(entry => entry.Path.Contains("/LookInfo/", StringComparison.OrdinalIgnoreCase) &&
+                                 entry.Path.Contains(filter, StringComparison.OrdinalIgnoreCase)))
+    {
+        File.WriteAllBytes(Path.Combine(output, entry.Path.Split('/')[^1]), Arkive.Core.Skills.LostArkDataArchive.Read(stream, entry));
+        Console.WriteLine(entry.Path);
+        count++;
+    }
+    Console.WriteLine($"{count} look file(s) written to {output}");
+    return 0;
+}
+
+/// <summary>
+/// Diagnostic: how large the game stores its pictures in each texture group. A picture authored larger than its group's
+/// limit is stored at the limit (SizeX below OriginalSizeX), so the table shows each group's limit: the largest size
+/// the game will draw a picture of that group at, whatever size a mod gives it.
+/// </summary>
+static int TextureGroups(string packagesRoot, string? every, string? nameFilter)
+{
+    var step = int.TryParse(every, out var parsed) && parsed > 0 ? parsed : 25;
+    var provider = ChunkProtectionProviderFactory.CreateWesternGlobal();
+    var reader = new AssetCatalogReader(protectionProvider: provider);
+    var pictures = new TextureReconnaissanceService(protectionProvider: provider);
+    var groups = new SortedDictionary<string, (int Count, int Reduced, int LargestStored, int LargestOriginal, string Example)>(StringComparer.OrdinalIgnoreCase);
+    // per group: how many pictures are stored at each size, and of those how many were authored larger
+    var sizes = new SortedDictionary<string, SortedDictionary<int, (int Count, int Reduced, string Example)>>(StringComparer.OrdinalIgnoreCase);
+    var files = Directory.EnumerateFiles(Path.GetFullPath(packagesRoot), "*.upk").OrderBy(file => file, StringComparer.OrdinalIgnoreCase)
+        .Where(file => nameFilter is null || (Arkive.Core.Discovery.LostArkPackageName.TryDecodeFileName(file, out var decoded) &&
+                                              decoded.Contains(nameFilter, StringComparison.OrdinalIgnoreCase)))
+        .Where((_, index) => index % step == 0).ToArray();
+    var watch = System.Diagnostics.Stopwatch.StartNew();
+    var read = 0;
+    foreach (var file in files)
+    {
+        try
+        {
+            foreach (var asset in reader.Read(file).Assets.Where(asset => asset.ClassName.Equals("Texture2D", StringComparison.OrdinalIgnoreCase)).Take(40))
+            {
+                var report = pictures.InspectAsync(new TextureReconnaissanceRequest(file, Path.GetFileNameWithoutExtension(file), asset.ExportIndex - 1,
+                    AssetKind.Texture, asset.ClassName, asset.ObjectName, asset.SerialOffset, asset.SerialSize)).GetAwaiter().GetResult();
+                int Number(string name) => (int)(report.Properties.FirstOrDefault(property => property.Name.Equals(name, StringComparison.OrdinalIgnoreCase))?.NumericValue ?? 0);
+                var group = report.Properties.FirstOrDefault(property => property.Name.Equals("LODGroup", StringComparison.OrdinalIgnoreCase))?.ValuePreview ?? "(none: world)";
+                var (stored, original) = (Math.Max(Number("SizeX"), Number("SizeY")), Math.Max(Number("OriginalSizeX"), Number("OriginalSizeY")));
+                if (stored == 0) continue;
+                var entry = groups.GetValueOrDefault(group);
+                groups[group] = (entry.Count + 1, entry.Reduced + (original > stored ? 1 : 0), Math.Max(entry.LargestStored, stored),
+                    Math.Max(entry.LargestOriginal, original), stored > entry.LargestStored ? $"{asset.ObjectName} in {Path.GetFileName(file)}" : entry.Example);
+                if (!sizes.TryGetValue(group, out var bySize)) sizes[group] = bySize = new SortedDictionary<int, (int Count, int Reduced, string Example)>();
+                var size = bySize.GetValueOrDefault(stored);
+                bySize[stored] = (size.Count + 1, size.Reduced + (original > stored ? 1 : 0), size.Example ?? $"{asset.ObjectName} in {Path.GetFileName(file)}");
+                read++;
+            }
+        }
+        catch (Exception exception) when (exception is IOException or InvalidDataException or NotSupportedException or ArgumentException) { }
+    }
+    Console.WriteLine($"{read:N0} picture(s) in {files.Length:N0} package(s) read in {watch.Elapsed.TotalSeconds:N0}s.");
+    Console.WriteLine($"{"group",-36} {"pictures",8} {"stored smaller",14} {"largest stored",14} {"largest authored",16}  example of the largest");
+    foreach (var (group, entry) in groups)
+        Console.WriteLine($"{group,-36} {entry.Count,8:N0} {entry.Reduced,14:N0} {entry.LargestStored,14:N0} {entry.LargestOriginal,16:N0}  {entry.Example}");
+    Console.WriteLine();
+    Console.WriteLine("Stored sizes per group (pictures, of which authored larger, an example):");
+    foreach (var (group, bySize) in sizes)
+        foreach (var (size, entry) in bySize.Reverse().Take(4))
+            Console.WriteLine($"  {group,-36} {size,6:N0}: {entry.Count,7:N0} pictures, {entry.Reduced,7:N0} authored larger, e.g. {entry.Example}");
+    return 0;
+}
+
+/// <summary>
+/// Diagnostic: the spare material Outfit options would offer for each cloth slot of an outfit mesh, found the way the
+/// app finds it but from the game's packages directly instead of the library index.
+/// </summary>
+static int OutfitSpares(string packagesRoot, string? mesh, string? projectRoot, IReadOnlyList<string> inUse, bool list = false)
+{
+    if (string.IsNullOrWhiteSpace(mesh)) throw new ArgumentException("outfit-spares requires --mesh OBJECT (such as pc_wr_f_av_213d_dress_sk).");
+    var game = Path.GetFullPath(packagesRoot);
+    var efGame = Path.GetFullPath(Path.Combine(game, "..", ".."));
+    var data = string.IsNullOrWhiteSpace(projectRoot) ? Path.Combine(Path.GetTempPath(), "arkive-outfit-spares") : Path.GetFullPath(projectRoot);
+    var archive = new OutfitLookArchive(efGame, data, new LostArkProcessGuard());
+    if (archive.GameLooks(mesh).Count == 0) { Console.WriteLine($"The game has no item look for {mesh}."); return 1; }
+    var slots = OutfitClothSlots(archive, mesh);
+    var watch = System.Diagnostics.Stopwatch.StartNew();
+    var provider = ChunkProtectionProviderFactory.CreateWesternGlobal();
+    var reader = new AssetCatalogReader(protectionProvider: provider);
+    var materials = OutfitMaterialsIn(game, reader, out var packages, out var unread);
+    Console.WriteLine($"{materials.Count:N0} outfit material(s) read from {packages:N0} outfit package(s) ({unread:N0} unreadable) in {watch.Elapsed.TotalSeconds:N1}s.");
+    watch.Restart();
+    var found = OutfitSpareFinder.FindAsync(mesh, slots, materials, archive, new MaterialInstanceReconnaissanceService(protectionProvider: provider),
+        reader, Console.WriteLine, pictures: new TextureReconnaissanceService(protectionProvider: provider),
+        inUse: inUse).GetAwaiter().GetResult();
+    Console.WriteLine($"Spares chosen in {watch.Elapsed.TotalSeconds:N1}s.");
+    if (list)
+    {
+        // --list: every unused outfit material of the same kind as each slot, whatever its pictures can hold, with the
+        // reason the finder would pass over it. For choosing a spare by hand when the outfit needs no transparency.
+        var inspector = new MaterialInstanceReconnaissanceService(protectionProvider: provider);
+        var unused = materials.GroupBy(material => material.PackagePath, StringComparer.OrdinalIgnoreCase)
+            .Where(package => package.All(material => !archive.DrawnByAnyLook(material.ObjectName)))
+            .SelectMany(package => package).Where(material => !OutfitSpareMaterials.IsDyeTwin(material.ObjectName)).ToArray();
+        foreach (var choice in found.Where(choice => choice.Own is not null))
+        {
+            Console.WriteLine($"Unused materials of the kind of {OutfitPieces.SlotObject(choice.Slot)} ({choice.Own!.Parent}):");
+            foreach (var candidate in unused.OrderBy(material => material.ObjectName, StringComparer.OrdinalIgnoreCase))
+            {
+                try
+                {
+                    var report = inspector.InspectAsync(new MaterialInstanceReconnaissanceRequest(candidate.PackagePath, candidate.PackageAlias,
+                        candidate.ExportIndex, candidate.Kind, candidate.ClassName, candidate.ObjectName, candidate.SerialOffset, candidate.SerialSize)).GetAwaiter().GetResult();
+                    if (report.ParentObject is not { Length: > 0 } parent ||
+                        !OutfitLooks.ObjectName(parent).Equals(choice.Own.Parent, StringComparison.OrdinalIgnoreCase))
+                        continue;
+                    var kind = new OutfitMaterialKind(report.ObjectName, OutfitLooks.ObjectName(parent), report.TextureParameters.Select(texture =>
+                        new OutfitMaterialPicture(texture.Name, OutfitLooks.ObjectName(texture.ResolvedObject))).ToArray());
+                    Console.WriteLine($"  {candidate.ObjectName} in {Path.GetFileName(candidate.PackagePath)}: " +
+                                      $"{string.Join(", ", kind.Pictures.Select(picture => $"{picture.Slot.Replace("texture_", "")}={picture.Picture}"))}" +
+                                      $"{(OutfitSpareMaterials.Problem(choice.Own, kind) is { } problem ? $" [{problem}]" : "")}" +
+                                      $"{(report.TextureParameters.All(texture => texture.ObjectReference > 0) ? "" : " [pictures from another package]")}");
+                }
+                catch (Exception exception) when (exception is IOException or InvalidDataException or NotSupportedException) { }
+            }
+        }
+    }
+    foreach (var choice in found)
+    {
+        Console.WriteLine($"{OutfitPieces.SlotObject(choice.Slot)}:");
+        Console.WriteLine($"  drawn by {archive.LooksDrawing(OutfitPieces.SlotObject(choice.Slot)).Count:N0} item look(s); kind: " +
+                          (choice.Own is null ? "could not be read" : $"{choice.Own.Parent} with {string.Join(", ", choice.Own.Pictures.Select(picture => picture.Slot))}"));
+        if (choice.Spare is null) { Console.WriteLine("  no spare material of this kind"); continue; }
+        Console.WriteLine($"  spare: {choice.Spare.ObjectName} in {Path.GetFileName(choice.Spare.PackagePath)}; in looks as {choice.Material!.LookPath}");
+        Console.WriteLine($"  link:  {choice.Material.Reference.Path}");
+        foreach (var picture in OutfitSpareMaterials.Pictures(choice.Own!, choice.SpareKind!))
+            Console.WriteLine($"  {picture.Slot}: {picture.Picture} <- {(picture.Off ? "switched off (black, alpha 0)" : picture.From)}");
+    }
+    return 0;
+}
+
+// The cloth slots of an outfit mesh, named as an edited GLB names them, from the materials its own item look draws.
+static string[] OutfitClothSlots(OutfitLookArchive archive, string mesh)
+{
+    var looks = archive.GameLooks(mesh);
+    if (looks.Count == 0) throw new InvalidOperationException($"The game has no item look for {mesh}.");
+    var own = looks.FirstOrDefault(look => OutfitLooks.Variant(look.Entry, mesh).Length == 0) ?? looks[0];
+    return own.Materials.Where(material => material.Length > 0)
+        .Select(material => $"MaterialInstanceConstant'mat.{OutfitLooks.ObjectName(material).ToLowerInvariant()}'")
+        .Where(slot => !OutfitPieces.IsBodySlot(slot)).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+}
+
+// Every player outfit material in the game's packages, read from the packages themselves (the app takes them from its index).
+static List<OutfitMaterialAsset> OutfitMaterialsIn(string game, AssetCatalogReader reader, out int packages, out int unread)
+{
+    var materials = new List<OutfitMaterialAsset>();
+    packages = unread = 0;
+    foreach (var file in Directory.EnumerateFiles(game, "*.upk"))
+    {
+        if (!Arkive.Core.Discovery.LostArkPackageName.TryDecodeFileName(file, out var name) ||
+            !name.StartsWith("pc_", StringComparison.OrdinalIgnoreCase) || !name.Contains("_av_", StringComparison.OrdinalIgnoreCase))
+            continue;
+        packages++;
+        try
+        {
+            materials.AddRange(reader.Read(file).Assets
+                .Where(asset => asset.ClassName.Equals("MaterialInstanceConstant", StringComparison.OrdinalIgnoreCase) &&
+                                asset.ObjectName.StartsWith("pc_", StringComparison.OrdinalIgnoreCase) &&
+                                asset.ObjectName.Contains("_av_", StringComparison.OrdinalIgnoreCase))
+                .Select(asset => new OutfitMaterialAsset(file, name, asset.ExportIndex, asset.Kind, asset.ClassName, asset.ObjectName,
+                    asset.SerialOffset, asset.SerialSize)));
+        }
+        catch (Exception exception) when (exception is IOException or InvalidDataException or NotSupportedException) { unread++; }
+    }
+    return materials;
+}
+
+/// <summary>
+/// Saves a mod from files made outside Arkive: each named skeletal mesh takes a GLB (exported from Blender on the mesh's
+/// own skeleton and material slots) and each named texture a PNG, as if they had been saved over the working files in
+/// Edit Mods. Saving runs the usual mesh, skeleton and texture checks; nothing is applied to the game.
+/// </summary>
+static int CustomMod(string packagesRoot, string? projectRoot, string? name, string? author, string? description,
+    IReadOnlyList<string> meshes, IReadOnlyList<string> textures, IReadOnlyList<string> lookSettings,
+    IReadOnlyList<string> lookMaterials, string? data4, IReadOnlyList<string> ownMaterials, IReadOnlyList<string> hairPieces,
+    IReadOnlyList<string> textureSets, bool openGlNormals, bool json)
+{
+    if (string.IsNullOrWhiteSpace(projectRoot) || string.IsNullOrWhiteSpace(name) || meshes.Count + textures.Count == 0)
+        throw new ArgumentException("custom-mod requires --root DIR --name TEXT and at least one --mesh or --texture PACKAGE.upk:OBJECT=FILE.");
+    var game = Path.GetFullPath(packagesRoot);
+    var projectDirectory = Path.GetFullPath(projectRoot);
+    Directory.CreateDirectory(projectDirectory);
+    var environment = CreateModEnvironment(projectDirectory);
+    environment.Context.Library.SetGamePackagesDirectoryAsync(game).GetAwaiter().GetResult();
+    var catalogReader = new AssetCatalogReader(new UpkPackageReader(), ChunkProtectionProviderFactory.CreateWesternGlobal());
+    var token = CancellationToken.None;
+    var workspace = new ArkiveModAuthoringWorkspace(Path.Combine(environment.Context.Library.StateDirectory, "authoring"));
+    var draft = workspace.CreateAsync(new ArkiveModMetadata(name, "1.0.0", author ?? "", description ?? ""), token).GetAwaiter().GetResult();
+
+    var added = new List<ArkiveModLocalEdit>();
+    ArkiveModLocalEdit Add(string spec, string className, out string file)
+    {
+        var equals = spec.LastIndexOf('=');
+        var colon = spec.IndexOf(".upk:", StringComparison.OrdinalIgnoreCase);
+        if (equals < 0 || colon < 0 || colon + 5 >= equals) throw new ArgumentException($"Expected PACKAGE.upk:OBJECT=FILE, got {spec}.");
+        file = Path.GetFullPath(spec[(equals + 1)..]);
+        if (!File.Exists(file)) throw new FileNotFoundException("The replacement file was not found.", file);
+        return Materialise(spec[..(colon + 4)], spec[(colon + 5)..equals], className, inMod: true);
+    }
+    // A working copy of one of the game's assets, from its clean package; inMod puts it in the mod being made.
+    ArkiveModLocalEdit Materialise(string package, string objectName, string className, bool inMod)
+    {
+        var clean = environment.Apply.ResolveCleanPackageAsync(Path.Combine(game, package), token).GetAwaiter().GetResult();
+        var catalogue = catalogReader.Read(clean);
+        var export = catalogue.Assets.FirstOrDefault(asset => asset.ObjectName.Equals(objectName, StringComparison.OrdinalIgnoreCase) &&
+                                                              asset.ClassName.Equals(className, StringComparison.OrdinalIgnoreCase))
+                     ?? throw new InvalidOperationException($"{package} holds no {className} named {objectName}.");
+        if (!json && inMod) Console.WriteLine($"  Adding {export.ObjectName}");
+        var edit = environment.Materializer.CreateEditableAsync(new ArkiveModAssetSelection(clean, catalogue.Summary.FolderName,
+            export.ClassName, export.ObjectName, null, export.SerialOffset, export.ExportIndex), token, null).GetAwaiter().GetResult();
+        if (!inMod) return edit;
+        added.Add(edit);
+        draft = workspace.SaveAsync(draft with { EditIds = draft.EditIds.Append(edit.EditId).ToArray() }, token).GetAwaiter().GetResult();
+        return edit;
+    }
+    static void Replace(string source, string target)
+    {
+        var temporary = target + $".{Guid.NewGuid():N}.tmp";
+        File.Copy(source, temporary, overwrite: true);
+        File.Move(temporary, target, overwrite: true);
+    }
+
+    foreach (var spec in meshes)
+    {
+        var edit = Add(spec, "SkeletalMesh", out var file);
+        if (edit.Entry is not SkeletalMeshEditWorkspaceEntry entry) throw new InvalidOperationException($"{edit.ObjectName} is not a skeletal mesh copy.");
+        Replace(file, entry.EditedGlbPath);
+    }
+    foreach (var spec in textures)
+    {
+        var edit = Add(spec, "Texture2D", out var file);
+        if (edit.Entry is not GuidedTextureModProjectEntry texture) throw new InvalidOperationException($"{edit.ObjectName} is not a picture copy.");
+        var target = texture.Manifest.EditableImagePath;
+        if (!Path.GetExtension(target).Equals(Path.GetExtension(file), StringComparison.OrdinalIgnoreCase))
+            throw new NotSupportedException($"{edit.ObjectName}'s working file is a {Path.GetExtension(target)}; give it a file of that kind.");
+        Replace(file, target);
+        environment.Context.Edits.Textures.SetAlphaPolicyAsync(texture.ManifestPath, TextureImportAlphaPolicy.UseEdited, token).GetAwaiter().GetResult();
+    }
+    // --own-material MESH and --takes-place-of-hair MESH: what Outfit options does in Edit Mods. An own material gives
+    // each cloth slot of the mesh a spare material of the same kind that no item uses, fills the spare's pictures from the
+    // outfit's own (this mod's copies when it has them) and takes those shared pictures out of the mod.
+    var pieces = new List<OutfitPieceOptions>();
+    OutfitLookArchive? lookArchive = null;
+    if (ownMaterials.Count + hairPieces.Count > 0)
+    {
+        lookArchive = environment.Context.LooksFor(environment.Context.Library.LoadAsync(token).GetAwaiter().GetResult())?.Archive
+                      ?? throw new InvalidOperationException("The game folder has no data4.lpk beside its Packages folder.");
+        var provider = ChunkProtectionProviderFactory.CreateWesternGlobal();
+        IReadOnlyList<OutfitMaterialAsset>? gameMaterials = null;
+        foreach (var mesh in ownMaterials.Concat(hairPieces).Distinct(StringComparer.OrdinalIgnoreCase))
+        {
+            var piece = new OutfitPieceOptions(mesh) { TakesPlaceOfHair = hairPieces.Contains(mesh, StringComparer.OrdinalIgnoreCase) };
+            if (ownMaterials.Contains(mesh, StringComparer.OrdinalIgnoreCase))
+            {
+                var meshEdit = added.FirstOrDefault(edit => edit.Entry is SkeletalMeshEditWorkspaceEntry &&
+                                                            edit.ObjectName.Equals(mesh, StringComparison.OrdinalIgnoreCase))
+                               ?? throw new ArgumentException($"--own-material {mesh}: the mod does not replace that mesh (name it with --mesh).");
+                var entry = (SkeletalMeshEditWorkspaceEntry)meshEdit.Entry;
+                gameMaterials ??= OutfitMaterialsIn(game, catalogReader, out _, out _);
+                var choices = OutfitSpareFinder.FindAsync(mesh, OutfitClothSlots(lookArchive, mesh), gameMaterials, lookArchive,
+                    new MaterialInstanceReconnaissanceService(protectionProvider: provider), catalogReader,
+                    json ? null : message => Console.WriteLine("  Spare materials: " + message), token,
+                    new TextureReconnaissanceService(protectionProvider: provider),
+                    pieces.SelectMany(item => item.OwnMaterials).Select(material => material.Chain[^1].Name).ToArray()).GetAwaiter().GetResult();
+                var spares = choices.Where(choice => choice.Spare is not null).ToArray();
+                foreach (var spare in spares)
+                {
+                    var ownPackage = gameMaterials.First(material =>
+                        material.ObjectName.Equals(OutfitPieces.SlotObject(spare.Slot), StringComparison.OrdinalIgnoreCase)).PackagePath;
+                    var filled = OutfitSpareMaterials.FillAsync(spare,
+                        picture => Task.FromResult((GuidedTextureModProjectEntry)Materialise(Path.GetFileName(spare.Spare!.PackagePath),
+                            picture.Picture, "Texture2D", inMod: true).Entry),
+                        picture => Task.FromResult((GuidedTextureModProjectEntry)(added.FirstOrDefault(edit =>
+                                edit.Entry is GuidedTextureModProjectEntry && draft.EditIds.Contains(edit.EditId) &&
+                                edit.ObjectName.Equals(picture, StringComparison.OrdinalIgnoreCase))
+                            ?? Materialise(Path.GetFileName(ownPackage), picture, "Texture2D", inMod: false)).Entry),
+                        environment.Context.Edits.Textures, token).GetAwaiter().GetResult();
+                    if (!json) Console.WriteLine($"  {OutfitPieces.SlotObject(spare.Slot)} is drawn with the spare material {spare.Spare!.ObjectName}: {filled} picture(s) filled");
+                }
+                var leaving = OutfitSpareMaterials.PicturesLeaving(spares, choices, OutfitPieces.DrawnSlots(File.ReadAllBytes(entry.EditedGlbPath)));
+                var remove = added.Where(edit => edit.Entry is GuidedTextureModProjectEntry && leaving.Contains(edit.ObjectName))
+                    .Select(edit => edit.EditId).ToHashSet(StringComparer.OrdinalIgnoreCase);
+                if (remove.Count > 0)
+                {
+                    draft = workspace.SaveAsync(draft with { EditIds = draft.EditIds.Where(id => !remove.Contains(id)).ToArray() }, token)
+                        .GetAwaiter().GetResult();
+                    if (!json) Console.WriteLine($"  {remove.Count} shared picture(s) of the outfit's own material were taken out of the mod");
+                }
+                piece = piece with { OwnMaterials = spares.Select(spare => spare.Material!).ToArray() };
+                if (OutfitPieces.LinkMaterials(File.ReadAllBytes(entry.EditedGlbPath), piece) is { } linked)
+                    File.WriteAllBytes(entry.EditedGlbPath, linked);
+            }
+            pieces.Add(piece);
+        }
+        // The draft carries the choices too, so Edit Mods shows them when the mod is opened there.
+        var notesBefore = new List<string>();
+        draft = workspace.SaveAsync(draft with
+        {
+            OutfitPieces = pieces.Select(piece => piece with
+            {
+                SavedLookKeys = OutfitPieces.LookEdits(lookArchive, [piece], notesBefore, token).Select(edit => edit.Key).ToArray(),
+            }).ToArray(),
+        }, token).GetAwaiter().GetResult();
+    }
+    // --texture-set MATERIAL=FILE: what Import texture set does in Edit Mods. MATERIAL is the name the material's pictures
+    // share (pc_wr_av_197_dress for pc_wr_av_197_dress_d, _n, _orm and _cm), all of which must be in the mod; FILE is one
+    // PNG of a painting tool's set, the others being found beside it by their endings.
+    foreach (var spec in textureSets)
+    {
+        var equals = spec.IndexOf('=');
+        if (equals <= 0) throw new ArgumentException($"Expected MATERIAL=FILE, got {spec}.");
+        var stem = spec[..equals].Trim();
+        var source = OutfitTextureSet.Detect(Path.GetFullPath(spec[(equals + 1)..])) with { };
+        if (openGlNormals) source = source with { NormalIsOpenGl = true };
+        GuidedTextureModProjectEntry? Picture(string suffix) => added.FirstOrDefault(edit => edit.Entry is GuidedTextureModProjectEntry &&
+            draft.EditIds.Contains(edit.EditId) && edit.ObjectName.Equals(stem + suffix, StringComparison.OrdinalIgnoreCase))?.Entry as GuidedTextureModProjectEntry;
+        var encoderPath = CrunchEncoderLocator.FindExecutable();
+        var decoder = new NativeCrunchDecoder();
+        var payloads = encoderPath is null ? null : new TextureReplacementPayloadService(
+            new TextureLayoutConfirmationService(protectionProvider: ChunkProtectionProviderFactory.CreateWesternGlobal(), crunchDecoder: decoder),
+            new UnityCrunchEncoder(encoderPath), decoder);
+        var scratch = Path.Combine(projectDirectory, "staging", "texture-set-" + Guid.NewGuid().ToString("N")[..8]);
+        async Task<bool> StoresWellAsync(GuidedTextureModProjectEntry texture, string png)
+        {
+            if (payloads is null) return true;
+            var folder = Path.Combine(scratch, Guid.NewGuid().ToString("N")[..8]);
+            try
+            {
+                var candidate = await new TextureImportCandidateService().CreateAsync(new TextureImportCandidateRequest(
+                    texture.Manifest.NativeTextureManifestPath, png, Path.Combine(folder, "candidate"), texture.Manifest.AlphaPolicy), token);
+                var payload = await payloads.BuildAsync(new TextureReplacementPayloadRequest(candidate.ManifestPath, Path.Combine(folder, "payload")), token);
+                return payload.Manifest.AllQualityGatesPassed;
+            }
+            finally { if (Directory.Exists(folder)) Directory.Delete(folder, recursive: true); }
+        }
+        try
+        {
+            var result = OutfitTextureSet.ImportAsync(source, Picture("_d"), Picture("_n"), Picture("_orm"), Picture("_cm"),
+                environment.Context.Edits.Textures, StoresWellAsync, scratch, token).GetAwaiter().GetResult();
+            if (!json)
+            {
+                Console.WriteLine($"  Texture set for {stem}: base colour={Path.GetFileName(source.BaseColour)}, normal={Path.GetFileName(source.Normal)} " +
+                                  $"({(source.NormalIsOpenGl ? "OpenGL" : "DirectX")}), roughness={Path.GetFileName(source.Roughness)}, " +
+                                  $"metallic={Path.GetFileName(source.Metallic)}, occlusion={Path.GetFileName(source.Occlusion)}, opacity={Path.GetFileName(source.Opacity)}");
+                Console.WriteLine($"  Imported into {string.Join(", ", result.Written)}; normal map softened by {result.NormalSoftening:0.#} px. {string.Join(" ", result.Notes)}");
+            }
+        }
+        finally { if (Directory.Exists(scratch)) Directory.Delete(scratch, recursive: true); }
+    }
+    if (!json) Console.WriteLine("  Checking the edits and saving the mod");
+    var saved = environment.Authoring.SaveDraftAsync(draft, token).GetAwaiter().GetResult();
+    if (pieces.Count > 0)
+    {
+        var notes = new List<string>();
+        var pieceLooks = OutfitPieces.LookEdits(lookArchive!, pieces, notes, token);
+        foreach (var edit in pieceLooks)
+            if (!json) Console.WriteLine($"  Look {Path.GetFileNameWithoutExtension(edit.Entry.Split('/')[^1])} " +
+                                         (edit.Settings ? $"settings {edit.OriginalMaterial} -> {edit.Material}"
+                                             : $"slot {edit.Slot}: {OutfitLooks.ObjectName(edit.OriginalMaterial ?? "")} -> {OutfitLooks.ObjectName(edit.Material)}"));
+        foreach (var note in notes) if (!json) Console.WriteLine("  " + note);
+        saved = OutfitSwapLooks.AttachAsync(environment.Context.Library, saved.ModId, pieceLooks, token).GetAwaiter().GetResult();
+    }
+    if (lookSettings.Count + lookMaterials.Count > 0)
+    {
+        // --look-settings LOOK=twelve numbers: the item look's settings (for headwear, whether it takes the place of the
+        // character's hair), recorded against the game's own so a game update that changes them is noticed.
+        var archivePath = data4 is not null ? Path.GetFullPath(data4)
+            : environment.Context.LooksFor(environment.Context.Library.LoadAsync(token).GetAwaiter().GetResult())?.Archive.GameArchivePath()
+              ?? throw new InvalidOperationException("The game folder has no data4.lpk; name the game's own with --data4.");
+        using var archive = File.OpenRead(archivePath);
+        var entries = Arkive.Core.Skills.LostArkDataArchive.ReadEntries(archive, token);
+        var looks = new List<OutfitLookEdit>();
+        foreach (var spec in lookSettings)
+        {
+            var equals = spec.IndexOf('=');
+            if (equals <= 0) throw new ArgumentException($"Expected LOOK=twelve numbers, got {spec}.");
+            var lookName = spec[..equals].Trim();
+            var values = string.Join(' ', spec[(equals + 1)..].Split(' ', StringSplitOptions.RemoveEmptyEntries));
+            if (OutfitLooks.ParseSettings(values) is null) throw new ArgumentException($"{lookName}: expected twelve whole numbers, got {values}.");
+            var entry = entries.FirstOrDefault(item => item.Path.StartsWith(OutfitLooks.Folder, StringComparison.OrdinalIgnoreCase) &&
+                                                       item.Path.Split('/')[^1].StartsWith(lookName + ".", StringComparison.OrdinalIgnoreCase))
+                        ?? throw new InvalidOperationException($"The game has no item look named {lookName}.");
+            var look = OutfitLooks.Read(entry.Path, Arkive.Core.Skills.LostArkDataArchive.Read(archive, entry));
+            if (look is null || look.Settings.Length == 0) throw new InvalidOperationException($"Arkive cannot read the settings of {lookName}.");
+            if (!json) Console.WriteLine($"  Look {lookName}: settings {look.Settings} -> {values}");
+            looks.Add(new OutfitLookEdit(entry.Path, OutfitLooks.SettingsSlot, values, "", look.Settings, ""));
+        }
+        // --look-material LOOK:SLOT=Package.Group.Object: the material the item look puts on that slot of its mesh, for a
+        // mesh drawn with another package's material (the game draws a piece with its look's materials, not the mesh's).
+        // The dyed material is the same one unless the game's looks pair that material with a dyed version.
+        foreach (var spec in lookMaterials)
+        {
+            var equals = spec.IndexOf('=');
+            var colon = equals < 0 ? -1 : spec.LastIndexOf(':', equals);
+            if (colon <= 0 || !int.TryParse(spec[(colon + 1)..equals], out var slot))
+                throw new ArgumentException($"Expected LOOK:SLOT=Package.Group.Object, got {spec}.");
+            var lookName = spec[..colon].Trim();
+            var material = OutfitLooks.MaterialPath("MaterialInstanceConstant", spec[(equals + 1)..].Trim());
+            var entry = entries.FirstOrDefault(item => item.Path.StartsWith(OutfitLooks.Folder, StringComparison.OrdinalIgnoreCase) &&
+                                                       item.Path.Split('/')[^1].StartsWith(lookName + ".", StringComparison.OrdinalIgnoreCase))
+                        ?? throw new InvalidOperationException($"The game has no item look named {lookName}.");
+            var look = OutfitLooks.Read(entry.Path, Arkive.Core.Skills.LostArkDataArchive.Read(archive, entry))
+                       ?? throw new InvalidOperationException($"Arkive cannot read the item look {lookName}.");
+            // The slot just past the look's last one adds a slot, for a mesh that draws with one more material than the
+            // game's (an edited GLB material linked to another package's material without taking a slot's place).
+            var addsSlot = slot == look.Materials.Count + looks.Count(edit => edit.Entry == entry.Path && edit.Added);
+            if (slot < 0 || (slot >= look.Materials.Count && !addsSlot)) throw new ArgumentException($"{lookName} has no material slot {slot}.");
+            if (!json) Console.WriteLine(addsSlot ? $"  Look {lookName} slot {slot}: added, {OutfitLooks.ObjectName(material)}"
+                : $"  Look {lookName} slot {slot}: {OutfitLooks.ObjectName(look.Materials[slot])} -> {OutfitLooks.ObjectName(material)}");
+            looks.Add(addsSlot ? new OutfitLookEdit(entry.Path, slot, material, material, null, null)
+                : new OutfitLookEdit(entry.Path, slot, material, material, look.Materials[slot], look.DyeMaterials[slot]));
+        }
+        saved = OutfitSwapLooks.AttachAsync(environment.Context.Library, saved.ModId,
+            OutfitPieces.Merge(saved.Manifest.Looks, [], looks)?.Edits ?? [], token).GetAwaiter().GetResult();
+    }
+    // The draft now belongs to the saved mod, as after Save mod in Edit Mods, so the mod can be worked on there.
+    draft = workspace.SaveAsync(draft with
+    {
+        ModId = saved.ModId,
+        EditIds = saved.Bindings.Select(binding => binding.EditId).ToArray(),
+        RemovedAssetIds = [],
+        SavedBindings = saved.Bindings.ToDictionary(binding => binding.AssetId, binding => binding.EditId),
+    }, token).GetAwaiter().GetResult();
+    var path = Path.Combine(environment.Context.Library.ModsDirectory, saved.FileName);
+    if (json) WriteJson(new { mod = saved.ModId, file = path, edits = draft.EditIds.Count });
+    else Console.WriteLine($"Saved {saved.FileName} ({draft.EditIds.Count} edits) to {environment.Context.Library.ModsDirectory}. Nothing was applied to the game.");
+    return 0;
+}
+
 static int OutfitSwapMod(string packagesRoot, string? indexCache, string? wear, string? replace, string? projectRoot, string? name,
     string? cachePath, string? gamePath, string? upscalePath, bool json)
 {
@@ -4275,6 +4780,7 @@ static void PrintUsage()
     Console.WriteLine("  arkive texture-export-native <package.upk> --object NAME [--alias NAME] [--out DIR] [--json]");
     Console.WriteLine("  arkive texture-project-create <arkive-native-texture.json> --edited FILE --workspace DIR [--name TEXT] [--alpha preserve-original|use-edited|force-opaque] [--json]");
     Console.WriteLine("  arkive outfit-swap-mod <Packages-directory> --index DIR --wear PIECE[,PIECE] --replace PIECE[,PIECE] --root Arkive-project-root --name TEXT [--game PACKAGES_DIR] [--cache DIR] [--upscale UPSCALE.arkive] [--json]");
+    Console.WriteLine("  arkive custom-mod <Packages-directory> --root Arkive-project-root --name TEXT --mesh PACKAGE.upk:OBJECT=FILE.glb [--mesh ...] [--texture PACKAGE.upk:OBJECT=FILE.png ...] [--look-settings LOOK=\"N N N N N N N N N N N N\" ...] [--look-material LOOK:SLOT=Package.Group.Object ...] [--data4 data4.lpk] [--author TEXT] [--description TEXT] [--json]");
     Console.WriteLine("  arkive outfit-swap <Packages-directory> --index DIR --wear PIECE[,PIECE] --replace PIECE[,PIECE] --out DIR [--cache DIR] [--bakes DIR] [--lit-bakes DIR] [--surface-bakes DIR] [--target-bakes DIR] [--target-surface-bakes DIR] [--clean-backups DIR] [--upscale UPSCALE.arkive] [--json]");
     Console.WriteLine("  arkive model-viewer-scene <package.upk> --object NAME [--alias NAME] [--cache DIR] [--edits EDITS.json] [--json]");
     Console.WriteLine("  arkive skeletal-mesh-recon <package.upk> --object NAME [--alias NAME] [--out DIR] [--json]");
