@@ -17,6 +17,7 @@ internal static class ExtractionCommands
         (ZoneSceneExportCommand.Name, ZoneSceneExportCommand.Usage, ZoneSceneExportCommand.RunAsync),
         (EffectExportCommand.Name, EffectExportCommand.Usage, EffectExportCommand.RunAsync),
         (AnimationExportCommand.Name, AnimationExportCommand.Usage, AnimationExportCommand.RunAsync),
+        (CharacterKitExportCommand.Name, CharacterKitExportCommand.Usage, CharacterKitExportCommand.RunAsync),
         (SoundExportCommand.Name, SoundExportCommand.Usage, SoundExportCommand.RunAsync),
         (VideoExportCommand.Name, VideoExportCommand.Usage, VideoExportCommand.RunAsync),
         (CutsceneExportCommand.Name, CutsceneExportCommand.Usage, CutsceneExportCommand.RunAsync),
