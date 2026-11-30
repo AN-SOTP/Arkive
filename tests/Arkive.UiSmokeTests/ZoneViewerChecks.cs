@@ -124,6 +124,7 @@ internal static class ZoneViewerChecks
         var report = new ZoneMapReport(map, parts, new ZoneLevelSettings(1, 3, 1, 2), 0, 0);
         var added = new List<(IReadOnlyList<PackageIndexMatch> Parts, TextureRecolour? Tint)>();
         var opened = new List<string>();
+        var kitOpened = 0;
         var host = new ZoneViewerHost(
             (_, _) => Task.FromResult(report),
             (_, _) => Task.FromResult<ZoneUsageIndex?>(usage),
@@ -141,7 +142,8 @@ internal static class ZoneViewerChecks
             _ => { },
             _ => { },
             (_, _) => Task.FromResult(WriteScene(Path.Combine(directory, "scene"), map.Key)),
-            Path.Combine(directory, "webview2"));
+            Path.Combine(directory, "webview2"),
+            () => kitOpened++);
         var viewer = new ZoneViewerWindow(map, host, "Light")
         {
             Left = -5000, Top = -5000, ShowActivated = false, ShowInTaskbar = false, WindowStartupLocation = WindowStartupLocation.Manual,
@@ -156,6 +158,11 @@ internal static class ZoneViewerChecks
                   Find<TextBlock>("HeaderText").Text == "Fixture Land of Order" &&
                   Find<TextBlock>("SettingsText").Text.Contains("can't change yet", StringComparison.Ordinal),
                 "The Zone Viewer header does not name the map or explain its level settings.");
+            var kit = Find<Button>("ExportKitButton");
+            Check(kit.Visibility == Visibility.Visible && (string)kit.Content == "Export Zone Kit…", "The Zone Viewer does not offer Export Zone Kit.");
+            kit.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
+            Check(kitOpened == 1, "Export Zone Kit did not ask the main window to open the export.");
+            Console.WriteLine("PASS: the Zone Viewer offers Export Zone Kit");
             var groups = Find<ListBox>("GroupsList");
             var titles = groups.Items.Cast<object>().Select(item => (string)item.GetType().GetProperty("Title")!.GetValue(item)!).ToArray();
             Check(titles.SequenceEqual(["All Parts", "Terrain", "Sky", "Fog", "Meshes", "Textures", "Lightmaps and Masks"]),

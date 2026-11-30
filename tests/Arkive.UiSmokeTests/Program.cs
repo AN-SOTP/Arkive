@@ -35,6 +35,8 @@ internal static class Program
                     await PublicScreenshotCapture.RunAsync(root, destination);
                 else if (args is ["--zone-viewer", ..])
                     await ZoneViewerChecks.VerifyAsync(root, args.ElementAtOrDefault(1));
+                else if (args is ["--extraction", ..])
+                    await ExtractionWindowChecks.VerifyAsync(root);
                 else if (args is ["--fonts", ..])
                     await FontChecks.VerifyAsync(root, args.ElementAtOrDefault(1));
                 else
@@ -259,6 +261,7 @@ internal static class Program
         await ModSearchDropChecks.VerifyAsync(window, root, screenshotDirectory);
         await RefreshOrderChecks.VerifyAsync(window, root);
         await ZoneViewerChecks.VerifyAsync(root, screenshotDirectory);
+        await ExtractionWindowChecks.VerifyAsync(root);
         await FontChecks.VerifyAsync(root, screenshotDirectory);
         if (screenshotDirectory is not null)
         {
