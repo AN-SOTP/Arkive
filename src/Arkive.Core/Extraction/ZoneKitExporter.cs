@@ -131,13 +131,30 @@ public static partial class ZoneKitExporter
             }).ConfigureAwait(false);
         }
 
+        if (request.Cutscenes)
+        {
+            await Step("Cutscenes", async () =>
+            {
+                var result = await CutsceneExporter.ExportAsync(game, manifest, new CutsceneExportRequest { ZoneIds = request.Zones, Maps = request.Maps },
+                    progress, cancellationToken).ConfigureAwait(false);
+                context.Cast = result.Cast;
+                var text = $"{result.Matinees:N0} cutscenes, {result.Groups:N0} groups, {result.Tracks:N0} tracks, {result.Cameras:N0} cameras";
+                if (result.Problems.Count > 0) throw new InvalidDataException($"{text}; problems: {string.Join("; ", result.Problems.Take(5))}");
+                return text;
+            }).ConfigureAwait(false);
+        }
+
         var placed = context.MapResults.SelectMany(result => result.References).Where(reference => reference.Role == "skeletalMesh")
-            .Select(reference => reference.Target.Key).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+            .Select(reference => reference.Target.Key).Concat(context.Cast.SkeletalMeshes).Select(key => key.ToLowerInvariant())
+            .Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal).ToArray();
+        // A cutscene's sound events live in their sound set's package.
+        var soundSets = request.SoundSets.Concat(context.Cast.SoundEvents.Select(key => key[..Math.Max(0, key.IndexOf('.'))]).Where(set => set.Length > 0))
+            .Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
         var families = request.PlacedFamilies
             ? request.Families.Concat(placed.Select(key => key[..Math.Max(0, key.IndexOf('.'))]).Select(ZoneKitPlanner.Family).OfType<string>()).ToArray()
             : request.Families;
         context.Placed = placed;
-        context.Plan = ZoneKitPlanner.Plan(game, maps, placed, request.Characters, families, request.SoundSets, cancellationToken: cancellationToken);
+        context.Plan = ZoneKitPlanner.Plan(game, maps, placed, request.Characters, families, soundSets, cancellationToken: cancellationToken);
 
         await RunAssetStepsAsync(context, Step, cancellationToken).ConfigureAwait(false);
 
@@ -211,5 +228,6 @@ public static partial class ZoneKitExporter
         public List<ZoneExportResult> MapResults { get; } = [];
         public ZoneKitPlan? Plan { get; set; }
         public IReadOnlyList<string> Placed { get; set; } = [];
+        public CutsceneCast Cast { get; set; } = CutsceneCast.Empty;
     }
 }

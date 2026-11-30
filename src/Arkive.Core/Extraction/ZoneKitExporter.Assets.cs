@@ -47,7 +47,7 @@ public static partial class ZoneKitExporter
             }).ConfigureAwait(false);
         }
         var placedSets = context.MapResults.SelectMany(result => result.References).Where(reference => reference.Role == "animSet")
-            .Select(reference => reference.Target.Key).Distinct(StringComparer.OrdinalIgnoreCase)
+            .Select(reference => reference.Target.Key).Concat(context.Cast.AnimSets).Distinct(StringComparer.OrdinalIgnoreCase)
             .Where(key => !taken.Contains(key[..Math.Max(0, key.IndexOf('.'))]) && !taken.Contains(key[..Math.Max(0, key.IndexOf('.'))] + "_ani"))
             .ToArray();
         if (request.Animations && placedSets.Length > 0)
