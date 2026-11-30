@@ -28,13 +28,15 @@ public static partial class ZoneKitPlanner
     /// <summary>The character packages (bodies, weapons, skeletons, animations, trails) of a family, sorted.</summary>
     public static IReadOnlyList<string> CharacterPackages(IEnumerable<string> packages, string family) =>
         packages.Select(alias => alias.ToLowerInvariant())
-            .Where(alias => Regex.IsMatch(alias, $"^(mn|wp_mn|sk_mn)_{Regex.Escape(family)}_", RegexOptions.CultureInvariant))
+            .Where(alias => Regex.IsMatch(alias, $"^(mn|wp_mn|sk_mn)_{Regex.Escape(family)}_", RegexOptions.CultureInvariant) &&
+                            !alias.EndsWith("_animnotify_trails", StringComparison.Ordinal))
             .Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal).ToArray();
 
-    /// <summary>The effect packages of a family (fx_mn_xxxx_*), sorted.</summary>
+    /// <summary>The effect packages of a family (fx_mn_xxxx_*, and the weapon trails mn_xxxx_*_animnotify_trails), sorted.</summary>
     public static IReadOnlyList<string> EffectPackagesOf(IEnumerable<string> packages, string family) =>
         packages.Select(alias => alias.ToLowerInvariant())
-            .Where(alias => alias.StartsWith($"fx_mn_{family}_", StringComparison.Ordinal))
+            .Where(alias => alias.StartsWith($"fx_mn_{family}_", StringComparison.Ordinal) ||
+                            (alias.StartsWith($"mn_{family}_", StringComparison.Ordinal) && alias.EndsWith("_animnotify_trails", StringComparison.Ordinal)))
             .Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal).ToArray();
 
     /// <summary>
