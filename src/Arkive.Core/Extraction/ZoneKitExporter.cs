@@ -39,8 +39,8 @@ public sealed record ZoneKitRequest
     /// <summary>Sounds as decoded .wav (true) or the game's own .wem (false).</summary>
     public bool SoundsAsWav { get; init; } = true;
 
-    /// <summary>Spoken-line languages to take (English, Korean, Spanish); empty takes the sounds that have no language only.</summary>
-    public IReadOnlyList<string> Languages { get; init; } = ["English"];
+    /// <summary>Spoken-line languages to take (en, ko, es); empty takes only the sounds that have no language.</summary>
+    public IReadOnlyList<string> Languages { get; init; } = ["en"];
 
     /// <summary>Kinds of sound to leave out (music by default).</summary>
     public IReadOnlyList<string> ExcludeSoundKinds { get; init; } = ["music"];

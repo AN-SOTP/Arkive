@@ -43,7 +43,7 @@ public partial class MainWindow
     }
 
     private void SoundResultsGrid_SelectionChanged(object sender, SelectionChangedEventArgs e) =>
-        SoundOpenButton.IsEnabled = SoundResultsGrid.SelectedItem is SoundRow && !_soundBusy;
+        SoundOpenButton.IsEnabled = SoundExportSetButton.IsEnabled = SoundResultsGrid.SelectedItem is SoundRow && !_soundBusy;
 
     private void SoundResultsGrid_MouseDoubleClick(object sender, MouseButtonEventArgs e)
     {
@@ -105,7 +105,7 @@ public partial class MainWindow
             return;
         }
         _soundBusy = true;
-        SoundOpenButton.IsEnabled = false;
+        SoundOpenButton.IsEnabled = SoundExportSetButton.IsEnabled = false;
         try
         {
             var catalog = await EnsureSoundCatalogAsync();
@@ -129,7 +129,7 @@ public partial class MainWindow
         finally
         {
             _soundBusy = false;
-            SoundOpenButton.IsEnabled = SoundResultsGrid.SelectedItem is SoundRow;
+            SoundOpenButton.IsEnabled = SoundExportSetButton.IsEnabled = SoundResultsGrid.SelectedItem is SoundRow;
         }
     }
 

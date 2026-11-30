@@ -61,5 +61,43 @@ public static partial class ZoneKitExporter
                 return text;
             }).ConfigureAwait(false);
         }
+
+        if (request.Sounds && plan.SoundSets.Count > 0)
+        {
+            await step("Sound sets", async () =>
+            {
+                var excluded = SoundKinds.None;
+                foreach (var kind in request.ExcludeSoundKinds)
+                    excluded |= kind.ToLowerInvariant() switch
+                    {
+                        "music" => SoundKinds.Music,
+                        "voice" => SoundKinds.Voice,
+                        "effects" or "effect" => SoundKinds.Effects,
+                        _ => throw new ArgumentException($"There is no kind of sound called {kind}; use music, voice or effects."),
+                    };
+                var result = await SoundSetExporter.ExportAsync(game, manifest, new SoundSetExportRequest
+                {
+                    Sets = plan.SoundSets,
+                    Format = request.SoundsAsWav ? SoundExportFormat.Wav : SoundExportFormat.Wem,
+                    Languages = request.Languages,
+                    ExcludeKinds = excluded,
+                    ExcludeSets = request.ExcludeSoundSets,
+                }, context.Progress, cancellationToken).ConfigureAwait(false);
+                var text = $"{result.Sets - result.SetsLeftOut:N0} sets ({result.SetsLeftOut:N0} left out), {result.Clips:N0} clips ({result.ClipsLeftOut:N0} left out)";
+                if (result.Failures > 0) throw new InvalidDataException($"{text}; {result.Failures:N0} clips failed (see the left-out list).");
+                return text;
+            }).ConfigureAwait(false);
+        }
+
+        if (request.Videos.Count > 0)
+        {
+            await step("Videos", async () =>
+            {
+                var result = await VideoExporter.ExportAsync(game.EfGameDirectory, manifest, request.Videos, context.Progress, cancellationToken).ConfigureAwait(false);
+                var text = $"{result.Written + result.Kept:N0} videos ({result.NoKey:N0} without a key)";
+                if (result.Failures > 0) throw new InvalidDataException($"{text}; {result.Failures:N0} failed (see the left-out list).");
+                return text;
+            }).ConfigureAwait(false);
+        }
     }
 }

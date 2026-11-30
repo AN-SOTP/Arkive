@@ -74,6 +74,37 @@ public partial class MainWindow
             }));
     }
 
+    private void SoundExportSetButton_Click(object sender, RoutedEventArgs e)
+    {
+        if (SoundResultsGrid.SelectedItem is not SoundRow row || OpenExportGame() is not { } game) return;
+        var set = row.Set;
+        var catalog = _soundCatalog;
+        ShowExtraction(new ExtractionJob(
+            ExtractionMessages.SoundSetTitle,
+            ExtractionMessages.SoundSetExplanation(set),
+            [
+                new ExtractionOption("format", ExtractionMessages.SoundFormat, Choices: ["WAV", "WEM", "Both"]),
+                new ExtractionOption("language", ExtractionMessages.Language, ExtractionMessages.LanguageTip, Choices: ["English", "Korean", "Spanish", "All", "None"]),
+                new ExtractionOption("music", ExtractionMessages.LeaveOutMusic, On: !SoundSetExporter.IsMusicSet(set)),
+            ],
+            ExportManifest.SafeName(set),
+            async (folder, choices, progress, token) =>
+            {
+                var language = choices.Choice("language");
+                var result = await SoundSetExporter.ExportAsync(game, new ExportManifest(folder), new SoundSetExportRequest
+                {
+                    Sets = [set],
+                    Format = choices.Choice("format") switch { "WEM" => SoundExportFormat.Wem, "Both" => SoundExportFormat.Both, _ => SoundExportFormat.Wav },
+                    Languages = language switch { "Korean" => ["ko"], "Spanish" => ["es"], "None" => [], "All" => null, _ => ["en"] },
+                    AllLanguages = language == "All",
+                    ExcludeKinds = choices.On("music") ? SoundKinds.Music : SoundKinds.None,
+                    Catalog = catalog,
+                }, progress, token).ConfigureAwait(false);
+                Log($"Sound set exported: set={set}, folder={folder}, clips={result.Clips}, left out={result.ClipsLeftOut}, failures={result.Failures}.");
+                return ExtractionMessages.SoundSetDone(result);
+            }));
+    }
+
     private static ExportTextureFormat Format(string choice) => choice switch
     {
         "PNG" => ExportTextureFormat.Png,
@@ -108,6 +139,23 @@ internal static class ExtractionMessages
     public const string Sounds = "Sound Sets";
     public const string LeaveOutMusic = "Leave Out Music";
     public const string SoundFormat = "Sound Format";
+
+    public const string SoundSetTitle = "Export Sound Set";
+
+    public static string SoundSetExplanation(string set) =>
+        $"Saves every clip of the sound set {set} into a folder, named after its sound events, with a list of how the game plays them " +
+        "(random and sequence choices, layers, loops, volumes). WAV plays anywhere; WEM is the game's own audio. " + ExtractionText.ReadOnlyNote;
+
+    public const string Language = "Spoken Lines";
+    public const string LanguageTip = "Voiced clips exist once per language; sounds without speech are always saved.";
+
+    public static string SoundSetDone(SoundSetExportResult result)
+    {
+        var text = $"Saved {result.Clips:N0} clips of {result.Events:N0} sounds ({result.FilesWritten:N0} files written, {result.FilesKept:N0} already there).";
+        if (result.ClipsLeftOut > 0 || result.SetsLeftOut > 0) text += $" Left out: {result.ClipsLeftOut:N0} clips, each listed with its reason in {ExportManifest.FileName}.";
+        if (result.Failures > 0) text += $" {result.Failures:N0} clips failed.";
+        return text;
+    }
 
     public static string ZoneKitDone(ZoneKitResult result)
     {

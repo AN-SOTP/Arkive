@@ -1027,6 +1027,8 @@
                                 <Button x:Name="SoundOpenButton" Content="Listen and replace…" IsEnabled="False"
                                         Style="{StaticResource PrimaryButtonStyle}" Click="SoundOpenButton_Click"
                                         ToolTip="Open the selected sound to play its clips and replace or restore them." />
+                                <Button x:Name="SoundExportSetButton" Content="Export Set…" IsEnabled="False" Click="SoundExportSetButton_Click"
+                                        ToolTip="Save every clip of the selected sound's set into a folder (.wav or the game's .wem), with a list of how the game plays them. Early Preview." />
                                 <Button x:Name="SoundRestoreAllButton" Content="Restore all sounds" Click="SoundRestoreAllButton_Click"
                                         ToolTip="Put the game's original audio back for every clip you replaced." />
                             </WrapPanel>
