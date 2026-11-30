@@ -230,7 +230,8 @@ public partial class MainWindow
             FindInLibraryFromZone,
             Log,
             (progress, token) => BuildZoneSceneAsync(map, progress, token),
-            Path.Combine(_projectRoot, "cache", "webview2")), _effectiveAppearanceTheme)
+            Path.Combine(_projectRoot, "cache", "webview2"),
+            () => OpenZoneKitExport(map)), _effectiveAppearanceTheme)
         {
             Owner = this,
         };
@@ -443,12 +444,16 @@ public partial class MainWindow
         static string Parts(int count) => count == 1 ? "1 part" : $"{count:N0} parts";
     }
 
-    /// <summary>Exports map parts with UModel into a folder, one subfolder per package.</summary>
+    /// <summary>
+    /// Exports map parts with UModel into one folder. UModel files each object under its own package and never writes
+    /// a file twice, so a texture many parts share is written once.
+    /// </summary>
     private async Task<string> ExportZonePartsAsync(IReadOnlyList<PackageIndexMatch> parts, string folder,
         IProgress<ZoneViewerProgress> progress, CancellationToken cancellationToken)
     {
         if (_umodelBridge is null) return "UModel is missing, so Arkive cannot export. See Diagnostics.";
-        int files = 0, failed = 0;
+        var before = Directory.Exists(folder) ? Directory.EnumerateFiles(folder, "*", SearchOption.AllDirectories).Count() : 0;
+        var failed = 0;
         for (var index = 0; index < parts.Count; index++)
         {
             cancellationToken.ThrowIfCancellationRequested();
@@ -457,8 +462,7 @@ public partial class MainWindow
             try
             {
                 var result = await _umodelBridge.ExportAsync(row.SourcePath, CreateExternalAsset(row),
-                    Path.Combine(folder, row.PackageAlias), allowPackageWideFallback: false, cancellationToken);
-                files += result.OutputFiles.Count;
+                    folder, allowPackageWideFallback: false, cancellationToken);
                 if (result.OutputFiles.Count == 0) failed++;
             }
             catch (Exception exception) when (exception is IOException or InvalidOperationException or UnauthorizedAccessException or
@@ -468,6 +472,7 @@ public partial class MainWindow
                 Log($"Zone part export failed: {row.PackageAlias}.{row.ObjectName}: {exception}");
             }
         }
+        var files = Directory.Exists(folder) ? Directory.EnumerateFiles(folder, "*", SearchOption.AllDirectories).Count() - before : 0;
         Log($"Zone parts exported: parts={parts.Count}, files={files}, failed={failed}, folder={folder}.");
         return failed == 0
             ? $"Exported {parts.Count:N0} parts ({files:N0} files) to {folder}."

@@ -35,6 +35,9 @@
         <StackPanel DockPanel.Dock="Bottom" Margin="0,8,0,0">
             <DockPanel>
                 <Button DockPanel.Dock="Right" Content="Close" MinWidth="70" Margin="8,0,0,0" IsCancel="True" Click="CloseButton_Click" />
+                <Button x:Name="ExportKitButton" DockPanel.Dock="Right" Content="Export Zone Kit…" Margin="8,0,0,0" Click="ExportKitButton_Click"
+                        Visibility="Collapsed"
+                        ToolTip="Gathers everything this map uses into one folder: its 3D scene, terrain, lights, textures, characters, animations, effect data, cutscenes and sounds. Early Preview." />
                 <Button x:Name="ExportButton" DockPanel.Dock="Right" Content="Export selected…" Margin="8,0,0,0" Click="ExportButton_Click"
                         ToolTip="Export the selected parts with UModel into a folder you choose (textures as pictures, meshes as models), to edit in other apps." />
                 <Button x:Name="AddButton" DockPanel.Dock="Right" Margin="8,0,0,0" Click="AddButton_Click"

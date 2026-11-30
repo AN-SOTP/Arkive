@@ -25,6 +25,7 @@ public sealed record ZoneViewerProgress(string Stage, int Completed, int Total);
 /// <param name="AddToMod">Adds parts to that mod as working copies, recoloured when a tint is given; returns what happened.</param>
 /// <param name="Export">Exports parts into a folder; returns what happened.</param>
 /// <param name="BuildScene">Builds (or finds) the map's 3D scene and returns its folder; null hides the 3D Map tab.</param>
+/// <param name="ExportKit">Opens the export of everything the map uses into one folder; null hides its button.</param>
 public sealed record ZoneViewerHost(
     Func<IProgress<string>, CancellationToken, Task<ZoneMapReport>> ReadMap,
     Func<IProgress<ZoneUsageProgress>, CancellationToken, Task<ZoneUsageIndex?>> ReadUsage,
@@ -38,7 +39,8 @@ public sealed record ZoneViewerHost(
     Action<string> FindInLibrary,
     Action<string> Log,
     Func<IProgress<ZoneSceneProgress>, CancellationToken, Task<string>>? BuildScene = null,
-    string? WebViewDataFolder = null);
+    string? WebViewDataFolder = null,
+    Action? ExportKit = null);
 
 /// <summary>
 /// A whole map in one window: every part its levels use, grouped (terrain, sky, fog, lighting, effects, characters,
@@ -76,6 +78,7 @@ public partial class ZoneViewerWindow : Window
         Title = ZoneViewerText.WindowTitle(map.Name);
         HeaderText.Text = map.Name;
         DetailText.Text = ZoneViewerText.MapDetail(map);
+        ExportKitButton.Visibility = host.ExportKit is null ? Visibility.Collapsed : Visibility.Visible;
         SharingText.Text = ZoneViewerText.ReadingMap;
         _view = new ListCollectionView(_rows) { Filter = item => Shows((ZonePartRow)item) };
         PartsGrid.ItemsSource = _view;
@@ -531,6 +534,8 @@ public partial class ZoneViewerWindow : Window
         await RunAsync(ZoneViewerText.Adding, (progress, token) =>
             _host.AddToMod(rows.Select(row => row.Asset).ToArray(), tint, progress, token));
     }
+
+    private void ExportKitButton_Click(object sender, RoutedEventArgs e) => _host.ExportKit?.Invoke();
 
     private async void ExportButton_Click(object sender, RoutedEventArgs e)
     {
