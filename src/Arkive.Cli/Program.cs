@@ -466,6 +466,7 @@ static int Run(string[] arguments)
             "launch-fixture" => PerformanceCommands.LaunchFixture(target, arguments),
             "launch-benchmark" => PerformanceCommands.LaunchBenchmark(
                 target, ReadDumpPath(arguments), arguments.Contains("--forced-gc", StringComparer.OrdinalIgnoreCase)),
+            _ when ExtractionCommands.Handles(command) => ExtractionCommands.Run(command, target, arguments, json),
             _ => UnknownCommand(command),
         };
     }
@@ -4870,6 +4871,7 @@ static void PrintUsage()
                       "[--builds-per-package N] [--mods N] [--enabled-share 0.3] [--bound-share 0.52] [--seed N]");
     Console.WriteLine("  arkive launch-benchmark <Arkive-data-root> [--json FILE] [--forced-gc]");
     Console.WriteLine();
+    ExtractionCommands.PrintUsage();
     Console.WriteLine(
         $"Protected catalogues use Arkive's built-in {ChunkProtectionProviderFactory.WesternGlobalProfileId} profile.");
 }
