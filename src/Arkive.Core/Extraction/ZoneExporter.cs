@@ -20,13 +20,28 @@ public sealed record ZoneExportOptions
 
     /// <summary>The terrain's height and layer pictures, and its mesh in the scene.</summary>
     public bool Terrain { get; init; } = true;
+
+    /// <summary>
+    /// Every picture the scene's materials name (not only colour, normal and glow), in this format; null leaves them
+    /// out. The scene itself always shows .png pictures, which every 3D program reads.
+    /// </summary>
+    public ExportTextureFormat? AllTextures { get; init; }
+
+    /// <summary>The environment cube maps the map's volumes and settings use, as six .png faces each (needs the external tool).</summary>
+    public bool Cubemaps { get; init; } = true;
+
+    /// <summary>
+    /// The scene in the game's own units (centimetres) instead of metres: one root node scales the whole map by 100.
+    /// Y stays up, as glTF asks.
+    /// </summary>
+    public bool Centimetres { get; init; }
 }
 
 /// <summary>What a map export wrote, and what else the map uses that another export can save.</summary>
 public sealed record ZoneExportResult(string Name, string Folder, string SceneFile, int Levels, int UnreadLevels, int Placements, int Meshes,
     int UnreadMeshes, int Materials, int Textures, int TerrainSquares, IReadOnlyDictionary<string, int> Placed, IReadOnlyList<string> Files,
     IReadOnlyList<string> Problems, IReadOnlyList<string> MeshKeys, IReadOnlyList<ExportReference> MaterialTextures,
-    IReadOnlyList<ZoneObjectReference> References, double Seconds);
+    IReadOnlyList<ZoneObjectReference> References, double Seconds, int Cubemaps = 0, int NamedTextures = 0);
 
 /// <summary>
 /// Saves a map: where every mesh stands as a glTF scene (each mesh stored once and placed many times, with its
@@ -40,7 +55,7 @@ public sealed record ZoneExportResult(string Name, string Folder, string SceneFi
 /// </remarks>
 public static class ZoneExporter
 {
-    public const int FormatVersion = 1;
+    public const int FormatVersion = 2;
     private static readonly JsonSerializerOptions Indented = ExportJson.Indented;
 
     public static async Task<ZoneExportResult> ExportAsync(ExportGame game, ZoneLevelSet map, ExportManifest manifest, ZoneExportOptions? options = null,
@@ -154,6 +169,30 @@ public static class ZoneExporter
         foreach (var table in objects.SelectMany(item => item.References).Where(reference => reference.Role == "lut").Select(reference => reference.Target)
                      .DistinctBy(target => target.Key))
             tables[table.Key] = await textures.WriteAsync(game, table, ExportTextureFormat.Png, cancellationToken).ConfigureAwait(false);
+        var cubemaps = new Dictionary<string, string?>(StringComparer.OrdinalIgnoreCase);
+        if (options.Cubemaps)
+        {
+            var wanted = objects.SelectMany(item => item.References).Where(reference => reference.Role == "cubemap").Select(reference => reference.Target)
+                .DistinctBy(target => target.Key).ToArray();
+            done = 0;
+            foreach (var cube in wanted)
+            {
+                progress?.Report(new ExportProgress("Cube maps", ++done, wanted.Length, cube.Key));
+                cubemaps[cube.Key] = await ZoneCubemaps.WriteAsync(game, manifest, cube, cancellationToken).ConfigureAwait(false);
+            }
+        }
+
+        // ---- Every picture the materials name, in the format asked for ----
+        var namedWritten = 0;
+        if (options.AllTextures is { } format)
+        {
+            done = 0;
+            await Parallel.ForEachAsync(named, Options(cancellationToken), async (texture, token) =>
+            {
+                if (await textures.WriteAsync(game, texture, format, token).ConfigureAwait(false) is not null) Interlocked.Increment(ref namedWritten);
+                progress?.Report(new ExportProgress("Material pictures", Interlocked.Increment(ref done), named.Length, texture.Key));
+            }).ConfigureAwait(false);
+        }
 
         // ---- The scene ----
         progress?.Report(new ExportProgress("Scene", 0, 0, "Writing the scene"));
@@ -161,12 +200,12 @@ public static class ZoneExporter
         var sceneFile = $"{folder}/{name}.gltf";
         var conventions = new JsonObject
         {
-            ["units"] = "metres",
+            ["units"] = options.Centimetres ? "centimetres (the scene's one root node scales metres by 100)" : "metres",
             ["up"] = "+Y",
             ["handedness"] = "right-handed (glTF)",
             ["fromGame"] = "The game works in centimetres with Z up. A game position (x, y, z) is (x, z, y) / 100 here; a game placement M (rows: the placed X, Y and Z axes, then the position) is S·M·S here with S swapping Y and Z and the position divided by 100. Each node's extras.unrealMatrix is M as the game has it.",
         };
-        var written = WriteScene(manifest.PathOf(sceneFile), map, ordered, meshes, materials, pictures, terrain, conventions);
+        var written = WriteScene(manifest.PathOf(sceneFile), map, ordered, meshes, materials, pictures, terrain, conventions, options.Centimetres);
         files.Add(sceneFile);
         if (written.HasBuffer) files.Add(Path.ChangeExtension(sceneFile, ".bin"));
         var problems = GltfCheck.File(manifest.PathOf(sceneFile), imagesMustExist: true).ToList();
@@ -176,8 +215,12 @@ public static class ZoneExporter
         files.Add(placementFile);
 
         var lightingFile = $"{folder}/lighting.json";
-        File.WriteAllText(manifest.PathOf(lightingFile), Lighting(map, objects, tables, conventions).ToJsonString(Indented), new UTF8Encoding(false));
+        File.WriteAllText(manifest.PathOf(lightingFile), Lighting(map, objects, tables, cubemaps, conventions).ToJsonString(Indented), new UTF8Encoding(false));
         files.Add(lightingFile);
+
+        var objectsFile = $"{folder}/objects.json";
+        File.WriteAllText(manifest.PathOf(objectsFile), Objects(map, objects, conventions).ToJsonString(Indented), new UTF8Encoding(false));
+        files.Add(objectsFile);
 
         if (terrain.Count > 0) files.AddRange(WriteTerrain(manifest, folder, map, terrain, materials, pictures, conventions));
 
@@ -185,7 +228,7 @@ public static class ZoneExporter
             materials.Count(pair => pair.Value is not null), pictures.Count(pair => pair.Value is not null) + tables.Count(pair => pair.Value is not null),
             terrain.Count, objects.GroupBy(item => item.Kind).ToDictionary(group => group.Key, group => group.Count()), files, problems, meshKeys, named,
             objects.SelectMany(item => item.References).DistinctBy(reference => (reference.Role, reference.Target.Key)).ToArray(),
-            Math.Round(watch.Elapsed.TotalSeconds, 1));
+            Math.Round(watch.Elapsed.TotalSeconds, 1), cubemaps.Count(pair => pair.Value is not null), namedWritten);
         File.WriteAllText(manifest.PathOf(summaryFile), JsonSerializer.Serialize(result, Indented), new UTF8Encoding(false));
         files.Add(summaryFile);
         foreach (var file in files) manifest.Add(file, file.EndsWith(".gltf", StringComparison.Ordinal) || file.EndsWith(".bin", StringComparison.Ordinal) ? "scene" : "map", map.Name);
@@ -253,7 +296,7 @@ public static class ZoneExporter
 
     private static (bool HasBuffer, int Nodes) WriteScene(string path, ZoneLevelSet map, IReadOnlyList<ZoneLevelContent> contents,
         IReadOnlyDictionary<string, ZoneMesh> meshes, IReadOnlyDictionary<string, ZoneMaterial?> materials, IReadOnlyDictionary<string, string?> pictures,
-        IReadOnlyList<ZoneTerrainTile> terrain, JsonObject conventions)
+        IReadOnlyList<ZoneTerrainTile> terrain, JsonObject conventions, bool centimetres)
     {
         using var gltf = GltfBuilder.ToFile(path);
         gltf.Generator = "Arkive map export";
@@ -461,6 +504,17 @@ public static class ZoneExporter
             roots.Add(gltf.AddNode(new JsonObject { ["name"] = "terrain", ["children"] = new JsonArray(squares.Select(child => (JsonNode)child).ToArray()) }));
         }
 
+        if (centimetres)
+        {
+            var top = gltf.AddNode(new JsonObject
+            {
+                ["name"] = map.Name,
+                ["scale"] = GltfBuilder.Numbers(100, 100, 100),
+                ["children"] = new JsonArray(roots.Select(child => (JsonNode)child).ToArray()),
+                ["extras"] = new JsonObject { ["note"] = "Scales the map from metres to the game's centimetres." },
+            });
+            roots = [top];
+        }
         gltf.AddScene(map.Name, roots);
         var hasBuffer = gltf.BufferLength > 0;
         var nodes = gltf.NodeCount;
@@ -578,7 +632,8 @@ public static class ZoneExporter
         return light;
     }
 
-    private static JsonObject Lighting(ZoneLevelSet map, IReadOnlyList<ZoneObject> objects, IReadOnlyDictionary<string, string?> tables, JsonObject conventions)
+    private static JsonObject Lighting(ZoneLevelSet map, IReadOnlyList<ZoneObject> objects, IReadOnlyDictionary<string, string?> tables,
+        IReadOnlyDictionary<string, string?> cubemaps, JsonObject conventions)
     {
         JsonObject Entry(ZoneObject item)
         {
@@ -612,6 +667,8 @@ public static class ZoneExporter
                 entry[reference.Role] = reference.Target.Key;
                 if (reference.Role == "lut")
                     entry["lutFile"] = tables.GetValueOrDefault(reference.Target.Key) is { } file ? "../../" + file : null;
+                if (reference.Role == "cubemap")
+                    entry["cubemapFolder"] = cubemaps.GetValueOrDefault(reference.Target.Key) is { } faces ? "../../" + faces : null;
             }
             if (item.Kind == "light") entry["resolved"] = ResolveLight(item.Class, item.Properties);
             entry["properties"] = item.Properties.DeepClone();
@@ -629,7 +686,8 @@ public static class ZoneExporter
                 "properties are exactly what the level stores. A level stores only what differs from the class's defaults, so a property that is not listed has its default.",
                 "A light's resolved block fills in the engine's stock defaults for the few numbers a renderer needs and lists which it filled in; the game's own light classes may use other defaults.",
                 "Rotations are in the game's units: 65,536 to a full turn. Colours stored as bytes are 0 to 255.",
-                "A colour table (lut) is a 256x16 picture: 16 slices of 16x16, written as .png where it could be read."),
+                "A colour table (lut) is a 256x16 picture: 16 slices of 16x16, written as .png where it could be read.",
+                "A cube map's folder holds its six faces as .png and a cubemap.json saying which face is which."),
             ["counts"] = new JsonObject(objects.GroupBy(item => item.Kind).OrderBy(group => group.Key, StringComparer.Ordinal)
                 .Select(group => KeyValuePair.Create(group.Key, (JsonNode?)group.Count()))),
             ["lights"] = Of("light"),
@@ -637,6 +695,45 @@ public static class ZoneExporter
             ["environmentVolumes"] = Of("environment"),
             ["postProcessVolumes"] = Of("postProcess"),
             ["world"] = Of("world"),
+        };
+    }
+
+    // ---- Effects, skeletal meshes, decals and sounds ----
+
+    private static JsonObject Objects(ZoneLevelSet map, IReadOnlyList<ZoneObject> objects, JsonObject conventions)
+    {
+        JsonObject Entry(ZoneObject item)
+        {
+            var entry = new JsonObject { ["kind"] = item.Kind, ["level"] = item.Level, ["name"] = item.Name, ["class"] = item.Class };
+            if (item.Actor is not null) entry["actor"] = item.Actor;
+            if (item.ActorClass is not null) entry["actorClass"] = item.ActorClass;
+            if (item.Cutscene) entry["cutsceneLevel"] = true;
+            if (item.Hidden) entry["hidden"] = true;
+            foreach (var group in item.References.GroupBy(reference => reference.Role))
+                entry[group.Key] = group.Count() == 1 ? group.First().Target.Key : new JsonArray(group.Select(reference => (JsonNode)reference.Target.Key).ToArray());
+            if (item.Unreal is { } unreal)
+            {
+                entry["matrix"] = GltfBuilder.Matrix(ZoneMapSceneBuilder.ToViewer(unreal));
+                entry["unrealMatrix"] = GltfBuilder.Matrix(unreal);
+            }
+            entry["properties"] = item.Properties.DeepClone();
+            if (item.ActorProperties is not null) entry["actorProperties"] = item.ActorProperties.DeepClone();
+            return entry;
+        }
+        string[] kinds = ["emitter", "skeletalMesh", "decal", "sound"];
+        var listed = objects.Where(item => kinds.Contains(item.Kind)).ToArray();
+        return new JsonObject
+        {
+            ["what"] = "Where a game map places particle effects, skeletal meshes (animated props and characters set in the map), decals and sounds, and what each one uses.",
+            ["map"] = map.Name,
+            ["conventions"] = conventions.DeepClone(),
+            ["matrices"] = "matrix is the placement in the scene's space (metres, Y up), unrealMatrix the game's own; both are 16 numbers, column by column as glTF writes them.",
+            ["counts"] = new JsonObject(listed.GroupBy(item => item.Kind).OrderBy(group => group.Key, StringComparer.Ordinal)
+                .Select(group => KeyValuePair.Create(group.Key, (JsonNode?)group.Count()))),
+            ["uses"] = new JsonObject(listed.SelectMany(item => item.References).GroupBy(reference => reference.Role).OrderBy(group => group.Key, StringComparer.Ordinal)
+                .Select(group => KeyValuePair.Create(group.Key, (JsonNode?)new JsonArray(group.Select(reference => reference.Target.Key)
+                    .Distinct(StringComparer.OrdinalIgnoreCase).Order(StringComparer.Ordinal).Select(key => (JsonNode)key).ToArray())))),
+            ["objects"] = new JsonArray(listed.Select(item => (JsonNode)Entry(item)).ToArray()),
         };
     }
 

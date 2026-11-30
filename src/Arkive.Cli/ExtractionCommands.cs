@@ -142,7 +142,7 @@ internal sealed class ExportArguments(string target, string[] arguments, bool js
                ?? throw new ExportUsageException($"{option} must be one of: {string.Join(", ", choices)}.");
     }
 
-    public ExportTextureFormat TextureFormat() => Choice("--textures", "dds", "png", "tga") switch
+    public ExportTextureFormat TextureFormat(string option = "--textures") => Choice(option, "dds", "png", "tga") switch
     {
         "png" => ExportTextureFormat.Png,
         "tga" => ExportTextureFormat.Tga,

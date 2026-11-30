@@ -8,7 +8,8 @@ internal static class ZoneSceneExportCommand
 {
     public const string Name = "export-zone-scene";
     public const string Usage =
-        "export-zone-scene <Packages-directory> --out DIR (--zone ID ... | --map LEVEL ...) [--no-cutscenes] [--no-textures] [--no-terrain] [--json]" +
+        "export-zone-scene <Packages-directory> --out DIR (--zone ID ... | --map LEVEL ...) [--no-cutscenes] [--no-textures] [--no-terrain] " +
+        "[--no-cubemaps] [--all-textures dds|png|tga] [--centimetres] [--json]" +
         "   (a map's layout as glTF in metres with Y up, its terrain and its lighting; --map takes a persistent level such as lv_x_ps or lv_x)";
 
     public static async Task<int> RunAsync(ExportArguments arguments, CancellationToken cancellationToken)
@@ -20,6 +21,9 @@ internal static class ZoneSceneExportCommand
             Cutscenes = !arguments.Flag("--no-cutscenes"),
             MaterialTextures = !arguments.Flag("--no-textures"),
             Terrain = !arguments.Flag("--no-terrain"),
+            Cubemaps = !arguments.Flag("--no-cubemaps"),
+            Centimetres = arguments.Flag("--centimetres"),
+            AllTextures = arguments.Text("--all-textures") is null ? null : arguments.TextureFormat("--all-textures"),
         };
         var failures = 0;
         var notes = new List<string>();
@@ -50,6 +54,7 @@ internal static class ZoneSceneExportCommand
         var placed = string.Join(", ", result.Placed.OrderBy(pair => pair.Key, StringComparer.Ordinal).Select(pair => $"{pair.Value:N0} {pair.Key}"));
         return $"{result.Name}: {result.Levels:N0} level(s), {result.Placements:N0} mesh placement(s) of {result.Meshes:N0} mesh(es)" +
                (result.UnreadMeshes > 0 ? $" ({result.UnreadMeshes:N0} more could not be read)" : string.Empty) +
-               $", {result.Materials:N0} material(s), {result.Textures:N0} picture(s), {result.TerrainSquares:N0} terrain square(s); also {placed}; {result.Seconds:N1} s";
+               $", {result.Materials:N0} material(s), {result.Textures:N0} picture(s), {result.TerrainSquares:N0} terrain square(s), {result.Cubemaps:N0} cube map(s)" +
+               (result.NamedTextures > 0 ? $", {result.NamedTextures:N0} material picture(s) in the chosen format" : string.Empty) + $"; also {placed}; {result.Seconds:N1} s";
     }
 }
