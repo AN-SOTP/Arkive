@@ -45,6 +45,9 @@ public static class PackageImportGrowth
     {
         // Lost Ark's international redirectors and the small anim sets of outfit packages are properties only too.
         "materialinstanceconstant", "objectredirector", "package", "locassetredirector", "animset",
+        // The bone controls some outfit packages open with (a Female Warrior Wavewear's three, and their group): a few
+        // dozen bytes of properties each.
+        "efactionskelcontrol", "efdata_skelcontrolgroup",
     };
 
     /// <summary>
