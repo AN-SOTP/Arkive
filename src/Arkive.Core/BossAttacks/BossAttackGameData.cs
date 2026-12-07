@@ -89,7 +89,7 @@ public sealed class BossAttackGameData : IDisposable
     {
         lock (_gate)
         {
-            var saved = Path.Combine(_folder, $"bosses-{string.Concat(language.Where(char.IsAsciiLetterOrDigit))}.json");
+            var saved = Path.Combine(_folder, $"bosses2-{string.Concat(language.Where(char.IsAsciiLetterOrDigit))}.json");
             try
             {
                 if (File.Exists(saved) && JsonSerializer.Deserialize<BossEntry[]>(File.ReadAllText(saved)) is { Length: > 0 } known) return known;
@@ -144,14 +144,20 @@ public sealed class BossAttackGameData : IDisposable
         }
         return npcs.GroupBy(npc => npc.Group, StringComparer.OrdinalIgnoreCase).Select(group =>
         {
+            // Named after the NPCs that use the file: the highest grade first, a real name before the developers' test
+            // names (Petus_Test), then the name most of them go by. The other names stay searchable.
             var named = group.Where(npc => names.ContainsKey(npc.Key)).ToArray();
-            var name = named.GroupBy(npc => names[npc.Key]).OrderByDescending(item => item.Max(npc => npc.Grade))
-                .ThenByDescending(item => item.Count()).Select(item => item.Key).FirstOrDefault() ?? group.Key;
-            var top = group.OrderByDescending(npc => npc.Grade).First();
+            var ranked = named.GroupBy(npc => names[npc.Key]).OrderByDescending(item => item.Max(npc => npc.Grade))
+                .ThenBy(item => IsTestName(item.Key) ? 1 : 0).ThenByDescending(item => item.Count()).ToArray();
+            var name = ranked.FirstOrDefault()?.Key ?? group.Key;
+            var top = ranked.FirstOrDefault()?.OrderByDescending(npc => npc.Grade).First() ?? group.OrderByDescending(npc => npc.Grade).First();
             return new BossEntry(name, _actions[group.Key].Path.Split('/')[^1][..^4], top.Model, top.Grade,
-                group.Select(npc => npc.Id).Order().ToArray());
+                group.Select(npc => npc.Id).Order().ToArray()) { OtherNames = ranked.Skip(1).Select(item => item.Key).ToArray() };
         }).OrderBy(boss => boss.Name, StringComparer.CurrentCultureIgnoreCase).ThenBy(boss => boss.ActionFile, StringComparer.OrdinalIgnoreCase).ToArray();
     }
+
+    private static bool IsTestName(string name) =>
+        name.Contains('_') || name.Contains("test", StringComparison.OrdinalIgnoreCase) || name.Contains("테스트", StringComparison.Ordinal);
 
     /// <summary>The attacks in an action file (MN_CNBG_00); empty when the game has no such file.</summary>
     public IReadOnlyList<BossAttack> Attacks(string actionFile, CancellationToken cancellationToken = default)

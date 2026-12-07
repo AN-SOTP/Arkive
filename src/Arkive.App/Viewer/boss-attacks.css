@@ -10,23 +10,32 @@
 * { box-sizing: border-box; }
 [hidden] { display: none !important; }
 html, body { margin: 0; height: 100%; overflow: hidden; background: var(--bg); color: var(--text); }
-body { display: grid; grid-template-columns: 300px 1fr; }
+body { display: grid; grid-template-columns: var(--side-width, 300px) 5px minmax(0, 1fr); }
+/* The bars between panels: drag one to resize what it separates. */
+.split { background: var(--line); z-index: 2; }
+.split:hover, .split.dragging { background: var(--accent); }
+.split.along { cursor: col-resize; }
+.split.across { cursor: row-resize; flex: 0 0 5px; }
+/* A drag over the 3D view's frame would be taken by the frame. */
+body.resizing #view3d iframe { pointer-events: none; }
+body.resizing { user-select: none; }
 .muted { color: var(--muted); }
-#side { display: flex; flex-direction: column; gap: 6px; padding: 8px; border-right: 1px solid var(--line); background: var(--panel); min-height: 0; }
+#side { display: flex; flex-direction: column; gap: 6px; padding: 8px; background: var(--panel); min-height: 0; min-width: 0; }
 input[type="search"], select, button { font: inherit; color: var(--text); background: var(--panel2); border: 1px solid var(--line); border-radius: 4px; padding: 4px 8px; }
 button { cursor: pointer; }
 button:disabled { opacity: .5; cursor: default; }
 button.primary { background: var(--accent); color: #fff; border-color: var(--accent); }
 .list { overflow-y: auto; border: 1px solid var(--line); border-radius: 4px; background: var(--bg); }
-#bossList { flex: 1 1 40%; min-height: 120px; }
-#attackList { flex: 1 1 60%; min-height: 160px; }
+#bossList { flex: 0 0 var(--boss-height, 36%); min-height: 60px; }
+#attackList { flex: 1 1 0; min-height: 60px; }
 .row { padding: 5px 8px; border-bottom: 1px solid var(--line); cursor: pointer; }
 .row:hover { background: var(--panel2); }
 .row.selected { background: var(--sel); }
 .row .sub { font-size: 11px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .row .count { float: right; font-size: 11px; color: var(--muted); }
 .badge { font-size: 11px; padding: 1px 6px; border-radius: 8px; background: rgba(150, 90, 20, .8); color: #fff4e0; vertical-align: middle; }
-main { display: grid; grid-template-rows: auto auto minmax(240px, 1fr) auto minmax(110px, 24%); min-width: 0; min-height: 0; }
+main { display: grid; grid-template-rows: auto auto minmax(120px, 1fr) 5px var(--lower-height, 34%); min-width: 0; min-height: 0; }
+#lower { display: flex; flex-direction: column; min-height: 0; }
 #bar { display: flex; gap: 12px; align-items: center; justify-content: space-between; padding: 8px 10px; border-bottom: 1px solid var(--line); background: var(--panel); flex-wrap: wrap; }
 #attackTitle { font-size: 16px; font-weight: 600; }
 #attackName { font-size: 12px; }
@@ -40,14 +49,14 @@ main { display: grid; grid-template-rows: auto auto minmax(240px, 1fr) auto minm
 #mapNote:empty { display: none; }
 #legend { position: absolute; right: 10px; top: 8px; display: flex; gap: 10px; padding: 3px 8px; border-radius: 4px; background: rgba(0, 0, 0, .45); color: #e6e8eb; font-size: 12px; pointer-events: none; }
 .sw { display: inline-block; width: 10px; height: 10px; margin-right: 4px; border-radius: 2px; vertical-align: -1px; }
-.sw.hit { background: #e5484d; } .sw.warn { border: 2px dashed #f5a524; } .sw.proj { background: #4c9aff; } .sw.other { background: #8e8ef0; } .sw.target { border: 2px dotted #e6e8eb; }
+.sw.hit { background: #e5484d; } .sw.warn { border: 2px dashed #ff8f3d; } .sw.guard { border: 2px dashed #ffd60a; } .sw.counter { background: #3b9dff; border-radius: 50%; } .sw.proj { background: #4c9aff; } .sw.other { background: #8e8ef0; } .sw.target { border: 2px dotted #e6e8eb; }
 #empty { position: absolute; inset: 0; display: grid; place-items: center; color: var(--muted); pointer-events: none; }
-#timelineBox { border-top: 1px solid var(--line); background: var(--panel); padding: 4px 10px 6px; }
+#timelineBox { background: var(--panel); padding: 4px 10px 6px; }
 #timeRow { display: flex; gap: 10px; align-items: center; }
 #timeSlider { flex: 1; }
 #timeText { width: 70px; text-align: right; font-variant-numeric: tabular-nums; }
 #timeline { width: 100%; height: 86px; display: block; cursor: pointer; }
-#eventsBox { overflow-y: auto; border-top: 1px solid var(--line); min-height: 0; }
+#eventsBox { overflow-y: auto; border-top: 1px solid var(--line); min-height: 0; flex: 1 1 0; }
 #events { width: 100%; border-collapse: collapse; font-size: 12px; }
 #events th { position: sticky; top: 0; background: var(--panel2); text-align: left; font-weight: 600; padding: 4px 8px; border-bottom: 1px solid var(--line); }
 #events td { padding: 3px 8px; border-bottom: 1px solid var(--line); vertical-align: top; }

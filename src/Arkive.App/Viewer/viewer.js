@@ -1280,7 +1280,8 @@ function rememberRestPose() {
   const local = new Map(), umodel = new Map();
   for (const [bone, quaternion, position, scale] of animation.rest) {
     local.set(bone, new THREE.Matrix4().compose(position, quaternion, scale));
-    const key = animation.restPose?.[bone.name.replace(/__ARKIVE_\d+$/, '')];
+    // A part with animations of its own (a boss's coffin) is keyed from its own mesh's rest, not the body's.
+    const key = bone.userData.ownRest ? null : animation.restPose?.[bone.name.replace(/__ARKIVE_\d+$/, '')];
     umodel.set(bone, key
       ? new THREE.Matrix4().compose(new THREE.Vector3(key[4], key[5], key[6]), new THREE.Quaternion(key[0], key[1], key[2], key[3]).normalize(), new THREE.Vector3(1, 1, 1))
       : local.get(bone));
@@ -1330,7 +1331,10 @@ const poseKey = new THREE.Matrix4(), poseLocal = new THREE.Matrix4(), poseOne = 
 const identityMatrix = new THREE.Matrix4();
 
 function poseAt(time) {
-  const clip = animation.clip;
+  poseClip(animation.clip, time);
+}
+
+function poseClip(clip, time) {
   if (!clip) return;
   const position = (time * clip.rate) % Math.max(1, clip.frames - 1);
   const frame = Math.floor(position), next = Math.min(frame + 1, clip.frames - 1), blend = position - frame;
@@ -1460,6 +1464,28 @@ async function loadSkillClip(baseUrl, bones, info) {
   return clip;
 }
 
+// A clip for a part the skill preview attached to the character and that has animations of its own: its tracks
+// drive the part's own bones.
+async function loadPartClip(baseUrl, bones, info, part) {
+  const clip = parseClip(await (await fetch(baseUrl + info.file)).arrayBuffer(), info);
+  const byName = new Map();
+  let marked = false;
+  part.traverse((object) => {
+    if (!object.isBone) return;
+    marked ||= !object.userData.ownRest;
+    object.userData.ownRest = true;
+    byName.set(object.name.replace(/__ARKIVE_\d+$/, ''), [object]);
+  });
+  // The corrections are worked out again so the part's bones get their own.
+  if (marked) {
+    restorePose();
+    animation.rest = null;
+  }
+  rememberRestPose();
+  clip.bones = bones.map((name) => byName.get(name) ?? null);
+  return clip;
+}
+
 const skillAnimation = { saved: null };
 const skillPreview = createSkillPreview({
   world, $, post, requestRender, socketOffset, renderer, camera,
@@ -1468,6 +1494,8 @@ const skillPreview = createSkillPreview({
   scene: () => state.scene,
   animation: {
     load: loadSkillClip,
+    loadPart: loadPartClip,
+    posePart: poseClip,
     begin() { skillAnimation.saved = { clip: animation.clip, playing: animation.playing, time: animation.time }; animation.playing = false; },
     pose(clip, time) { animation.clip = clip; poseAt(time); },
     end() {

@@ -37,9 +37,14 @@ export function createSkillPreview(context) {
     },
     setGround(items, look) {
       external.on = true;
-      buildGround(items.map((item) => ({ ...item, look })));
+      player.groundSource = items.map((item) => ({ ...item, look }));
+      buildGround(player.groundSource);
       updateGround(external.time);
       requestRender();
+    },
+    // The colour the monster glows in at the moment (a counter window, a Just Guard warning), or null.
+    setFlash(color) {
+      external.flash = color ?? null;
     },
   };
   window.arkiveSkills = { ui, player, external };
@@ -167,13 +172,18 @@ export function createSkillPreview(context) {
     return bone ? { bone, socket: null } : null;
   }
 
-  // Puts the class's weapons in the character's hand: each weapon part of the scene goes in its battle socket.
+  // Puts the look's weapons in their sockets: each weapon part of the scene goes in its battle socket (a mesh the
+  // look uses in several sockets is in the scene once per socket). They stay there for the model's later skills.
   function attachWeapons(weapons) {
     player.weapons = [];
     const root = model();
     if (!root) return;
+    if (root.userData.skillWeapons) {
+      player.weapons = root.userData.skillWeapons;
+      return;
+    }
     for (const weapon of (weapons ?? []).filter((item) => item.part)) {
-      const part = root.children.find((child) => child.userData.partName?.toLowerCase() === weapon.part.toLowerCase());
+      const part = root.children.find((child) => child.userData.partName?.toLowerCase() === weapon.part.toLowerCase() && !child.userData.attached);
       const holder = findSocket(weapon.socket);
       if (!part) continue;
       // A weapon whose socket the skeleton lacks would hang at the character's feet.
@@ -184,8 +194,9 @@ export function createSkillPreview(context) {
       part.position.copy(holder.socket ? socketOffset(holder.socket) : new THREE.Vector3());
       part.quaternion.copy(holder.socket ? rotator(holder.socket.rotation, 65536) : new THREE.Quaternion());
       part.scale.setScalar(1);
-      player.weapons.push({ ...weapon, root: part });
+      player.weapons.push({ ...weapon, root: part, clips: new Map() });
     }
+    root.userData.skillWeapons = player.weapons;
     requestRender();
   }
 
@@ -214,7 +225,12 @@ export function createSkillPreview(context) {
       const [x, y, z] = notify.offset;
       object.position.add(new THREE.Vector3(x, z, y).multiplyScalar(units).applyQuaternion(object.quaternion));
     }
-    if (notify.rotation) object.quaternion.multiply(rotator(notify.rotation));
+    // The second offset lifts the effect (skills use only its Z): upright in the world, whichever way its socket turns.
+    if (notify.lift?.some((value) => value)) {
+      const [x, y, z] = notify.lift;
+      const frame = parent.getWorldQuaternion(new THREE.Quaternion()).invert().multiply(root.getWorldQuaternion(new THREE.Quaternion()));
+      object.position.add(new THREE.Vector3(x, z, y).multiplyScalar(units).applyQuaternion(frame));
+    }
     object.scale.set(units * effectScale[0], units * effectScale[2], units * effectScale[1]);
     // An effect the skill does not attach (UE3's bAttach off: dust, decals, impacts) is only placed at its socket when
     // it starts and stays there in the world while the character and its weapon move on. Actions that do not say
@@ -231,6 +247,9 @@ export function createSkillPreview(context) {
     stop();
     player.data = data;
     player.loadedKey = player.pendingKey;
+    player.motion = null;
+    player.origin = null;
+    player.height = 0;
     attachWeapons(data.weapons);
     assets.add({ textures: data.assets?.items, meshes: data.assets?.meshes, prelude: data.assets?.prelude });
     prewarm(data);
@@ -243,8 +262,6 @@ export function createSkillPreview(context) {
       return { ...stage, begins };
     });
     player.length = at;
-    // Driven by another page, the areas are that page's to give.
-    if (!external.on) buildGround();
     const sets = new Set(data.stages.flatMap((stage) => stage.notifies.filter((notify) => isOptional(notify.group))
       .map((notify) => notify.group.toLowerCase())));
     if (sets.size) sets.add(DEFAULT_SET);
@@ -259,6 +276,18 @@ export function createSkillPreview(context) {
       const info = list.find((item) => item.name.toLowerCase() === anim.toLowerCase());
       if (info) player.clips.set(anim, await animation.load(data.animations.baseUrl, data.animations.bones, info));
     }
+    // A part with animations of its own (a boss's coffin) plays the one named like its owner's.
+    for (const weapon of player.weapons) {
+      if (!weapon.animations || !animation.loadPart) continue;
+      for (const anim of wanted) {
+        const info = weapon.animations.list.find((item) => item.name.toLowerCase() === anim.toLowerCase());
+        if (info && !weapon.clips.has(anim)) weapon.clips.set(anim, await animation.loadPart(weapon.animations.baseUrl, weapon.animations.bones, info, weapon.root));
+      }
+    }
+    if (player.data !== data) return;
+    computeMotion();
+    // The areas stand where the monster is when each appears, which is known now that its animations are.
+    if (external.on ? player.groundSource : true) buildGround(external.on ? player.groundSource : undefined);
     const missing = player.stages.filter((stage) => stage.anim && !player.clips.has(stage.anim)).length;
     status(`${data.name}${data.branch && data.branch !== 'Default' ? ` (${data.branch})` : ''}: ${player.stages.length} stage(s), ` +
       `${player.stages.reduce((n, s) => n + s.notifies.length, 0)} effect(s)${missing ? `, ${missing} animation(s) not found` : ''}.`);
@@ -272,57 +301,136 @@ export function createSkillPreview(context) {
     render();
   }
 
+  // ---- Where the monster stands ----
+  // An attack's animations move the monster by its root bone (a dash, a leap back). Each stage's clip starts again
+  // from the origin, so the model is moved to where the stage before left it, turned the way it was left facing:
+  // one flat move and turn per stage, worked out once the clips are loaded.
+  const clipTime = (stage, clip, local) => Math.min(Math.max(0, local) * (stage.rate || 1), Math.max(0, (clip.frames - 1.01) / clip.rate));
+  const rootOf = (clip) => clip?.bones?.find(Boolean)?.[0] ?? null;
+
+  // The flat part of a transform: its move along the ground and its turn about the upright.
+  function flat(matrix) {
+    const position = new THREE.Vector3(), quaternion = new THREE.Quaternion(), scale = new THREE.Vector3();
+    matrix.decompose(position, quaternion, scale);
+    const ahead = new THREE.Vector3(1, 0, 0).applyQuaternion(quaternion);
+    return { position: new THREE.Vector3(position.x, 0, position.z), yaw: Math.atan2(-ahead.z, ahead.x) };
+  }
+
+  const flatMatrix = (move) => new THREE.Matrix4().compose(move.position, new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), move.yaw), new THREE.Vector3(1, 1, 1));
+
+  function placeModel(move) {
+    const root = model();
+    if (!root) return;
+    root.position.copy(move?.position ?? new THREE.Vector3());
+    root.quaternion.setFromAxisAngle(new THREE.Vector3(0, 1, 0), move?.yaw ?? 0);
+  }
+
+  function computeMotion() {
+    const still = { position: new THREE.Vector3(), yaw: 0 };
+    player.motion = player.stages.map(() => still);
+    player.origin = null;
+    placeModel(null);
+    let move = still;
+    let leftAt = null;
+    for (const [index, stage] of player.stages.entries()) {
+      const clip = stage.anim ? player.clips.get(stage.anim) : null;
+      const bone = rootOf(clip);
+      if (!clip || !bone) {
+        player.motion[index] = move;
+        continue;
+      }
+      // The root bone's place in the world with the model at the origin.
+      const rootAt = (local) => {
+        animation.posePart(clip, clipTime(stage, clip, local));
+        bone.updateWorldMatrix(true, false);
+        return bone.matrixWorld.clone();
+      };
+      const begins = rootAt(0);
+      player.origin ??= begins.clone();
+      if (leftAt) move = flat(leftAt.clone().multiply(begins.clone().invert()));
+      player.motion[index] = move;
+      leftAt = flatMatrix(move).multiply(rootAt(stage.duration));
+    }
+  }
+
+  // Where the monster is and which way it faces at a time, from where it started: in game units (X forward, Y to its
+  // right) and degrees clockwise seen from above.
+  function bossFrame(time) {
+    const still = { x: 0, y: 0, angle: 0 };
+    if (!player.stages.length || !player.origin) return still;
+    const index = stageAt(Math.min(Math.max(0, time), player.length));
+    const stage = player.stages[index];
+    const clip = stage.anim ? player.clips.get(stage.anim) : null;
+    const bone = rootOf(clip);
+    const move = player.motion?.[index];
+    if (!clip || !bone || !move) return still;
+    placeModel(null);
+    animation.posePart(clip, clipTime(stage, clip, time - stage.begins));
+    bone.updateWorldMatrix(true, false);
+    const now = flat(flatMatrix(move).multiply(bone.matrixWorld));
+    const began = flat(player.origin);
+    return { x: (now.position.x - began.position.x) * 100, y: (now.position.z - began.position.z) * 100, angle: -(now.yaw - began.yaw) * 180 / Math.PI };
+  }
+
   // ---- Hit areas on the ground (monster skills) ----
   // The game's hit data gives each hit's area in the monster's frame, in Unreal units: X forward, Y to its right. The
-  // viewer's model is in metres with Unreal X along x and Unreal Y along z, so an area lies flat at the grid's height.
-  const GROUND_COLORS = { hit: 0xe5484d, warning: 0xf5a524, other: 0x8e8ef0 };
+  // viewer's model is in metres with Unreal X along x and Unreal Y along z, so an area lies flat at the grid's height,
+  // around where the monster stands when the area appears.
+  const GROUND_COLORS = { hit: 0xe5484d, warning: 0xff8f3d, other: 0x8e8ef0 };
 
-  // An area's outline (and its hole's) around the point (x, y).
-  function groundOutline(item, x, y) {
+  // An area's outline (and its hole's) around its own middle, pointing along +x.
+  function groundOutline(item) {
     const steps = 48;
     const arc = (radius, from, to) => Array.from({ length: steps + 1 }, (_, i) => {
       const angle = (from + (to - from) * i / steps) * Math.PI / 180;
-      return new THREE.Vector2(x + radius * Math.cos(angle), y + radius * Math.sin(angle));
+      return new THREE.Vector2(radius * Math.cos(angle), radius * Math.sin(angle));
     });
     if (item.shape === 'circle' || (item.shape === 'fan' && item.width >= 359.5)) {
       return { outer: arc(item.range, 0, 360), inner: item.inner > 0 ? arc(item.inner, 360, 0) : null };
     }
     if (item.shape === 'fan') {
-      const from = item.angle - item.width / 2;
-      const to = item.angle + item.width / 2;
-      const inner = item.inner > 0 ? arc(item.inner, to, from) : [new THREE.Vector2(x, y)];
-      return { outer: [...arc(item.range, from, to), ...inner], inner: null };
+      const inner = item.inner > 0 ? arc(item.inner, item.width / 2, -item.width / 2) : [new THREE.Vector2(0, 0)];
+      return { outer: [...arc(item.range, -item.width / 2, item.width / 2), ...inner], inner: null };
     }
     if (item.shape === 'rectangle') {
-      const radians = item.angle * Math.PI / 180;
-      const forward = [Math.cos(radians), Math.sin(radians)];
-      const right = [-Math.sin(radians), Math.cos(radians)];
       const half = item.width / 2;
-      return { outer: [[0, -half], [item.range, -half], [item.range, half], [0, half]].map(([along, across]) =>
-        new THREE.Vector2(x + forward[0] * along + right[0] * across, y + forward[1] * along + right[1] * across)), inner: null };
+      return { outer: [[0, -half], [item.range, -half], [item.range, half], [0, half]].map(([along, across]) => new THREE.Vector2(along, across)), inner: null };
     }
     return null;
   }
 
-  // A flying projectile's area is built around its own middle and moved along its flight as time passes.
-  function groundMesh(item) {
-    const outline = item.flight ? groundOutline(item, 0, 0) : groundOutline(item, item.x, item.y);
+  // The area as a flat group at its place on the ground: a faint fill, its outline, and a second fill that grows
+  // from the area's start as a warning runs out. `at` is where the monster stands when the area appears.
+  function groundMesh(item, at) {
+    const outline = groundOutline(item);
     if (!outline) return null;
     const shape = new THREE.Shape(outline.outer);
     if (outline.inner) shape.holes.push(new THREE.Path(outline.inner));
     const color = item.color ? new THREE.Color(item.color) : new THREE.Color(GROUND_COLORS[item.kind] ?? GROUND_COLORS.other);
-    const fill = new THREE.Mesh(new THREE.ShapeGeometry(shape, 1).rotateX(Math.PI / 2),
-      new THREE.MeshBasicMaterial({ color, transparent: true, opacity: 0.3, depthWrite: false, side: THREE.DoubleSide }));
+    const geometry = new THREE.ShapeGeometry(shape, 1).rotateX(Math.PI / 2);
+    const material = () => new THREE.MeshBasicMaterial({ color, transparent: true, opacity: 0.3, depthWrite: false, side: THREE.DoubleSide });
+    const fill = new THREE.Mesh(geometry, material());
+    const grow = new THREE.Mesh(geometry, material());
+    grow.position.y = 0.5;
+    grow.visible = false;
     const lines = [outline.outer, ...(outline.inner ? [outline.inner] : [])].map((points) => new THREE.LineLoop(
       new THREE.BufferGeometry().setFromPoints(points.map((point) => new THREE.Vector3(point.x, 0, point.y))),
       new THREE.LineBasicMaterial({ color, transparent: true, opacity: 0.9, depthWrite: false })));
     const group = new THREE.Group();
-    group.add(fill, ...lines);
+    group.add(fill, grow, ...lines);
+    // The monster's place and facing then, and the area's own within that.
+    const turn = at.angle * Math.PI / 180;
+    const placed = {
+      x: at.x + item.x * Math.cos(turn) - item.y * Math.sin(turn),
+      y: at.y + item.x * Math.sin(turn) + item.y * Math.cos(turn),
+      angle: at.angle + item.angle,
+    };
     group.scale.setScalar(0.01);
-    group.position.y = (ground?.() ?? 0) + 0.02;
+    group.position.set(placed.x * 0.01, (ground?.() ?? 0) + 0.02, placed.y * 0.01);
+    group.rotation.y = -placed.angle * Math.PI / 180;
     group.renderOrder = 2;
     group.visible = false;
-    return { group, fill, lines };
+    return { group, fill, grow, lines, placed };
   }
 
   function clearGround() {
@@ -333,28 +441,28 @@ export function createSkillPreview(context) {
   }
 
   // The areas to draw: the played stages' own (each from its time for its length), or the ones another page hands
-  // over, each with a function saying how it looks at a time.
+  // over, each with the time it appears and a function saying how it looks at a time.
   function buildGround(items) {
     clearGround();
     const shapes = items ?? player.stages.flatMap((stage) => (stage.ground ?? []).map((item) =>
-      ({ ...item, from: stage.begins + item.start, to: stage.begins + item.start + item.duration })));
+      ({ ...item, time: stage.begins + item.start, from: stage.begins + item.start, to: stage.begins + item.start + item.duration })));
     if (!shapes.length) return;
     const group = new THREE.Group();
     world.add(group);
     player.ground = { group, items: [] };
     for (const item of shapes) {
-      const made = groundMesh(item);
+      const made = groundMesh(item, bossFrame(item.time ?? 0));
       if (!made) continue;
       group.add(made.group);
       player.ground.items.push({ ...item, ...made });
     }
   }
 
-  // The viewer's own look: warnings show while they last; a hit shows faintly in the second before it lands, then
-  // fades once it has.
+  // The viewer's own look: a warning fills up while it lasts; a hit shows faintly in the second before it lands,
+  // then fades once it has.
   function ownLook(item, t) {
     if (!ui.ground) return null;
-    if (item.kind === 'warning') return t >= item.from && t <= item.to ? { fill: 0.25, line: 0.95 } : null;
+    if (item.kind === 'warning') return t >= item.from && t <= item.to ? { fill: 0.08, line: 0.95, grow: (t - item.from) / Math.max(0.05, item.to - item.from) } : null;
     if (t >= item.from - 1 && t < item.from) return { fill: 0, line: 0.5 * (1 - (item.from - t)) };
     if (t >= item.from && t <= item.to) return { fill: 0.15 + 0.4 * (1 - (t - item.from) / Math.max(0.01, item.to - item.from)), line: 1 };
     return null;
@@ -367,14 +475,55 @@ export function createSkillPreview(context) {
       item.group.visible = !!look && look.line > 0;
       if (!look) continue;
       item.fill.material.opacity = look.fill;
+      item.fill.visible = look.fill > 0;
       for (const loop of item.lines) loop.material.opacity = look.line;
+      // The grown part: out from the middle for a circle or a fan, along its length for a rectangle.
+      item.grow.visible = look.grow > 0;
+      if (item.grow.visible) {
+        item.grow.material.opacity = 0.4;
+        item.grow.scale.set(look.grow, 1, item.shape === 'rectangle' ? 1 : look.grow);
+      }
       if (item.flight) {
         const along = Math.max(0, Math.min(t - item.flight.from, item.flight.lifetime)) * item.flight.speed;
-        const radians = item.flight.angle * Math.PI / 180;
-        item.group.position.x = (item.x + Math.cos(radians) * along) * 0.01;
-        item.group.position.z = (item.y + Math.sin(radians) * along) * 0.01;
+        const radians = item.placed.angle * Math.PI / 180;
+        item.group.position.x = (item.placed.x + Math.cos(radians) * along) * 0.01;
+        item.group.position.z = (item.placed.y + Math.sin(radians) * along) * 0.01;
       }
     }
+  }
+
+  // ---- The monster's flash ----
+  // As in game, the monster glows blue while it can be countered and yellow while a Just Guard warning shows: a soft
+  // light around it that pulses.
+  let flash = null;
+
+  function updateFlash(now) {
+    const root = model();
+    if (!external.flash || !root) {
+      if (flash) flash.visible = false;
+      return;
+    }
+    if (!flash) {
+      const canvas = document.createElement('canvas');
+      canvas.width = canvas.height = 128;
+      const context = canvas.getContext('2d');
+      const glow = context.createRadialGradient(64, 64, 4, 64, 64, 64);
+      glow.addColorStop(0, 'rgba(255, 255, 255, 1)');
+      glow.addColorStop(0.45, 'rgba(255, 255, 255, 0.45)');
+      glow.addColorStop(1, 'rgba(255, 255, 255, 0)');
+      context.fillStyle = glow;
+      context.fillRect(0, 0, 128, 128);
+      flash = new THREE.Sprite(new THREE.SpriteMaterial({ map: new THREE.CanvasTexture(canvas), blending: THREE.AdditiveBlending, depthWrite: false, transparent: true }));
+      flash.renderOrder = 3;
+      world.add(flash);
+    }
+    // Around the monster's middle, a little larger than it stands.
+    if (!player.height) player.height = Math.max(1, new THREE.Box3().setFromObject(root).getSize(new THREE.Vector3()).y);
+    flash.visible = true;
+    flash.material.color.set(external.flash);
+    flash.material.opacity = 0.45 + 0.35 * Math.sin(now / 50);
+    flash.scale.setScalar(player.height * 1.5);
+    flash.position.set(root.position.x, (ground?.() ?? 0) + player.height * 0.5, root.position.z);
   }
 
   // Every effect the skill starts is made once up front, drawing nothing, and its shaders are compiled then, so the
@@ -420,9 +569,19 @@ export function createSkillPreview(context) {
     player.playing = false;
     restart();
     updateGround(-10);
+    placeModel(null);
+    if (flash) flash.visible = false;
     animation.end();
     requestRender();
     render();
+  }
+
+  // The parts with animations of their own play the one named like the stage's.
+  function poseWeapons(stage, local) {
+    for (const weapon of player.weapons) {
+      const clip = stage.anim ? weapon.clips?.get(stage.anim) : null;
+      if (clip) animation.posePart(clip, clipTime(stage, clip, local));
+    }
   }
 
   function stageAt(time) {
@@ -450,17 +609,22 @@ export function createSkillPreview(context) {
     } else player.time += dt;
     const t = player.time;
     updateGround(t);
+    updateFlash(now);
     if (t > player.length) {
       // After the last stage the character holds its final pose while the effects play out.
       const last = [...player.stages].reverse().find((stage) => stage.anim && player.clips.has(stage.anim));
       const clip = last ? player.clips.get(last.anim) : null;
       if (clip) animation.pose(clip, Math.max(0, (clip.frames - 1.01) / clip.rate));
+      if (last) poseWeapons(last, Infinity);
+      placeModel(player.motion?.[player.stages.indexOf(last)]);
     } else {
       const index = stageAt(t);
       const stage = player.stages[index];
       const local = t - stage.begins;
       const clip = stage.anim ? player.clips.get(stage.anim) : null;
-      if (clip) animation.pose(clip, Math.min(local * (stage.rate || 1), Math.max(0, (clip.frames - 1.01) / clip.rate)));
+      if (clip) animation.pose(clip, clipTime(stage, clip, local));
+      poseWeapons(stage, local);
+      placeModel(player.motion?.[index]);
       // Effects due in this stage (and any stage skipped over in a long frame).
       for (let s = 0; s <= index; s++) {
         player.stages[s].notifies.forEach((notify, n) => {

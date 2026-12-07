@@ -112,6 +112,9 @@ public sealed record BossAttackEvent(string Kind, float Start, float Duration)
     /// <summary>A warning decal's developers' (Korean) description.</summary>
     public string? DecalName { get; init; }
 
+    /// <summary>Whether a warning uses one of the decals the game keeps for attacks to Just Guard (the yellow ones).</summary>
+    public bool JustGuard { get; init; }
+
     /// <summary>For a move: the condition (Next, ChangeTarget, SkillEffectHit, MultipleProbability...).</summary>
     public string? Condition { get; init; }
 
@@ -152,7 +155,11 @@ public sealed record BossAttack(int Id, string Name, string Title, int? Number, 
 /// <param name="ActionFile">Its action file in data3.lpk (MN_CNBG_00), which holds its attacks.</param>
 /// <param name="Model">The NPC table's model look (EFDLCHAR_MN_CNBG_00.MN_CNBG_00).</param>
 /// <param name="Grade">The NPC table's grade: 6 and up are bosses, 10 most raid bosses.</param>
-public sealed record BossEntry(string Name, string ActionFile, string Model, int Grade, IReadOnlyList<long> NpcIds);
+public sealed record BossEntry(string Name, string ActionFile, string Model, int Grade, IReadOnlyList<long> NpcIds)
+{
+    /// <summary>The other names NPCs that use the action file go by (a test NPC, another form), for searching.</summary>
+    public IReadOnlyList<string> OtherNames { get; init; } = [];
+}
 
 /// <summary>An action file's attacks with the projectiles they start, each listed once.</summary>
 public sealed record BossAttackSet(IReadOnlyList<BossAttack> Attacks, IReadOnlyDictionary<long, BossProjectile> Projectiles)

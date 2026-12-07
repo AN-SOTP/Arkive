@@ -31,8 +31,13 @@ public sealed record SkillActionNotify(
     /// <summary>An effect's offset from its socket (or the character) in Unreal units, when the action sets one.</summary>
     public float[]? Offset { get; init; }
 
-    /// <summary>An effect's rotation from its socket as pitch, yaw and roll in degrees, when the action sets one.</summary>
-    public float[]? Rotation { get; init; }
+    /// <summary>
+    /// A second offset the action stores after the first, in Unreal units. Skills use only its Z, as a height above
+    /// where the first offset puts the effect (a light at a boss's chest, three slashes one above the other); it was
+    /// once read as a rotation, but its values are heights (100, 150, 200, up to 500 on the largest bosses) on effects
+    /// a turn would not change, and never the quarter turns a rotation would show.
+    /// </summary>
+    public float[]? Lift { get; init; }
 
     /// <summary>An effect's scale, when the action sets one.</summary>
     public float[]? Scale { get; init; }
@@ -293,8 +298,8 @@ public static class SkillActionReader
         return notify with { Branch = new SkillActionBranch(condition, stages, condition == "MultipleProbability" ? chances : null) };
     }
 
-    // After an effect's path (and socket) come a few flags, two 1.0 floats, then its offset (3 floats), rotation
-    // (pitch, yaw, roll in degrees), nine unused floats and its scale (3). The fields are not always 4-byte aligned, so
+    // After an effect's path (and socket) come a few flags, two 1.0 floats, then its offset (3 floats), a second offset
+    // of three floats (only its Z is used, as a height), nine unused floats and its scale (3). The fields are not always 4-byte aligned, so
     // the pair of 1.0s marks where they start.
     private static SkillActionNotify WithTransform(ReadOnlySpan<byte> data, SkillActionNotify notify, int start)
     {
@@ -304,11 +309,11 @@ public static class SkillActionReader
         if (at < 0 || start + at + 8 + 72 > data.Length) return notify;
         var fields = start + at + 8;
         var offset = Vector(data, fields);
-        var rotation = Vector(data, fields + 12);
+        var lift = Vector(data, fields + 12);
         var scale = Vector(data, fields + 60);
         static bool Sane(float value) => value == 0 || Math.Abs(value) is > 1e-4f and < 1e5f;
-        if (!offset.Concat(rotation).All(Sane) || !scale.All(value => value is > 1e-3f and < 1e3f)) return notify;
-        return notify with { Offset = offset, Rotation = rotation, Scale = scale };
+        if (!offset.Concat(lift).All(Sane) || !scale.All(value => value is > 1e-3f and < 1e3f)) return notify;
+        return notify with { Offset = offset, Lift = lift, Scale = scale };
     }
 
     private static float[] Vector(ReadOnlySpan<byte> data, int offset) =>

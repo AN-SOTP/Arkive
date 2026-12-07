@@ -237,7 +237,7 @@ internal static class EffectExportSmokeTests
         var effect = new SkillActionNotify("PlayParticleEffect", 0.5f, 0, "WP", "FX_Smoke.Par_Test", "Bip_Hand",
             [new SkillEffectParameter("Color", 3, 0, 1, 0.5f, 0.25f), new SkillEffectParameter("Size", 1, 2, 0, 0, 0)])
         {
-            Offset = [10, 0, 5], Rotation = [0, 90, 0], Scale = [1, 1, 1], Attach = true, Group = "FX-00",
+            Offset = [10, 0, 5], Lift = [0, 0, 150], Scale = [1, 1, 1], Attach = true, Group = "FX-00",
         };
         var sound = new SkillActionNotify("AKEvent", 0.25f, 0, null, "S_Test.Test_Attack01", null, []);
         var action = new SkillAction(4200001, "attack", [new SkillActionStage("start", 1.5f, 1, [sound, effect])]);
@@ -257,9 +257,10 @@ internal static class EffectExportSmokeTests
         Assert(played["system"]!.GetValue<string>() == "FX_Smoke.Par_Test" && played["start"]!.GetValue<float>() == 0.5f &&
                played["socket"]!.GetValue<string>() == "Bip_Hand" && played["attach"]!.GetValue<bool>() &&
                played["offset"]!.AsArray().Select(value => value!.GetValue<float>()).SequenceEqual([10f, 0f, 5f]) &&
+               played["lift"]!.AsArray().Select(value => value!.GetValue<float>()).SequenceEqual([0f, 0f, 150f]) &&
                played["parameters"]![0]!["name"]!.GetValue<string>() == "Color" &&
                played["parameters"]![0]!["vector"]!.AsArray().Select(value => value!.GetValue<float>()).SequenceEqual([1f, 0.5f, 0.25f]),
-            "an effect's timing, socket, offset or colour is missing: " + played.ToJsonString());
+            "an effect's timing, socket, offset, lift or colour is missing: " + played.ToJsonString());
         Assert(stage["notifies"]![0]!["asset"]!.GetValue<string>() == "S_Test.Test_Attack01", "a sound event's notify does not name its event");
         var fired = json["skills"]![0]!["projectiles"]![0]!;
         Assert(fired["id"]!.GetValue<int>() == 77 && fired["skillEffects"]![0]!.GetValue<long>() == 420000101 &&

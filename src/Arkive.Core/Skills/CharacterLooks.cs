@@ -125,6 +125,13 @@ public static partial class CharacterLooks
         return entry is null ? null : ModelLook(Path.GetFileNameWithoutExtension(entry.Path), SkillActionReader.Strings(LostArkDataArchive.Read(stream, entry)));
     }
 
+    /// <summary>
+    /// A monster's or NPC's look from its look file's strings in order (see <see cref="SkillActionReader.Strings"/>):
+    /// its mesh and AnimSets, the parts that share its skeleton, and the parts that go in a socket, each with the
+    /// AnimSet of its own when it has one.
+    /// </summary>
+    public static ClassLook ReadModelLook(string name, IReadOnlyList<string> strings) => ModelLook(name, strings);
+
     private static ClassLook ModelLook(string name, IReadOnlyList<string> strings)
     {
         var animSets = strings.Select(value => ObjectPath().Match(value))
@@ -137,6 +144,7 @@ public static partial class CharacterLooks
         {
             if (!strings[index].Equals("CEFData_PartsMesh", StringComparison.OrdinalIgnoreCase)) continue;
             LookMesh? mesh = null;
+            LookMesh? partAnimSet = null;
             string? socket = null;
             for (var next = index + 1; next < strings.Count && !strings[next].StartsWith("CEFData_", StringComparison.OrdinalIgnoreCase); next++)
             {
@@ -145,11 +153,17 @@ public static partial class CharacterLooks
                 {
                     if (mesh is null && path.Groups["class"].Value.Equals("SkeletalMesh", StringComparison.OrdinalIgnoreCase))
                         mesh = new LookMesh(path.Groups["package"].Value, path.Groups["object"].Value);
+                    // A part with an AnimSet of its own (a boss's coffin, a chain) moves by it: it plays the sequence
+                    // named like the one its owner plays.
+                    else if (mesh is not null && partAnimSet is null && path.Groups["class"].Value.Equals("AnimSet", StringComparison.OrdinalIgnoreCase))
+                        partAnimSet = new LookMesh(path.Groups["package"].Value, path.Groups["object"].Value);
                 }
                 else if (mesh is not null)
                 {
-                    // The first plain name after the part's paths is its socket; NONE (or anything else) means it has none.
-                    if (SocketName().IsMatch(value) && !value.Equals("NONE", StringComparison.OrdinalIgnoreCase) &&
+                    // A value between the paths that only reads as text (a stray "?") is not the part's socket.
+                    if (!SocketName().IsMatch(value)) continue;
+                    // The first plain name after the part's paths is its socket; NONE (or a class name) means it has none.
+                    if (!value.Equals("NONE", StringComparison.OrdinalIgnoreCase) &&
                         !value.StartsWith("CEF", StringComparison.OrdinalIgnoreCase)) socket = value;
                     break;
                 }
@@ -161,7 +175,7 @@ public static partial class CharacterLooks
                 !mesh.Package.Equals(name[(name.LastIndexOf('.') + 1)..], StringComparison.OrdinalIgnoreCase) &&
                 !mesh.Package.Equals(Mesh(strings)?.Package, StringComparison.OrdinalIgnoreCase)) continue;
             if (socket is null) parts.TryAdd($"Part{parts.Count + 1}", mesh);
-            else weapons.Add(new LookWeapon(name, mesh, socket, null, null) { BattleSocket = socket });
+            else weapons.Add(new LookWeapon(name, mesh, socket, partAnimSet?.Package, partAnimSet?.Object) { BattleSocket = socket });
         }
         return new ClassLook(name, Mesh(strings), parts, weapons) { AnimSets = animSets, Effects = LookEffects(strings) };
     }

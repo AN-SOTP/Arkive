@@ -10,11 +10,13 @@
   <aside id="side">
     <input id="bossSearch" type="search" placeholder="Search bosses (name or action file)" />
     <div id="bossList" class="list" role="listbox" aria-label="Bosses"></div>
+    <div id="splitLists" class="split across" title="Drag to resize the lists"></div>
     <div id="attackHeader" class="muted">Pick a boss to see its attacks.</div>
     <div id="status" class="muted" hidden></div>
     <input id="attackSearch" type="search" placeholder="Filter attacks" hidden />
     <div id="attackList" class="list" role="listbox" aria-label="Attacks"></div>
   </aside>
+  <div id="splitSide" class="split along" title="Drag to resize the lists"></div>
   <main>
     <header id="bar">
       <div id="titleBlock">
@@ -40,11 +42,13 @@
       <div id="viewStatus" hidden><span id="viewStatusText"></span><progress id="viewProgress" max="1"></progress></div>
       <div id="mapNote"></div>
       <div id="legend">
-        <span><i class="sw hit"></i>Hit</span><span><i class="sw warn"></i>Warning</span><span><i class="sw proj"></i>Projectile</span>
+        <span><i class="sw hit"></i>Hit</span><span><i class="sw warn"></i>Warning</span><span><i class="sw guard"></i>Just Guard</span><span><i class="sw counter"></i>Counter</span><span><i class="sw proj"></i>Projectile</span>
         <span><i class="sw other"></i>Other effect</span><span><i class="sw target"></i>Placed on a target</span>
       </div>
       <div id="empty">Pick a boss on the left, then one of its attacks.</div>
     </div>
+    <div id="splitLower" class="split across" title="Drag to resize the view and the list"></div>
+    <div id="lower">
     <div id="timelineBox">
       <div id="timeRow"><input id="timeSlider" type="range" min="0" max="1" step="0.01" value="0" disabled /><span id="timeText">0.00 s</span></div>
       <canvas id="timeline"></canvas>
@@ -54,6 +58,7 @@
         <thead><tr><th>Time</th><th>What</th><th>Where</th><th>Details</th></tr></thead>
         <tbody></tbody>
       </table>
+    </div>
     </div>
   </main>
   <div id="tip" hidden></div>

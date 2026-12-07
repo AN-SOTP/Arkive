@@ -76,6 +76,8 @@ public static class BossAttackReader
                     Hit = shape,
                     Decal = look?.Look is { Length: > 0 } named ? named : $"decal {decal.DecalId}",
                     DecalName = look?.Description,
+                    // The developers name these decals "저스트 가드 전용데칼": for Just Guard only.
+                    JustGuard = look?.Description.Contains("저스트 가드", StringComparison.Ordinal) == true,
                 });
             }
             else if (notify.Branch is { } branch)

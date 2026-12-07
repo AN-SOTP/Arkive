@@ -19,9 +19,10 @@ const state = {
 };
 
 // The 3D view: the frame, the request it last made of Arkive and what Arkive has loaded into it.
-const view3d = { frame: null, request: 0, wanted: '', ready: '', framed: '' };
+const view3d = { frame: null, request: 0, wanted: '', ready: '', framed: '', followed: { x: 0, z: 0 } };
 
-const COLORS = { hit: '#e5484d', warn: '#f5a524', proj: '#4c9aff', other: '#8e8ef0', counter: '#30a46c', stagger: '#a77bf3', move: '#9aa1ab', summon: '#12a594' };
+// As in game: an ordinary warning is orange, one to Just Guard yellow, a counter window blue.
+const COLORS = { hit: '#e5484d', warn: '#ff8f3d', guard: '#ffd60a', proj: '#4c9aff', other: '#8e8ef0', counter: '#3b9dff', stagger: '#a77bf3', move: '#9aa1ab', summon: '#12a594' };
 // How long a hit's area stays drawn after it lands.
 const FLASH = 0.6;
 
@@ -102,11 +103,12 @@ function setStatus(text) {
 
 function renderBosses() {
   const query = $('bossSearch').value.trim().toLowerCase();
-  const shown = state.bosses.filter((boss) => !query || boss.name.toLowerCase().includes(query) || boss.actionFile.toLowerCase().includes(query));
+  const shown = state.bosses.filter((boss) => !query || boss.name.toLowerCase().includes(query) || boss.actionFile.toLowerCase().includes(query) ||
+    boss.otherNames.some((name) => name.toLowerCase().includes(query)));
   $('bossList').innerHTML = shown.map((boss) => `
     <div class="row${boss === state.boss ? ' selected' : ''}" data-file="${escapeHtml(boss.actionFile)}">
       <div>${escapeHtml(boss.name)}${boss.grade >= 10 ? ' <span class="muted">· raid</span>' : ''}</div>
-      <div class="sub">${escapeHtml(boss.actionFile)} · ${escapeHtml(boss.model.split('.').pop())}</div>
+      <div class="sub">${escapeHtml(boss.actionFile)} · ${escapeHtml(boss.model.split('.').pop())}${boss.otherNames.length ? ` · also ${escapeHtml(boss.otherNames.join(', '))}` : ''}</div>
     </div>`).join('') || '<div class="row muted">No boss matches.</div>';
 }
 
@@ -308,7 +310,8 @@ function collect(path) {
             frame: event.hit.area.shape === 'none' ? BOSS : place(BOSS, event.hit.area), what: event.kind === 'hit' ? 'Hit' : effectName(event.hit) });
           break;
         case 'warning':
-          items.push({ ...base, kind: 'warn', duration: event.duration, hit: event.hit, frame: place(BOSS, event.hit.area), what: 'Ground warning' });
+          items.push({ ...base, kind: 'warn', guard: event.justGuard, duration: event.duration, hit: event.hit, frame: place(BOSS, event.hit.area),
+            what: event.justGuard ? 'Just Guard warning' : 'Ground warning' });
           break;
         case 'projectile':
           collectProjectile(items, base, event);
@@ -351,6 +354,8 @@ function collectProjectile(items, base, event) {
     const name = flies ? { Missile: 'Missile', Grenade: 'Grenade', Trace: 'Homing projectile' }[kind] ?? 'Projectile' : 'Projectile';
     items.push({ time: base.time + hit.delay, step: base.step, event, kind: damage ? 'hit' : 'other', hit: hit.hit,
       frame: place(spawn, hit.hit.area), parent: projectile, uncertain: !projectile.certain,
+      // It lands where the projectile was put, wherever the boss has moved to since.
+      anchor: base.time,
       // A lasting area hits again and again; a flying projectile's hit lands along its flight.
       lasting: hit.repeats > 1 ? { repeats: hit.repeats, interval: hit.interval } : null,
       duration: hit.repeats > 1 ? (hit.repeats - 1) * hit.interval : flight ? flight.lifetime : undefined,
@@ -451,7 +456,7 @@ function renderEvents() {
   body.innerHTML = state.items.map((item, index) => (item.kind === 'other' && !others ? '' : `
     <tr data-index="${index}">
       <td>${item.time.toFixed(2)} s</td>
-      <td><span class="kind" style="background:${COLORS[item.kind]}"></span>${escapeHtml(item.what)}</td>
+      <td><span class="kind" style="background:${item.guard ? COLORS.guard : COLORS[item.kind]}"></span>${escapeHtml(item.what)}</td>
       <td>${escapeHtml(describePlace(item))}</td>
       <td class="muted">${escapeHtml(details(item))}</td>
     </tr>`)).join('') || `<tr><td colspan="4" class="muted">${state.attack ? 'Nothing happens on this path that Arkive can read.' : ''}</td></tr>`;
@@ -525,7 +530,9 @@ function showing(item, time, all) {
   if (item.kind === 'warn') {
     if (!$('warnCheck').checked) return null;
     const on = time >= item.time && time <= item.time + item.duration;
-    return all || on || selected ? { fill: on ? 0.14 : 0.04, line: on ? 0.95 : 0.4 } : null;
+    // As in game, a warning fills up from where it starts until it is over, which is when its hit lands.
+    if (on && !all) return { fill: 0.08, line: 0.95, grow: Math.min(1, (time - item.time) / Math.max(0.05, item.duration)) };
+    return all || selected ? { fill: 0.05, line: on ? 0.95 : 0.45 } : null;
   }
   if (item.kind !== 'hit' && item.kind !== 'other') return null;
   if (item.kind === 'other' && !$('otherCheck').checked) return null;
@@ -545,7 +552,7 @@ function ramp(fraction) {
 }
 
 function colorOf(item, all) {
-  if (item.kind === 'warn') return COLORS.warn;
+  if (item.kind === 'warn') return item.guard ? COLORS.guard : COLORS.warn;
   if (item.kind === 'other') return COLORS.other;
   return all ? ramp(state.total > 0 ? Math.min(1, item.time / state.total) : 0) : COLORS.hit;
 }
@@ -617,6 +624,8 @@ function frameCamera() {
   viewer.controls.target.set(middle[0], 1, middle[1]);
   viewer.camera.position.set(middle[0] - reach * 1.35, reach * 1.15, middle[1] + reach * 0.6);
   viewer.camera.far = Math.max(viewer.camera.far, reach * 20);
+  // Framed for the boss at its starting place; the camera follows it from there.
+  view3d.followed = { x: 0, z: 0 };
   viewer.camera.updateProjectionMatrix();
   viewer.controls.update();
   viewer.requestRender();
@@ -630,12 +639,31 @@ function sync3d(areas) {
     const all = $('allCheck').checked;
     external.setGround(state.items.filter((item) => item.hit && item.frame && item.hit.area.shape !== 'none' &&
       (item.kind === 'hit' || item.kind === 'warn' || item.kind === 'other') && (!item.inFlight || item.flight)).map((item) => ({
-      item, color: colorOf(item, all), shape: item.hit.area.shape, range: item.hit.area.range, inner: item.hit.area.inner, width: item.hit.area.angle,
+      item, time: item.anchor ?? item.time, color: colorOf(item, all), shape: item.hit.area.shape, range: item.hit.area.range, inner: item.hit.area.inner, width: item.hit.area.angle,
       x: item.frame.x, y: item.frame.y, angle: item.frame.angle,
       flight: item.inFlight ? { ...item.flight, from: item.time } : null,
     })), (entry, time) => showing(entry.item, time, $('allCheck').checked && !entry.flight));
   }
   external.setTime(state.time);
+  external.setFlash(flashAt(state.time));
+  follow();
+}
+
+// The camera goes with the boss as its attack moves it (a charge can take it far), keeping the angle and distance
+// the user has set.
+function follow() {
+  const viewer = viewerWindow()?.arkiveViewer;
+  const place = viewer?.state?.model?.position;
+  if (!place) return;
+  const dx = place.x - view3d.followed.x;
+  const dz = place.z - view3d.followed.z;
+  if (!dx && !dz) return;
+  view3d.followed = { x: place.x, z: place.z };
+  viewer.camera.position.x += dx;
+  viewer.camera.position.z += dz;
+  viewer.controls.target.x += dx;
+  viewer.controls.target.z += dz;
+  viewer.controls.update();
 }
 
 // ---- The map ----
@@ -729,6 +757,16 @@ function drawArea(context, item, frame, color, look) {
   context.lineWidth = item === state.selected ? 3 : 1.5;
   context.stroke();
   context.setLineDash([]);
+  if (look.grow > 0) {
+    trace(context, grown(item.hit.area, look.grow), frame);
+    context.fillStyle = rgba(color, 0.4);
+    context.fill('evenodd');
+  }
+}
+
+// The part of an area a warning has filled so far: out from its middle (or its hole), or along a rectangle.
+function grown(area, fraction) {
+  return { ...area, range: area.shape === 'rectangle' ? area.range * fraction : area.inner + (area.range - area.inner) * fraction };
 }
 
 function draw() {
@@ -741,6 +779,7 @@ function draw() {
   $('mapNote').textContent = state.attack ? [
     step ? `${step.stage.anim ?? step.stage.name}` : '',
     counter ? 'COUNTER WINDOW' : '',
+    state.items.some((item) => item.guard && time >= item.time && time <= item.time + item.duration) ? 'JUST GUARD' : '',
     stagger ? 'STAGGER CHECK' : '',
   ].filter(Boolean).join(' · ') : '';
   drawTimeline();
@@ -785,7 +824,15 @@ function draw() {
       if (look) drawArea(context, item, item.frame, colorOf(item, all), look);
     }
   }
-  drawBoss(context);
+  drawBoss(context, flashAt(time));
+}
+
+// What the boss flashes at a time, as in game: blue while it can be countered, yellow while a Just Guard warning shows.
+function flashAt(time) {
+  const within = (item) => time >= item.time && time <= item.time + item.duration;
+  if (state.items.some((item) => item.kind === 'counter' && within(item))) return COLORS.counter;
+  if ($('warnCheck').checked && state.items.some((item) => item.guard && within(item))) return COLORS.guard;
+  return null;
 }
 
 function drawGrid(context, width, height) {
@@ -818,9 +865,20 @@ function drawGrid(context, width, height) {
   }
 }
 
-function drawBoss(context) {
+function drawBoss(context, flash) {
   const [x, y] = toScreen(0, 0);
-  context.fillStyle = '#4c9aff';
+  if (flash) {
+    // A glow that pulses about three times a second.
+    const pulse = 0.55 + 0.45 * Math.sin(state.time * 20);
+    const glow = context.createRadialGradient(x, y, 4, x, y, 46);
+    glow.addColorStop(0, rgba(flash, 0.75 * pulse));
+    glow.addColorStop(1, rgba(flash, 0));
+    context.fillStyle = glow;
+    context.beginPath();
+    context.arc(x, y, 46, 0, Math.PI * 2);
+    context.fill();
+  }
+  context.fillStyle = flash ?? '#4c9aff';
   context.strokeStyle = '#ffffff';
   context.lineWidth = 1.5;
   context.beginPath();
@@ -944,8 +1002,8 @@ function drawTimeline() {
     if (item.kind === 'other' && !$('otherCheck').checked) continue;
     const y = top + LANES[item.kind] * lane + lane / 2;
     const x = timeToX(item.time);
-    context.fillStyle = COLORS[item.kind];
-    context.strokeStyle = COLORS[item.kind];
+    context.fillStyle = item.guard ? COLORS.guard : COLORS[item.kind];
+    context.strokeStyle = context.fillStyle;
     if (isBar(item)) {
       context.globalAlpha = 0.55;
       context.fillRect(x, y - lane / 3, Math.max(2, timeToX(Math.min(item.time + item.duration, state.total)) - x), lane / 1.5);
@@ -1024,6 +1082,48 @@ timeline.addEventListener('mousemove', (event) => {
   tip.style.top = `${event.clientY - 60}px`;
 });
 timeline.addEventListener('mouseleave', () => { $('tip').hidden = true; });
+
+// ---- Resizing the panels ----
+// Each bar sets one size, kept for next time: the lists' width, the boss list's height, and the height of the
+// timeline and list under the view.
+const LAYOUT_KEY = 'arkive.bossAttacks.layout';
+const layout = (() => { try { return JSON.parse(localStorage.getItem(LAYOUT_KEY) ?? '{}') ?? {}; } catch { return {}; } })();
+
+function applyLayout() {
+  const root = document.documentElement.style;
+  if (layout.side) root.setProperty('--side-width', `${layout.side}px`);
+  if (layout.bosses) root.setProperty('--boss-height', `${layout.bosses}px`);
+  if (layout.lower) root.setProperty('--lower-height', `${layout.lower}px`);
+}
+
+function resizable(bar, key, measure) {
+  bar.addEventListener('pointerdown', (event) => {
+    event.preventDefault();
+    bar.setPointerCapture(event.pointerId);
+    bar.classList.add('dragging');
+    document.body.classList.add('resizing');
+    const move = (moved) => {
+      layout[key] = Math.round(measure(moved));
+      applyLayout();
+      draw();
+    };
+    const done = () => {
+      bar.classList.remove('dragging');
+      document.body.classList.remove('resizing');
+      bar.removeEventListener('pointermove', move);
+      try { localStorage.setItem(LAYOUT_KEY, JSON.stringify(layout)); } catch { /* storage is optional */ }
+    };
+    bar.addEventListener('pointermove', move);
+    bar.addEventListener('pointerup', done, { once: true });
+    bar.addEventListener('pointercancel', done, { once: true });
+  });
+}
+
+const clamp = (value, low, high) => Math.max(low, Math.min(high, value));
+resizable($('splitSide'), 'side', (event) => clamp(event.clientX, 180, window.innerWidth - 420));
+resizable($('splitLists'), 'bosses', (event) => clamp(event.clientY - $('bossList').getBoundingClientRect().top, 60, $('side').clientHeight - 200));
+resizable($('splitLower'), 'lower', (event) => clamp(window.innerHeight - event.clientY, 110, window.innerHeight - 220));
+applyLayout();
 
 new ResizeObserver(() => draw()).observe($('stage'));
 new ResizeObserver(() => drawTimeline()).observe(timeline);

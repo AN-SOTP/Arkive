@@ -330,7 +330,7 @@ public sealed class SkillPreviewService(
                     .Select(notify => new
                     {
                         start = notify.Start, duration = notify.Duration, system = notify.Asset, socket = notify.Socket, group = notify.Group, attach = notify.Attach,
-                        offset = notify.Offset, rotation = notify.Rotation, scale = notify.Scale,
+                        offset = notify.Offset, lift = notify.Lift, scale = notify.Scale,
                         parameters = notify.Parameters.Select(parameter => new
                         {
                             name = parameter.Name, isVector = parameter.IsVector, value = parameter.Value,
@@ -516,13 +516,42 @@ public sealed class SkillPreviewService(
                 log($"Skill preview: the sockets of {skeleton.Object} could not be read: {exception.Message}");
             }
         }
-        // A weapon used in both hands (Gunslinger's pistols) is one mesh; the preview shows it once.
-        foreach (var weapon in look.Weapons.DistinctBy(weapon => weapon.Mesh.Object, StringComparer.OrdinalIgnoreCase))
+        // A weapon used in both hands (Gunslinger's pistols) is one mesh; the preview shows it once. A monster's look
+        // may put one mesh in several sockets (three swords around a boss): the page copies it for each. A part with
+        // an AnimSet of its own (a boss's coffin) comes with its animations, which it plays alongside its owner's.
+        var player = IsPlayer(request);
+        foreach (var group in look.Weapons.GroupBy(weapon => weapon.Mesh.Object, StringComparer.OrdinalIgnoreCase))
         {
-            if (await FindMeshAsync(root, weapon.Mesh, cancellationToken) is not { } weaponRequest) continue;
+            if (await FindMeshAsync(root, group.First().Mesh, cancellationToken) is not { } weaponRequest) continue;
             var scene = await Task.Run(() => scenes.PrepareAsync(weaponRequest, partEdits, null, cancellationToken), cancellationToken);
-            pieces.Add(scene);
-            weapons.Add(new { part = scene.Scene.Object.ObjectName, socket = weapon.BattleSocket, sockets = scene.Scene.Sockets });
+            foreach (var weapon in player ? group.Take(1) : group.DistinctBy(weapon => weapon.BattleSocket, StringComparer.OrdinalIgnoreCase))
+            {
+                // Once in the scene for each socket it goes in.
+                pieces.Add(scene);
+                object? own = null;
+                if (!player && weapon is { AnimSetPackage: { } setPackage, AnimSetName: { } setName })
+                {
+                    try
+                    {
+                        if (await assets.FindObjectAsync(setName, "animset", setPackage, cancellationToken) is { } located)
+                        {
+                            var set = await animations.PrepareAsync(located.PackagePath, located.Entry.ObjectName, keepAll: true, cancellationToken: cancellationToken);
+                            var folder = Path.GetRelativePath(sceneCacheRoot, set.Directory).Replace('\\', '/');
+                            own = new
+                            {
+                                baseUrl = $"https://scenes.arkive.local/{folder}/",
+                                bones = set.Bones,
+                                list = set.Animations.Select(item => new { name = item.Name, frames = item.Frames, rate = item.Rate, file = item.File }),
+                            };
+                        }
+                    }
+                    catch (Exception exception) when (exception is IOException or InvalidDataException or Arkive.Core.External.UmodelBridgeException)
+                    {
+                        log($"Skill preview: the animations of {weapon.Mesh.Object} could not be prepared: {exception.Message}");
+                    }
+                }
+                weapons.Add(new { part = scene.Scene.Object.ObjectName, socket = weapon.BattleSocket, sockets = scene.Scene.Sockets, animations = own });
+            }
         }
         if (pieces.Count == 1) return (null, weapons.ToArray());
         log($"Skill preview look: class={classFile}, look={look.Name}, halves={halves.Count}, weapons={weapons.Count}.");

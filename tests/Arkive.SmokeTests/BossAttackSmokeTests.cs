@@ -11,6 +11,7 @@ internal static class BossAttackSmokeTests
         new("boss attacks read a monster action's hits, ground warnings and conditional stage moves", TestAttack),
         new("boss attacks read a projectile's timers, repeats and flight and place its hits where it lands", TestProjectile),
         new("boss attack titles put the developers' Korean names into English", TestTitles),
+        new("a monster's look gives each socketed part its socket and its own animations", TestLookParts),
     ];
 
     private sealed class Writer
@@ -141,6 +142,27 @@ internal static class BossAttackSmokeTests
             .Bytes, id => Hits.GetValueOrDefault(id));
         Assert(missile is { Kind: "Missile", Speed: 1500, Lifetime: 5, Delayed: false } && missile.Hits.Single().Hit.Id == 430630312,
             $"the missile was not read: {missile}");
+    }
+
+    private static void TestLookParts()
+    {
+        // A boss with a sword in each of two sockets and a coffin that has an AnimSet of its own; a stray value that
+        // reads as text sits between the coffin's paths, before its socket.
+        var look = CharacterLooks.ReadModelLook("EFDLChar_MN_TEST_00.MN_TEST_00",
+        [
+            "EFDLChar_MN_TEST_00.MN_TEST_00", "CEFData_DefaultMesh", "SkeletalMesh'MN_TEST_00.Mesh.MN_TEST_00_SK'",
+            "AnimSet'MN_TEST_00.Ani.MN_TEST_00_Ani'", "WP_1", "WP_2", "wp_4",
+            "CEFData_MeshLookInfo", "CEFData_PartsMesh", "SkeletalMesh'WP_MN_TEST_00.Mesh.WP_MN_TEST_00_SK'",
+            "MaterialInstanceConstant'WP_MN_TEST_00.Mat.WP_MN_TEST_00_MI'", "WP_1",
+            "CEFData_MeshLookInfo", "CEFData_PartsMesh", "SkeletalMesh'WP_MN_TEST_00.Mesh.WP_MN_TEST_00_SK'", "WP_2",
+            "CEFData_MeshLookInfo", "CEFData_PartsMesh", "SkeletalMesh'WP_MN_TEST_01.Mesh.WP_MN_TEST_01_SK'", "?",
+            "MaterialInstanceConstant'WP_MN_TEST_01.Mat.WP_MN_TEST_01_MI'", "AnimSet'WP_MN_TEST_01.Ani.WP_MN_TEST_01_Ani'",
+            "PhysicsAsset'WP_MN_TEST_01.Ani.WP_MN_TEST_01_Physics'", "wp_4", "NONE", "NONE",
+        ]);
+        var parts = string.Join(", ", look.Weapons.Select(weapon => $"{weapon.Mesh.Object}@{weapon.BattleSocket}:{weapon.AnimSetName}"));
+        Assert(look.Parts.Count == 0 && parts == "WP_MN_TEST_00_SK@WP_1:, WP_MN_TEST_00_SK@WP_2:, WP_MN_TEST_01_SK@wp_4:WP_MN_TEST_01_Ani",
+            $"the socketed parts were not read with their sockets and animations: {parts} (and {look.Parts.Count} joined to the body)");
+        Assert(look.Weapons[2].AnimSetPackage == "WP_MN_TEST_01", "the part's AnimSet package was not read");
     }
 
     private static void TestTitles()
