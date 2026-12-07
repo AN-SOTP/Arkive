@@ -18,10 +18,10 @@ export function createSkillPreview(context) {
   const { world, $, post, requestRender, model, scene, socketOffset, animation, renderer, camera, ground } = context;
   const tab = document.querySelector('[data-tab="skills"]');
   const panel = $('tab-skills');
-  const ui = { offer: null, loadingOffer: false, classFile: '', skill: 0, branch: 0, effectSet: DEFAULT_SET, progress: null };
+  const ui = { offer: null, loadingOffer: false, classFile: '', skill: 0, branch: 0, effectSet: DEFAULT_SET, progress: null, stages: null, ground: true };
   const assets = new EffectAssets();
   const player = { data: null, clips: new Map(), time: 0, playing: false, speed: 1, loop: true, effects: [], fired: new Set(), last: 0, stages: [], weapons: [],
-    warm: null, frames: 0, sets: [] };
+    warm: null, frames: 0, sets: [], ground: null };
 
   // Whether the chosen effect set plays a notify.
   function plays(notify) { return !isOptional(notify.group) || notify.group.toLowerCase() === ui.effectSet; }
@@ -55,7 +55,9 @@ export function createSkillPreview(context) {
         <label class="field">Speed <select id="skillSpeed">${[0.1, 0.25, 0.5, 1].map((v) =>
           `<option value="${v}"${v === player.speed ? ' selected' : ''}>${v}×</option>`).join('')}</select></label>
         <label class="field"><input type="checkbox" id="skillLoop"${player.loop ? ' checked' : ''}> Loop</label>
+        ${offer.npc ? `<label class="field" title="Draws where each hit lands on the ground, from the game's hit data: red when it hits, amber for the ground warnings before it."><input type="checkbox" id="skillGround"${ui.ground ? ' checked' : ''}> Hit areas</label>` : ''}
       </div>
+      ${ui.stages ? `<div class="muted">Playing the path chosen in Boss Attacks: stages ${ui.stages.map((index) => index + 1).join(' → ')}.</div>` : ''}
       ${player.sets.length > 1 ? `<label class="field">Effects <select id="skillSet">${player.sets.map((set) =>
         `<option value="${escapeHtml(set)}"${set === ui.effectSet ? ' selected' : ''}>${set === DEFAULT_SET ? 'Standard (FX-00)' : escapeHtml(set.toUpperCase())}</option>`).join('')}</select></label>` : ''}
       <div class="skill-row">
@@ -70,9 +72,10 @@ export function createSkillPreview(context) {
       <div id="skillTimeline" class="mono"></div>`;
     // Choosing another skill while one plays switches to it.
     const switchTo = () => { const playing = player.playing; render(); if (playing) { stop(); play(); } };
-    $('skillClass').addEventListener('change', (e) => { ui.classFile = e.target.value; ui.skill = 0; ui.branch = 0; switchTo(); });
-    $('skillSelect').addEventListener('change', (e) => { ui.skill = Number(e.target.value); ui.branch = 0; ui.effectSet = DEFAULT_SET; switchTo(); });
-    $('skillBranch')?.addEventListener('change', (e) => { ui.branch = Number(e.target.value); switchTo(); });
+    $('skillClass').addEventListener('change', (e) => { ui.classFile = e.target.value; ui.skill = 0; ui.branch = 0; ui.stages = null; switchTo(); });
+    $('skillSelect').addEventListener('change', (e) => { ui.skill = Number(e.target.value); ui.branch = 0; ui.stages = null; ui.effectSet = DEFAULT_SET; switchTo(); });
+    $('skillBranch')?.addEventListener('change', (e) => { ui.branch = Number(e.target.value); ui.stages = null; switchTo(); });
+    $('skillGround')?.addEventListener('change', (e) => { ui.ground = e.target.checked; updateGround(player.time); requestRender(); });
     $('skillSpeed').addEventListener('change', (e) => { player.speed = Number(e.target.value); });
     $('skillLoop').addEventListener('change', (e) => { player.loop = e.target.checked; });
     $('skillSet')?.addEventListener('change', (e) => { ui.effectSet = e.target.value; restart(); renderTimeline(); });
@@ -85,11 +88,11 @@ export function createSkillPreview(context) {
 
   function play() {
     // The skill already loaded plays again straight away.
-    const key = `${ui.classFile}|${ui.skill}|${ui.branch}`;
+    const key = `${ui.classFile}|${ui.skill}|${ui.branch}|${ui.stages?.join(',') ?? ''}`;
     if (player.data && player.loadedKey === key) { replay(); return; }
     player.pendingKey = key;
     progress('Preparing the skill…', 0);
-    post({ type: 'playSkill', classFile: ui.classFile, skill: ui.skill, branch: ui.branch });
+    post({ type: 'playSkill', classFile: ui.classFile, skill: ui.skill, branch: ui.branch, ...(ui.stages ? { stages: ui.stages } : {}) });
   }
 
   function status(text) { progress(text, null); }
@@ -218,12 +221,13 @@ export function createSkillPreview(context) {
     let at = 0;
     // Stages with neither an animation nor effects are the game waiting on the player (a held key, a follow-up press);
     // the preview moves straight on.
-    player.stages = data.stages.filter((stage) => stage.anim || stage.notifies.length).map((stage) => {
+    player.stages = data.stages.filter((stage) => stage.anim || stage.notifies.length || stage.ground?.length).map((stage) => {
       const begins = at;
       at += Math.max(0.05, stage.duration);
       return { ...stage, begins };
     });
     player.length = at;
+    buildGround();
     const sets = new Set(data.stages.flatMap((stage) => stage.notifies.filter((notify) => isOptional(notify.group))
       .map((notify) => notify.group.toLowerCase())));
     if (sets.size) sets.add(DEFAULT_SET);
@@ -249,6 +253,104 @@ export function createSkillPreview(context) {
     player.playing = true;
     animation.begin();
     render();
+  }
+
+  // ---- Hit areas on the ground (monster skills) ----
+  // The game's hit data gives each hit's area in the monster's frame, in Unreal units: X forward, Y to its right. The
+  // viewer's model is in metres with Unreal X along x and Unreal Y along z, so an area lies flat at the grid's height.
+  const GROUND_COLORS = { hit: 0xe5484d, warning: 0xf5a524, other: 0x8e8ef0 };
+
+  function groundOutline(item) {
+    const steps = 48;
+    const arc = (radius, from, to) => Array.from({ length: steps + 1 }, (_, i) => {
+      const angle = (from + (to - from) * i / steps) * Math.PI / 180;
+      return new THREE.Vector2(item.x + radius * Math.cos(angle), item.y + radius * Math.sin(angle));
+    });
+    if (item.shape === 'circle' || (item.shape === 'fan' && item.width >= 359.5)) {
+      const outer = arc(item.range, 0, 360);
+      const inner = item.inner > 0 ? arc(item.inner, 360, 0) : null;
+      return { outer, inner };
+    }
+    if (item.shape === 'fan') {
+      const from = item.angle - item.width / 2;
+      const to = item.angle + item.width / 2;
+      const inner = item.inner > 0 ? arc(item.inner, to, from) : [new THREE.Vector2(item.x, item.y)];
+      return { outer: [...arc(item.range, from, to), ...inner], inner: null };
+    }
+    if (item.shape === 'rectangle') {
+      const radians = item.angle * Math.PI / 180;
+      const forward = [Math.cos(radians), Math.sin(radians)];
+      const right = [-Math.sin(radians), Math.cos(radians)];
+      const half = item.width / 2;
+      return { outer: [[0, -half], [item.range, -half], [item.range, half], [0, half]].map(([along, across]) =>
+        new THREE.Vector2(item.x + forward[0] * along + right[0] * across, item.y + forward[1] * along + right[1] * across)), inner: null };
+    }
+    return null;
+  }
+
+  function groundMesh(item) {
+    const outline = groundOutline(item);
+    if (!outline) return null;
+    const shape = new THREE.Shape(outline.outer);
+    if (outline.inner) shape.holes.push(new THREE.Path(outline.inner));
+    const color = GROUND_COLORS[item.kind] ?? GROUND_COLORS.other;
+    const fill = new THREE.Mesh(new THREE.ShapeGeometry(shape, 1).rotateX(Math.PI / 2),
+      new THREE.MeshBasicMaterial({ color, transparent: true, opacity: 0.3, depthWrite: false, side: THREE.DoubleSide }));
+    const lines = [outline.outer, ...(outline.inner ? [outline.inner] : [])].map((points) => new THREE.LineLoop(
+      new THREE.BufferGeometry().setFromPoints(points.map((point) => new THREE.Vector3(point.x, 0, point.y))),
+      new THREE.LineBasicMaterial({ color, transparent: true, opacity: 0.9, depthWrite: false })));
+    const group = new THREE.Group();
+    group.add(fill, ...lines);
+    group.scale.setScalar(0.01);
+    group.position.y = (ground?.() ?? 0) + 0.02;
+    group.renderOrder = 2;
+    group.visible = false;
+    return { group, fill, lines };
+  }
+
+  function clearGround() {
+    if (!player.ground) return;
+    player.ground.group.traverse((object) => { object.geometry?.dispose(); object.material?.dispose(); });
+    player.ground.group.removeFromParent();
+    player.ground = null;
+  }
+
+  function buildGround() {
+    clearGround();
+    const shapes = player.stages.flatMap((stage) => (stage.ground ?? []).map((item) => ({ ...item, at: stage.begins + item.start })));
+    if (!shapes.length) return;
+    const group = new THREE.Group();
+    world.add(group);
+    player.ground = { group, items: [] };
+    for (const item of shapes) {
+      const made = groundMesh(item);
+      if (!made) continue;
+      group.add(made.group);
+      player.ground.items.push({ ...made, kind: item.kind, from: item.at, to: item.at + item.duration });
+    }
+  }
+
+  // Warnings show while they last; a hit shows faintly in the second before it lands, then fades once it has.
+  function updateGround(t) {
+    if (!player.ground) return;
+    for (const item of player.ground.items) {
+      let fill = 0;
+      let line = 0;
+      if (ui.ground) {
+        if (item.kind === 'warning') {
+          if (t >= item.from && t <= item.to) { fill = 0.25; line = 0.95; }
+        } else if (t >= item.from - 1 && t < item.from) {
+          line = 0.5 * (1 - (item.from - t));
+        } else if (t >= item.from && t <= item.to) {
+          const fade = 1 - (t - item.from) / Math.max(0.01, item.to - item.from);
+          fill = 0.15 + 0.4 * fade;
+          line = 1;
+        }
+      }
+      item.group.visible = line > 0;
+      item.fill.material.opacity = fill;
+      for (const loop of item.lines) loop.material.opacity = line;
+    }
   }
 
   // Every effect the skill starts is made once up front, drawing nothing, and its shaders are compiled then, so the
@@ -293,6 +395,7 @@ export function createSkillPreview(context) {
     if (!player.playing) return;
     player.playing = false;
     restart();
+    updateGround(-10);
     animation.end();
     requestRender();
     render();
@@ -310,6 +413,7 @@ export function createSkillPreview(context) {
     player.last = now;
     player.time += dt;
     const t = player.time;
+    updateGround(t);
     if (t > player.length) {
       // After the last stage the character holds its final pose while the effects play out.
       const last = [...player.stages].reverse().find((stage) => stage.anim && player.clips.has(stage.anim));
@@ -367,8 +471,23 @@ export function createSkillPreview(context) {
         ui.offer = message;
         ui.loadingOffer = false;
         ui.classFile = message.defaultClass;
+        ui.stages = null;
         tab.hidden = false;
+        // Boss Attacks' Show in 3D: its attack, along the path chosen there, plays at once on the Skills tab.
+        const start = message.start;
+        const offered = start && message.classes.find((item) => item.file.toLowerCase() === start.classFile.toLowerCase());
+        if (offered) {
+          ui.classFile = offered.file;
+          ui.skill = start.skill;
+          ui.branch = 0;
+          ui.stages = start.stages?.length ? start.stages : null;
+          tab.click();
+        }
         render();
+        if (offered) {
+          if (offered.skills.some((item) => item.id === start.skill)) play();
+          else status("This attack is not among the model's skills the viewer can play (its animation is not in the model's animation sets).");
+        }
       } else if (message?.type === 'skillsLoading') {
         // A player body: the tab shows at once and fills in when the game's skill list has been read.
         ui.loadingOffer = true;
@@ -383,6 +502,7 @@ export function createSkillPreview(context) {
       else if (message?.type === 'load' && !message.keepView) {
         stop();
         disposeWarm();
+        clearGround();
         player.data = null;
         ui.offer = null;
         ui.loadingOffer = false;

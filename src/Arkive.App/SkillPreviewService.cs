@@ -22,6 +22,9 @@ public sealed record SkillPreviewSkill(int Id, string Name, IReadOnlyList<string
 /// null to keep the shown scene) and the playback message for the page.</summary>
 public sealed record SkillPlayback(string? SceneJson, object Message);
 
+/// <summary>A skill the model viewer starts as soon as it offers the model's skills: an action file, a skill and the stages to play.</summary>
+public sealed record ModelViewerSkillStart(string ClassFile, int Skill, IReadOnlyList<int>? Stages);
+
 /// <summary>
 /// The model viewer's skill preview: a player character plays one of its class's skills from the game's own action
 /// data, with every effect the skill starts placed at its time and socket. A monster or NPC model plays the skills of
@@ -43,6 +46,9 @@ public sealed class SkillPreviewService(
     private IReadOnlyList<SkillPreviewClass>? _classes;
     private readonly Dictionary<string, ClassLook?> _looks = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, IReadOnlyList<SkillPreviewClass>> _npcClasses = new(StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>A boss attack by action file and skill id, for the areas its hits cover; null where none is known.</summary>
+    public Func<string, int, CancellationToken, Task<Arkive.Core.BossAttacks.BossAttack?>>? BossAttacks { get; init; }
 
     // The class each player body is most often seen as; the viewer lets the user pick another.
     private static readonly IReadOnlyDictionary<string, string> DefaultClass = new Dictionary<string, string>
@@ -190,8 +196,9 @@ public sealed class SkillPreviewService(
     /// </summary>
     /// <param name="edits">The mod's working files the viewer shows, drawn on the look's parts and the effects too.</param>
     /// <param name="progress">What is being done and how far along (0-1).</param>
+    /// <param name="stagePath">Stages to play in this order (a boss attack's path through its splits) instead of a branch.</param>
     public async Task<SkillPlayback> PrepareAsync(ModelViewerRequest request, string classFile, int skillId, int branchIndex,
-        ModelViewerEdits? edits, Action<string, double?> progress, CancellationToken cancellationToken)
+        ModelViewerEdits? edits, Action<string, double?> progress, CancellationToken cancellationToken, IReadOnlyList<int>? stagePath = null)
     {
         var watch = System.Diagnostics.Stopwatch.StartNew();
         var timings = new List<string>();
@@ -204,6 +211,15 @@ public sealed class SkillPreviewService(
         var branch = branches[Math.Clamp(branchIndex, 0, branches.Count - 1)];
         var root = libraryRoot() ?? throw new InvalidOperationException("Choose the game's Packages folder first.");
         var npc = !IsPlayer(request);
+        // A boss attack plays the stages of the path it was shown with, each up to where it moves on, with its hits'
+        // areas on the ground.
+        var attack = npc && BossAttacks is not null ? await BossAttacks(classFile, skillId, cancellationToken) : null;
+        var path = stagePath?.Where(index => index >= 0 && index < skill.Action.Stages.Count).ToArray();
+        if (path is { Length: > 0 }) branch = new SkillBranch("Path", path.Select(index => skill.Action.Stages[index]).ToArray());
+        var bossStages = path is { Length: > 0 } && attack is not null
+            ? path.Select(index => attack.Stages.ElementAtOrDefault(index)).ToArray()
+            : attack?.Stages is { } all ? branch.Stages.Select(stage => all.ElementAtOrDefault(IndexOf(skill.Action.Stages, stage))).ToArray()
+            : null;
         var look = npc ? await NpcLookAsync(root, request, cancellationToken) : await LookAsync(root, classFile, cancellationToken);
         Mark("look");
 
@@ -300,10 +316,11 @@ public sealed class SkillPreviewService(
                 bones = set.Bones,
                 list = set.Animations.Select(item => new { name = item.Name, frames = item.Frames, rate = item.Rate, file = item.File }),
             },
-            stages = branch.Stages.Select(stage => new
+            stages = branch.Stages.Select((stage, index) => new
             {
                 name = stage.Name,
-                duration = stage.Duration,
+                duration = path is { Length: > 0 } && bossStages?[index] is { } cut ? cut.End : stage.Duration,
+                ground = bossStages?[index] is { } boss ? Ground(boss) : null,
                 rate = stage.Rate,
                 anim = stage.Notifies.FirstOrDefault(notify => notify.Kind == "Anim")?.Asset,
                 notifies = stage.Notifies.Where(notify => notify.IsParticle && !notify.IsCamera && notify.Asset is not null &&
@@ -323,6 +340,22 @@ public sealed class SkillPreviewService(
             assets = ParticleEditorWindow.AssetsMessage(found),
         });
     }
+
+    private static int IndexOf(IReadOnlyList<SkillActionStage> stages, SkillActionStage stage)
+    {
+        for (var index = 0; index < stages.Count; index++)
+            if (ReferenceEquals(stages[index], stage)) return index;
+        return -1;
+    }
+
+    // A stage's areas on the ground for the page: in game units in the boss's frame (X forward, Y right).
+    private static object[] Ground(Arkive.Core.BossAttacks.BossAttackStage stage) =>
+        Arkive.Core.BossAttacks.BossAttackGround.Shapes(stage).Select(shape => (object)new
+        {
+            kind = shape.Kind, start = shape.Start, duration = shape.Duration, shape = shape.Area.Shape.ToString().ToLowerInvariant(),
+            range = shape.Area.Range, inner = shape.Area.Inner, width = shape.Area.Angle, x = shape.X, y = shape.Y, angle = shape.Angle,
+            onTarget = shape.Area.Origin != 0,
+        }).ToArray();
 
     /// <summary>
     /// The scene a skill plays on: the shown mesh, the class's weapons and, when the mesh is only an outfit's upper or

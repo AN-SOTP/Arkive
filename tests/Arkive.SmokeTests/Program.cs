@@ -38,6 +38,7 @@ IReadOnlyList<IReadOnlyList<SmokeTestCase>> groups =
     ParticleSmokeTests.Cases,
     PhysicsSmokeTests.Cases,
     SkillActionSmokeTests.Cases,
+    BossAttackSmokeTests.Cases,
     InterfaceSmokeTests.Cases,
     TweakSmokeTests.Cases,
     DatabaseSmokeTests.Cases,

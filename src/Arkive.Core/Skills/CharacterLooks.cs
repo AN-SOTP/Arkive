@@ -111,6 +111,20 @@ public static partial class CharacterLooks
         .Distinct(StringComparer.OrdinalIgnoreCase)
         .ToArray();
 
+    /// <summary>
+    /// A look named as the NPC table names an NPC's model ("EFDLCHAR_MN_CNBG_00.MN_CNBG_00"): its mesh, parts and
+    /// AnimSets. Null when the game has no such look.
+    /// </summary>
+    public static ClassLook? ForLook(string packagesRoot, string lookName, CancellationToken cancellationToken = default)
+    {
+        if (FindArchive(packagesRoot) is not { } archive) return null;
+        using var stream = File.OpenRead(archive);
+        var entry = LostArkDataArchive.ReadEntries(stream, cancellationToken)
+            .FirstOrDefault(item => item.Path.Contains("/LookInfo/", StringComparison.OrdinalIgnoreCase) &&
+                                    Path.GetFileNameWithoutExtension(item.Path).Equals(lookName, StringComparison.OrdinalIgnoreCase));
+        return entry is null ? null : ModelLook(Path.GetFileNameWithoutExtension(entry.Path), SkillActionReader.Strings(LostArkDataArchive.Read(stream, entry)));
+    }
+
     private static ClassLook ModelLook(string name, IReadOnlyList<string> strings)
     {
         var animSets = strings.Select(value => ObjectPath().Match(value))

@@ -160,7 +160,7 @@ Use a trusted local folder, not the game's Packages directory. Avoid simultaneou
 
 ## GUI workflow
 
-The main tabs are **Asset Library** (find assets), **Create Mod**, **Edit Mods**, **Simple Upscale** and **Outfit Swap** (make mods), **Sounds**, **Login Screen**, **Fonts**, **Language** and **Tweaks**, and **Mods** (apply and restore). **Advanced** keeps native diagnostics and specialist workflows.
+The main tabs are **Asset Library** (find assets), **Create Mod**, **Edit Mods**, **Simple Upscale** and **Outfit Swap** (make mods), **Sounds**, **Login Screen**, **Fonts**, **Language** and **Tweaks**, **Boss Attacks** (see where and when bosses hit), and **Mods** (apply and restore). **Advanced** keeps native diagnostics and specialist workflows.
 
 ### Asset Library
 
@@ -258,6 +258,12 @@ In game, press Esc and choose **Arkive Tweaks** at the bottom of the menu: tick 
 - **Automation:** Auto Pull Up (work in progress) presses a hosted lobby's Pull up again while its box is ticked, also with the Find Party window closed, and Ready Check Tweaks can accept the ready check (off by default).
 
 Tweaks are newer and less tested than other mods: some read English text and only work on an English client, and a game update can stop one working until Arkive is updated. See [Limitations and known issues](#limitations-and-known-issues).
+
+### Boss Attacks
+
+**Boss Attacks** (Early Preview) shows a boss's attacks from the game's own data. Pick a boss (search by name or action file), then one of its attacks: the map draws, from above, where each hit lands around the boss (circles, rings, fans and rectangles, to scale on a 1 m grid), the ground warnings it shows first and the projectiles it places, and the timeline and list below say what happens when and where. **Play** runs the attack in time; click a row or a mark on the timeline to see that moment. Attacks that split (on a new target, whether a hit lands, at random, towards where most players stand...) say so above the map: pick the way to follow at each split. **Show in 3D** opens the boss in the Asset Viewer and plays the attack along that path with its hit areas on the ground.
+
+The game names attacks only in Korean for its developers; Arkive shows those names and an English reading of them, word by word. Shapes, sizes and hit times come straight from the game's data. Which attack a boss picks, in what order and at what health is decided by the server and is not in the game files. Hits placed on a player rather than the boss are drawn around the boss and marked, missiles' flight paths are not read yet, and projectile delays are read from the projectile files and may be off. The first use keeps a copy of the game's hit table (about 50 MB) in Arkive's cache.
 
 ### Game tables
 

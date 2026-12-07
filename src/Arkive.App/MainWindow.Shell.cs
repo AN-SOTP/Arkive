@@ -62,6 +62,7 @@ public partial class MainWindow : Window
         // Pages that show or search by in-game names load the game database the first time one is shown.
         if (MainTabControl.SelectedItem is TabItem shown && UsesGameDatabase(shown)) _ = ShowGameDatabaseForTabAsync(shown);
         if (_indexHealthStale && MainTabControl.SelectedItem == IndexStatusTab) _ = RefreshIndexHealthAsync();
+        if (MainTabControl.SelectedItem == BossAttacksTab) _ = StartBossAttacksAsync();
     }
 
     private void UpdateBannerContext()
@@ -119,6 +120,11 @@ public partial class MainWindow : Window
             PackageAliasText.Text = "Tweaks";
             PathText.Text = "Extra information, buttons and quicker steps in the game's own windows.";
             RefreshTweaks();
+        }
+        else if (MainTabControl.SelectedItem == BossAttacksTab)
+        {
+            PackageAliasText.Text = "Boss Attacks";
+            PathText.Text = "Early Preview: where and when each boss attack hits, from the game's own data.";
         }
         else if (_currentPackagePath is { } packagePath)
         { DisplayPackageAlias(packagePath); PathText.Text = packagePath; }

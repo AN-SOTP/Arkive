@@ -15,7 +15,11 @@ public partial class ModelViewerWindow
 
     /// <summary>Prepares one skill branch for the page (shown mesh, class file, skill id, branch, progress); set by Arkive's main window.</summary>
     /// <summary>Prepares a skill: the shown object, class, skill and branch, and the mod's working files the view shows.</summary>
-    public Func<ModelViewerRequest, string, int, int, ModelViewerEdits?, Action<string, double?>, CancellationToken, Task<SkillPlayback>>? SkillPlayback { get; init; }
+    /// <param>The stages to play in order instead of a branch (a boss attack's path), or null.</param>
+    public Func<ModelViewerRequest, string, int, int, ModelViewerEdits?, Action<string, double?>, IReadOnlyList<int>?, CancellationToken, Task<SkillPlayback>>? SkillPlayback { get; init; }
+
+    /// <summary>A skill to start as soon as the shown model's skills are offered (Boss Attacks' Show in 3D); cleared once used.</summary>
+    public ModelViewerSkillStart? StartSkill { get; set; }
 
     /// <summary>
     /// Adds a model's skill effects to the mod open in Edit mods (shown mesh, action file, one skill or null for all)
@@ -100,7 +104,13 @@ public partial class ModelViewerWindow
                 PostSkill(new { type = "skillsUnavailable" });
                 return;
             }
-            PostSkill(new { type = "skills", defaultClass = offer.DefaultClass, classes = offer.Classes, npc = offer.Npc });
+            var start = StartSkill;
+            StartSkill = null;
+            PostSkill(new
+            {
+                type = "skills", defaultClass = offer.DefaultClass, classes = offer.Classes, npc = offer.Npc,
+                start = start is null ? null : new { classFile = start.ClassFile, skill = start.Skill, stages = start.Stages },
+            });
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
@@ -119,11 +129,13 @@ public partial class ModelViewerWindow
         var classFile = root.GetProperty("classFile").GetString() ?? string.Empty;
         var skill = root.GetProperty("skill").GetInt32();
         var branch = root.TryGetProperty("branch", out var branchElement) ? branchElement.GetInt32() : 0;
+        IReadOnlyList<int>? stages = root.TryGetProperty("stages", out var stagesElement) && stagesElement.ValueKind == JsonValueKind.Array
+            ? stagesElement.EnumerateArray().Select(item => item.GetInt32()).ToArray() : null;
         try
         {
             var edits = _edits is null ? null : await _edits(loading.Token);
             var playback = await SkillPlayback(request, classFile, skill, branch, edits,
-                (text, progress) => Dispatcher.InvokeAsync(() => PostSkill(new { type = "skillStatus", text, progress })), loading.Token);
+                (text, progress) => Dispatcher.InvokeAsync(() => PostSkill(new { type = "skillStatus", text, progress })), stages, loading.Token);
             if (loading.IsCancellationRequested) return;
             // The character with its weapon (and any missing outfit half) replaces the shown mesh while skills play.
             if (playback.SceneJson is { } sceneJson && sceneJson != _skillScene)

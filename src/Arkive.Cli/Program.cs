@@ -380,6 +380,8 @@ static int Run(string[] arguments)
                 ReadTextOption(arguments, "--name") ?? throw new ArgumentException("arkive-physics-mod requires --name TEXT."),
                 json),
             "skill-actions" => SkillActions(target, ReadTextOption(arguments, "--class"), ReadIntegerOption(arguments, "--skill"), json),
+            BossAttacksCommand.Name => BossAttacksCommand.Run(target, ReadTextOption(arguments, "--class"), ReadTextOption(arguments, "--cache"),
+                ReadTextOption(arguments, "--out")),
             "arkive-apply" => ArkiveApply(
                 target, arguments.Contains("--confirm", StringComparer.OrdinalIgnoreCase), json),
             "arkive-update" => ArkiveUpdate(target, ReadTextOption(arguments, "--mod"), json),
@@ -4867,6 +4869,7 @@ static void PrintUsage()
     Console.WriteLine(
         "  arkive umodel-export <package.upk> --object NAME [--class CLASS] [--out DIR] [--json]");
     Console.WriteLine("  arkive scan <Packages-directory> [--limit N] [--json]");
+    Console.WriteLine("  arkive " + BossAttacksCommand.Usage);
     Console.WriteLine("  arkive launch-fixture <new-folder> [--mesh-edits N] [--textures N] [--effects N] [--materials N] [--packages N] " +
                       "[--builds-per-package N] [--mods N] [--enabled-share 0.3] [--bound-share 0.52] [--seed N]");
     Console.WriteLine("  arkive launch-benchmark <Arkive-data-root> [--json FILE] [--forced-gc]");

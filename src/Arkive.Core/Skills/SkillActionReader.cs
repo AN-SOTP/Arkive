@@ -49,7 +49,35 @@ public sealed record SkillActionNotify(
     /// Null when the action does not say.
     /// </summary>
     public bool? Attach { get; init; }
+
+    /// <summary>The hit an Effect notify deals: its EFTable_SkillEffect row (shape, damage, projectile...).</summary>
+    public long? SkillEffectId { get; init; }
+
+    /// <summary>Where a MonsterMoveNextStage notify sends the action next, and on what condition.</summary>
+    public SkillActionBranch? Branch { get; init; }
+
+    /// <summary>The ground warning a PlayDecalEffect notify shows.</summary>
+    public SkillActionDecal? Decal { get; init; }
 }
+
+/// <summary>
+/// A monster action's move to another stage. <paramref name="Condition"/> is the notify's condition without its
+/// prefix (ChangeTarget, SkillEffectHit, MultipleProbability...), or "Next" for an unconditional move to the following
+/// stage. <paramref name="Stages"/> lists the stages (0-based) it can move to, in the order the file lists them; empty
+/// for "Next" and for conditions whose layout Arkive does not read yet.
+/// </summary>
+/// <param name="Chance">The percent chance of a Probability condition, or each target's for MultipleProbability.</param>
+/// <param name="SkillEffectId">The hit a SkillEffectHit condition checks.</param>
+public sealed record SkillActionBranch(string Condition, IReadOnlyList<int> Stages, IReadOnlyList<int>? Chance = null, long? SkillEffectId = null)
+{
+    public bool IsNext => Condition == "Next";
+}
+
+/// <summary>
+/// A ground warning: decal <paramref name="DecalId"/> (EFTable_SkillDecal) drawn in the shape of hit
+/// <paramref name="SkillEffectId"/>, fading in, staying and fading out over the given seconds.
+/// </summary>
+public sealed record SkillActionDecal(int DecalId, long SkillEffectId, float FadeIn, float Time, float FadeOut);
 
 public sealed record SkillActionStage(string Name, float Duration, float Rate, IReadOnlyList<SkillActionNotify> Notifies);
 
@@ -189,7 +217,60 @@ public static class SkillActionReader
             }
         }
         var notify = new SkillActionNotify(kind, startTime, duration, name, asset, socket, parameters) { Group = group, Attach = attach };
+        // Combat notifies (hits, stage moves, ground warnings) hold their values right after their name, which follows
+        // the 40-byte header (or 44 for some kinds).
+        if (start + 1 < end && tokens[start + 1].Offset - head.End is >= 40 and <= 48)
+            notify = WithCombatValues(data, notify, tokens[start + 1].End);
         return transformStart > 0 ? WithTransform(data, notify, transformStart) : notify;
+    }
+
+    private const string ConditionPrefix = "MonsterMoveNextStageCondition";
+
+    // The values after the notify's name: a 100, then the kind's own fields.
+    private static SkillActionNotify WithCombatValues(ReadOnlySpan<byte> data, SkillActionNotify notify, int at)
+    {
+        static bool IsEffect(long id) => id is > 1000 and < int.MaxValue;
+        switch (notify.Kind)
+        {
+            case "Effect":
+                return IsEffect(Int(data, at, 3)) ? notify with { SkillEffectId = Int(data, at, 3) } : notify;
+            case "PlayDecalEffect":
+                return IsEffect(Int(data, at, 16)) && Int(data, at, 1) > 0
+                    ? notify with { Decal = new SkillActionDecal(Int(data, at, 1), Int(data, at, 16), Single(data, at, 76), Single(data, at, 84), Single(data, at, 88)) }
+                    : notify;
+            case "MonsterMoveNextStage":
+                return notify with { Branch = new SkillActionBranch("Next", []) };
+        }
+        if (!notify.Kind.StartsWith(ConditionPrefix, StringComparison.Ordinal)) return notify;
+        var condition = notify.Kind[ConditionPrefix.Length..];
+        // One condition: its chance, the two stages it picks between, then its own values.
+        if (!condition.StartsWith("Multiple", StringComparison.Ordinal))
+        {
+            if (Int(data, at, 2) != 2) return notify with { Branch = new SkillActionBranch(condition, []) };
+            long? hit = condition == "SkillEffectHit" && IsEffect(Int(data, at, 6)) ? Int(data, at, 6) : null;
+            IReadOnlyList<int>? chance = condition == "Probability" ? [Int(data, at, 1), 100 - Int(data, at, 1)] : null;
+            return notify with { Branch = new SkillActionBranch(condition, [Int(data, at, 3), Int(data, at, 4)], chance, hit) };
+        }
+        // Several outcomes: their count, then each outcome's values with its stage last.
+        var size = condition switch
+        {
+            "MultipleProbability" => 2,
+            "MultipleConfrontMiniGame" => 2,
+            "MultipleAvoid" => 4,
+            "MultipleCheckMoreTarget" => 5,
+            "MultipleStatusEffect" => 6,
+            _ => 0,
+        };
+        var count = Int(data, at, 1);
+        if (size == 0 || count is < 1 or > 32) return notify with { Branch = new SkillActionBranch(condition, []) };
+        var stages = new int[count];
+        var chances = new int[count];
+        for (var item = 0; item < count; item++)
+        {
+            stages[item] = Int(data, at, 2 + item * size + size - 1);
+            chances[item] = Int(data, at, 2 + item * size);
+        }
+        return notify with { Branch = new SkillActionBranch(condition, stages, condition == "MultipleProbability" ? chances : null) };
     }
 
     // After an effect's path (and socket) come a few flags, two 1.0 floats, then its offset (3 floats), rotation
@@ -212,6 +293,11 @@ public static class SkillActionReader
 
     private static float[] Vector(ReadOnlySpan<byte> data, int offset) =>
         [Finite(Float(data, offset)), Finite(Float(data, offset + 4)), Finite(Float(data, offset + 8))];
+
+    private static int Int(ReadOnlySpan<byte> data, int at, int index) =>
+        at + 4 * index + 4 <= data.Length ? BinaryPrimitives.ReadInt32LittleEndian(data[(at + 4 * index)..]) : 0;
+
+    private static float Single(ReadOnlySpan<byte> data, int at, int offset) => Finite(Float(data, at + offset));
 
     // A parameter is a name, its 56-byte value (type, float, vector) and "None".
     private static bool IsParameter(ReadOnlySpan<byte> data, List<Token> tokens, int index, int end)
@@ -246,6 +332,10 @@ public static class SkillActionReader
 
     /// <summary>Every string of a file in the client's serialisation, in order (look files, actions...).</summary>
     public static IReadOnlyList<string> Strings(ReadOnlySpan<byte> data) => Tokenise(data).Select(token => token.Value).ToArray();
+
+    /// <summary>Every string of a file in the client's serialisation with where it starts and where it ends.</summary>
+    internal static IReadOnlyList<(int Offset, int End, string Value)> StringsWithOffsets(ReadOnlySpan<byte> data) =>
+        Tokenise(data).Select(token => (token.Offset, token.End, token.Value)).ToArray();
 
     // Every length-prefixed string in the file, scanning byte by byte so fields between them are skipped.
     private static List<Token> Tokenise(ReadOnlySpan<byte> data)

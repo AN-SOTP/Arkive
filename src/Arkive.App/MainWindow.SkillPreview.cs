@@ -11,7 +11,10 @@ public partial class MainWindow
 
     private SkillPreviewService SkillPreview() => _skillPreview ??= new SkillPreviewService(
         _packageIndexStore, () => _libraryRootPath, () => _gameMetadataIndex, _reader, _protectionProvider,
-        ViewerAnimations(), ModelViewerService(), ModelViewerService().Cache.RootDirectory, ParticleAssets(), Log);
+        ViewerAnimations(), ModelViewerService(), ModelViewerService().Cache.RootDirectory, ParticleAssets(), Log)
+    {
+        BossAttacks = FindBossAttackAsync,
+    };
 
     private async Task<SkillPreviewOffer?> FindSkillPreviewAsync(Arkive.Core.Viewer.ModelViewerRequest request, CancellationToken cancellationToken)
     {
@@ -83,6 +86,7 @@ public partial class MainWindow
     }
 
     private Task<SkillPlayback> PrepareSkillPreviewAsync(Arkive.Core.Viewer.ModelViewerRequest request, string classFile, int skillId,
-        int branch, Arkive.Core.Viewer.ModelViewerEdits? edits, Action<string, double?> progress, CancellationToken cancellationToken) =>
-        SkillPreview().PrepareAsync(request, classFile, skillId, branch, edits, progress, cancellationToken);
+        int branch, Arkive.Core.Viewer.ModelViewerEdits? edits, Action<string, double?> progress, IReadOnlyList<int>? stages,
+        CancellationToken cancellationToken) =>
+        SkillPreview().PrepareAsync(request, classFile, skillId, branch, edits, progress, cancellationToken, stages);
 }

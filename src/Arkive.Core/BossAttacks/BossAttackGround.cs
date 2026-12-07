@@ -1,0 +1,51 @@
+namespace Arkive.Core.BossAttacks;
+
+/// <summary>
+/// One area to draw on the ground under a boss, in its frame: <paramref name="X"/> forward and <paramref name="Y"/>
+/// right of it in game units, pointing <paramref name="Angle"/> degrees clockwise from its front.
+/// </summary>
+/// <param name="Kind">hit (damage), warning (a ground decal shown before the hit) or other.</param>
+/// <param name="Start">Seconds from the start of its stage.</param>
+/// <param name="Duration">How long it shows: a warning's time, or a short flash for a hit.</param>
+public sealed record BossGroundShape(string Kind, float Start, float Duration, BossHitArea Area, float X, float Y, float Angle);
+
+/// <summary>The areas a stage draws on the ground: its hits, its warnings and its projectiles' hits, each where it lands.</summary>
+public static class BossAttackGround
+{
+    /// <summary>How long a hit's area stays on the ground after it lands.</summary>
+    public const float HitFlash = 0.6f;
+
+    public static IReadOnlyList<BossGroundShape> Shapes(BossAttackStage stage)
+    {
+        var shapes = new List<BossGroundShape>();
+        var end = stage.End + 1e-4f;
+        foreach (var item in stage.Events.Where(item => item.Start <= end))
+        {
+            switch (item.Kind)
+            {
+                case "hit" or "effect" when item.Hit is { Area.Shape: not BossAreaShape.None } hit:
+                    shapes.Add(Place(item.Kind == "hit" ? "hit" : "other", item.Start, HitFlash, hit.Area, 0, 0, 0));
+                    break;
+                case "warning" when item.Hit is { Area.Shape: not BossAreaShape.None } hit:
+                    shapes.Add(Place("warning", item.Start, Math.Max(item.Duration, 0.2f), hit.Area, 0, 0, 0));
+                    break;
+                case "projectile" when item.Hit is { } spawn && item.Projectile is { } projectile:
+                    var at = Place("projectile", item.Start, 0, spawn.Area, 0, 0, 0);
+                    foreach (var landing in projectile.Hits.Where(landing => landing.Hit.Area.Shape != BossAreaShape.None))
+                        shapes.Add(Place(landing.Hit.Kind == BossHitKind.Damage ? "hit" : "other", item.Start + landing.Delay, HitFlash,
+                            landing.Hit.Area, at.X, at.Y, at.Angle));
+                    break;
+            }
+        }
+        return shapes.OrderBy(shape => shape.Start).ToArray();
+    }
+
+    // The area's own offset turns with the frame it is placed in (the boss's, or a projectile's).
+    private static BossGroundShape Place(string kind, float start, float duration, BossHitArea area, float x, float y, float angle)
+    {
+        var radians = angle * MathF.PI / 180;
+        var (sin, cos) = MathF.SinCos(radians);
+        return new BossGroundShape(kind, start, duration, area,
+            x + area.OffsetX * cos - area.OffsetY * sin, y + area.OffsetX * sin + area.OffsetY * cos, angle + area.OffsetAngle);
+    }
+}

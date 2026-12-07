@@ -1,0 +1,56 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Arkive boss attacks</title>
+  <link rel="stylesheet" href="boss-attacks.css" />
+</head>
+<body>
+  <aside id="side">
+    <input id="bossSearch" type="search" placeholder="Search bosses (name or action file)" />
+    <div id="bossList" class="list" role="listbox" aria-label="Bosses"></div>
+    <div id="attackHeader" class="muted">Pick a boss to see its attacks.</div>
+    <input id="attackSearch" type="search" placeholder="Filter attacks" hidden />
+    <div id="attackList" class="list" role="listbox" aria-label="Attacks"></div>
+  </aside>
+  <main>
+    <header id="bar">
+      <div id="titleBlock">
+        <div id="attackTitle">Boss Attacks <span class="badge">Early Preview</span></div>
+        <div id="attackName" class="muted"></div>
+      </div>
+      <div class="controls">
+        <button id="playButton" disabled title="Play or pause (Space)">Play</button>
+        <label>Speed <select id="speedSelect"><option value="0.25">¼×</option><option value="0.5">½×</option><option value="1" selected>1×</option><option value="2">2×</option></select></label>
+        <label title="Draw every hit of the path at once, coloured by when it lands"><input type="checkbox" id="allCheck" /> All hits</label>
+        <label title="Draw the ground warnings the boss shows before it hits"><input type="checkbox" id="warnCheck" checked /> Warnings</label>
+        <label title="Draw hits that are not damage: marks, checks and statuses the server uses"><input type="checkbox" id="otherCheck" /> Other effects</label>
+        <button id="show3dButton" disabled title="Open the boss's model in the 3D viewer and play this attack with its hit areas on the ground">Show in 3D</button>
+      </div>
+    </header>
+    <div id="paths" class="muted"></div>
+    <div id="stage">
+      <canvas id="map"></canvas>
+      <div id="mapNote"></div>
+      <div id="legend">
+        <span><i class="sw hit"></i>Hit</span><span><i class="sw warn"></i>Warning</span><span><i class="sw proj"></i>Projectile</span>
+        <span><i class="sw other"></i>Other effect</span><span><i class="sw target"></i>Placed on a target</span>
+      </div>
+      <div id="empty">Pick a boss on the left, then one of its attacks.</div>
+    </div>
+    <div id="timelineBox">
+      <div id="timeRow"><input id="timeSlider" type="range" min="0" max="1" step="0.01" value="0" disabled /><span id="timeText">0.00 s</span></div>
+      <canvas id="timeline"></canvas>
+    </div>
+    <div id="eventsBox">
+      <table id="events">
+        <thead><tr><th>Time</th><th>What</th><th>Where</th><th>Details</th></tr></thead>
+        <tbody></tbody>
+      </table>
+    </div>
+  </main>
+  <div id="tip" hidden></div>
+  <script type="module">import(`./boss-attacks.js${location.search}`);</script>
+</body>
+</html>
