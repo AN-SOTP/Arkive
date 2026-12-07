@@ -7,7 +7,11 @@ import { createSkillPreview } from './skill-preview.js';
 import { createEffectsPass } from './effects-pass.js';
 
 const $ = (id) => document.getElementById(id);
-const host = window.chrome?.webview;
+// Shown in a frame of another Arkive page (Boss Attacks' 3D view), the viewer talks to Arkive through that page and
+// shows only its 3D view: the page around it has the controls.
+const embeddedHost = window.parent !== window ? window.parent.arkiveEmbeddedHost ?? null : null;
+if (embeddedHost) document.documentElement.classList.add('embedded');
+const host = embeddedHost ?? window.chrome?.webview;
 const post = (message) => host?.postMessage(message);
 
 const state = {

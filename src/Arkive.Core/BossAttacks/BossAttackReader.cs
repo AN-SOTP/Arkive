@@ -80,8 +80,9 @@ public static class BossAttackReader
             }
             else if (notify.Branch is { } branch)
             {
-                // A plain move goes to the following stage; a condition's targets must be stages of this action.
-                var stages = branch.IsNext ? (index + 1 < count ? [index + 1] : []) : branch.Stages.Where(target => target >= 0 && target < count).ToArray();
+                // A plain move goes to the following stage; a condition's targets must be stages of this action, or -1
+                // for staying in this one.
+                var stages = branch.IsNext ? (index + 1 < count ? [index + 1] : []) : branch.Stages.Where(target => target >= -1 && target < count).ToArray();
                 var valid = branch.IsNext || stages.Length == branch.Stages.Count;
                 events.Add(new BossAttackEvent("move", notify.Start, 0)
                 {
@@ -104,53 +105,141 @@ public static class BossAttackReader
         return new BossAttackStage(index, stage.Name, stage.Duration, anim, events.OrderBy(item => item.Start).ToArray());
     }
 
-    private const string ProjectilePrefix = "CEFSequenceSummonsProjectile";
-    private const string HitAction = "CEFSequenceSummonsActionSkillEffect";
-    private const string TimerAction = "CEFSequenceSummonsActionTimer";
+    private const string ClassPrefix = "CEFSequenceSummons";
+    private const string ProjectilePrefix = ClassPrefix + "Projectile";
+    private const string ActionPrefix = ClassPrefix + "Action";
+    private const string HitAction = ActionPrefix + "SkillEffect";
+    private const string TimerAction = ActionPrefix + "Timer";
+
+    // One action of a projectile's list. A timer holds further actions and plays them after its delay, Count times
+    // Interval seconds apart; End is where the action's bytes stop, or -1 for kinds whose length Arkive does not know.
+    private sealed record ProjectileAction(string Name, int NameEnd, int End)
+    {
+        public long Row { get; init; }
+        public IReadOnlyList<ProjectileAction> Children { get; init; } = [];
+        public float Delay { get; init; }
+        public int Count { get; init; } = 1;
+        public float Interval { get; init; }
+        public bool TimerRead { get; init; } = true;
+    }
 
     /// <summary>
-    /// Reads a projectile file (Common_Extra/XMLData/Projectile/ID.loa in data1.lpk): its kind and the hits it deals.
-    /// Each hit action names its row 32 bytes after its class name. A hit that follows a timer gives the time it lands
-    /// a little after its row, as a float; the ones without one land with the hit before them.
+    /// Reads a projectile file (Common_Extra/XMLData/Projectile/ID.loa in data1.lpk): its kind, how it flies and the hits
+    /// it deals. The file lists actions, each a class name, the number of actions it holds, those actions, six fixed
+    /// values and then its own: a hit (ActionSkillEffect) names its row; a timer (ActionTimer) holds the actions it
+    /// delays and gives the delay, how many times it plays them and the seconds between. Hits outside any timer land
+    /// when the projectile appears (a FixArea) or when it meets someone (a Missile).
     /// </summary>
     /// <param name="hits">The hit rows by id; rows it can't find are left out.</param>
     public static BossProjectile? ReadProjectile(long id, ReadOnlySpan<byte> data, Func<long, BossHit?> hits)
     {
-        var tokens = SkillActionReader.StringsWithOffsets(data);
-        if (tokens.Count == 0 || !tokens[0].Value.StartsWith(ProjectilePrefix, StringComparison.Ordinal)) return null;
-        var kind = tokens[0].Value[ProjectilePrefix.Length..];
+        var classes = Classes(data);
+        if (classes.Count == 0 || !classes[0].Name.StartsWith(ProjectilePrefix, StringComparison.Ordinal)) return null;
+        var kind = classes[0].Name[ProjectilePrefix.Length..];
+        var actions = classes.Where(item => item.Name.StartsWith(ActionPrefix, StringComparison.Ordinal)).ToArray();
         var result = new List<BossProjectileHit>();
-        float time = 0;
         var timed = false;
-        var delayed = false;
-        foreach (var token in tokens)
+        var certain = true;
+        var index = 0;
+        while (index < actions.Length)
+            Collect(ParseAction(data, actions, ref index), 0, 1, 0);
+        var (speed, lifetime) = actions.Length > 0 ? Flight(data, actions[0].Start) : (null, null);
+        return new BossProjectile(id, kind, result.OrderBy(hit => hit.Delay).ToArray(), timed) { Speed = speed, Lifetime = lifetime, Certain = certain };
+
+        void Collect(ProjectileAction action, float delay, int repeats, float interval)
         {
-            if (token.Value == TimerAction)
+            if (action.Name == HitAction)
             {
-                timed = true;
-                continue;
+                if (hits(action.Row) is { } hit) result.Add(new BossProjectileHit(delay, hit) { Repeats = repeats, Interval = interval });
+                return;
             }
-            if (token.Value != HitAction || token.End + 36 > data.Length) continue;
-            var row = BinaryPrimitives.ReadInt32LittleEndian(data[(token.End + 32)..]);
-            if (timed && Delay(data, token.End) is { } delay)
-            {
-                time = delay;
-                delayed = true;
-            }
-            if (hits(row) is { } hit) result.Add(new BossProjectileHit(time, hit));
+            if (action.Name != TimerAction) return;
+            timed = true;
+            certain &= action.TimerRead;
+            foreach (var child in action.Children)
+                Collect(child, delay + action.Delay, action.Count > 1 ? action.Count : repeats, action.Count > 1 ? action.Interval : interval);
         }
-        return new BossProjectile(id, kind, result, delayed);
     }
 
-    // A timed hit's delay sits 60-76 bytes after its class name, not always on a 4-byte boundary: the first float
-    // there that reads as a time.
-    private static float? Delay(ReadOnlySpan<byte> data, int end)
+    private static ProjectileAction ParseAction(ReadOnlySpan<byte> data, (int Start, int End, string Name)[] actions, ref int index)
     {
-        for (var offset = 60; offset <= 76 && end + offset + 4 <= data.Length; offset++)
+        var (_, end, name) = actions[index++];
+        if (name == HitAction)
+            return new ProjectileAction(name, end, end + 40) { Row = end + 36 <= data.Length ? BinaryPrimitives.ReadInt32LittleEndian(data[(end + 32)..]) : 0 };
+        if (name != TimerAction) return new ProjectileAction(name, end, -1);
+        var count = end + 4 <= data.Length ? BinaryPrimitives.ReadInt32LittleEndian(data[end..]) : 0;
+        var children = new List<ProjectileAction>();
+        for (var child = 0; child < count && count <= 64 && index < actions.Length; child++)
+            children.Add(ParseAction(data, actions, ref index));
+        // The timer's own values follow its last action: straight after it when its length is known, otherwise
+        // somewhere before the next action of the list.
+        var last = children.Count > 0 ? children[^1].End : end + 4;
+        var tail = last >= 0 && IsTimerTail(data, last) ? last : -1;
+        if (tail < 0)
         {
-            var value = BinaryPrimitives.ReadSingleLittleEndian(data[(end + offset)..]);
-            if (value is >= 0.01f and <= 60f && Math.Abs(value * 1000 - MathF.Round(value * 1000)) < 0.01f) return value;
+            var from = (children.Count > 0 ? LastNameEnd(children[^1]) : end) + 28;
+            var to = index < actions.Length ? actions[index].Start : data.Length;
+            for (var at = from; at + 40 <= to && tail < 0; at++)
+                if (IsTimerTail(data, at)) tail = at;
         }
-        return null;
+        if (tail < 0) return new ProjectileAction(name, end, -1) { Children = children, TimerRead = false };
+        return new ProjectileAction(name, end, tail + 40)
+        {
+            Children = children,
+            Delay = BinaryPrimitives.ReadSingleLittleEndian(data[(tail + 24)..]),
+            Count = BinaryPrimitives.ReadInt32LittleEndian(data[(tail + 28)..]),
+            Interval = BinaryPrimitives.ReadSingleLittleEndian(data[(tail + 32)..]),
+        };
+    }
+
+    private static int LastNameEnd(ProjectileAction action) => action.Children.Count > 0 ? LastNameEnd(action.Children[^1]) : action.NameEnd;
+
+    // A timer's values: the six every action has (0 1 1 1 1 0), then its delay, its count, its interval and a flag.
+    private static bool IsTimerTail(ReadOnlySpan<byte> data, int at)
+    {
+        if (at < 0 || at + 40 > data.Length) return false;
+        ReadOnlySpan<int> fixedValues = [0, 1, 1, 1, 1, 0];
+        for (var index = 0; index < fixedValues.Length; index++)
+            if (BinaryPrimitives.ReadInt32LittleEndian(data[(at + 4 * index)..]) != fixedValues[index]) return false;
+        var delay = BinaryPrimitives.ReadSingleLittleEndian(data[(at + 24)..]);
+        var count = BinaryPrimitives.ReadInt32LittleEndian(data[(at + 28)..]);
+        var interval = BinaryPrimitives.ReadSingleLittleEndian(data[(at + 32)..]);
+        var flag = BinaryPrimitives.ReadInt32LittleEndian(data[(at + 36)..]);
+        return delay is >= 0 and <= 3600 && count is >= 1 and <= 100_000 && interval is >= 0 and <= 3600 && flag is 0 or 1;
+    }
+
+    // Ten values sit before a projectile's first list of actions; the sixth is how long it lives and the seventh how
+    // fast it flies (game units a second). Files that hold something else there are not read.
+    private static (float? Speed, float? Lifetime) Flight(ReadOnlySpan<byte> data, int firstAction)
+    {
+        var at = firstAction - 44;
+        if (at < 0) return (null, null);
+        var lifetime = BinaryPrimitives.ReadSingleLittleEndian(data[(at + 20)..]);
+        var speed = BinaryPrimitives.ReadInt32LittleEndian(data[(at + 24)..]);
+        var scale = BinaryPrimitives.ReadSingleLittleEndian(data[at..]);
+        if (scale is < 0.05f or > 20 || lifetime is <= 0 or > 600 || speed is < 0 or > 100_000) return (null, null);
+        return (speed, lifetime);
+    }
+
+    // The projectile's class names in file order: "CEFSequenceSummons…" strings with their length before them.
+    private static List<(int Start, int End, string Name)> Classes(ReadOnlySpan<byte> data)
+    {
+        var found = new List<(int, int, string)>();
+        var prefix = "CEFSequenceSummons"u8;
+        var from = 4;
+        while (from < data.Length)
+        {
+            var next = data[from..].IndexOf(prefix);
+            if (next < 0) break;
+            var at = from + next;
+            var length = BinaryPrimitives.ReadInt32LittleEndian(data[(at - 4)..]);
+            if (length is > 18 and < 96 && at + length <= data.Length && data[at + length - 1] == 0)
+            {
+                found.Add((at - 4, at + length, System.Text.Encoding.ASCII.GetString(data.Slice(at, length - 1))));
+                from = at + length;
+            }
+            else from = at + prefix.Length;
+        }
+        return found;
     }
 }

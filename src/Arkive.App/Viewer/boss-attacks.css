@@ -26,7 +26,7 @@ button.primary { background: var(--accent); color: #fff; border-color: var(--acc
 .row .sub { font-size: 11px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .row .count { float: right; font-size: 11px; color: var(--muted); }
 .badge { font-size: 11px; padding: 1px 6px; border-radius: 8px; background: rgba(150, 90, 20, .8); color: #fff4e0; vertical-align: middle; }
-main { display: grid; grid-template-rows: auto auto minmax(200px, 1fr) auto minmax(120px, 30%); min-width: 0; min-height: 0; }
+main { display: grid; grid-template-rows: auto auto minmax(240px, 1fr) auto minmax(110px, 24%); min-width: 0; min-height: 0; }
 #bar { display: flex; gap: 12px; align-items: center; justify-content: space-between; padding: 8px 10px; border-bottom: 1px solid var(--line); background: var(--panel); flex-wrap: wrap; }
 #attackTitle { font-size: 16px; font-weight: 600; }
 #attackName { font-size: 12px; }
@@ -58,3 +58,14 @@ main { display: grid; grid-template-rows: auto auto minmax(200px, 1fr) auto minm
 #events tr.past td { color: var(--muted); }
 .kind { display: inline-block; min-width: 8px; height: 8px; border-radius: 50%; margin-right: 6px; }
 #tip { position: fixed; z-index: 10; max-width: 360px; padding: 5px 8px; border-radius: 4px; background: rgba(20, 22, 26, .95); color: #e6e8eb; font-size: 12px; pointer-events: none; white-space: pre-line; }
+.segmented { display: inline-flex; }
+.segmented button { border-radius: 0; margin-left: -1px; }
+.segmented button:first-child { border-radius: 4px 0 0 4px; margin-left: 0; }
+.segmented button:last-child { border-radius: 0 4px 4px 0; }
+.segmented button.active { background: var(--accent); border-color: var(--accent); color: #fff; }
+#view3d { position: absolute; inset: 0; }
+#view3d iframe { width: 100%; height: 100%; border: 0; display: block; }
+#viewStatus { position: absolute; left: 50%; bottom: 14px; transform: translateX(-50%); display: flex; gap: 10px; align-items: center; max-width: 80%;
+  padding: 6px 12px; border-radius: 4px; background: rgba(0, 0, 0, .6); color: #e6e8eb; font-size: 12px; pointer-events: none; }
+#viewStatus progress { width: 140px; }
+#status { font-size: 12px; }

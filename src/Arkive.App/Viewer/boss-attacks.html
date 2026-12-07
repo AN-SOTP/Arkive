@@ -11,6 +11,7 @@
     <input id="bossSearch" type="search" placeholder="Search bosses (name or action file)" />
     <div id="bossList" class="list" role="listbox" aria-label="Bosses"></div>
     <div id="attackHeader" class="muted">Pick a boss to see its attacks.</div>
+    <div id="status" class="muted" hidden></div>
     <input id="attackSearch" type="search" placeholder="Filter attacks" hidden />
     <div id="attackList" class="list" role="listbox" aria-label="Attacks"></div>
   </aside>
@@ -21,17 +22,22 @@
         <div id="attackName" class="muted"></div>
       </div>
       <div class="controls">
+        <span class="segmented" role="group" aria-label="View">
+          <button id="view2dButton" class="active" title="The attack from above, to scale">2D map</button>
+          <button id="view3dButton" title="The boss playing the attack, with its effects and the same hit areas and warnings on the ground. Drag to turn, right-drag to move, wheel to zoom.">3D view</button>
+        </span>
         <button id="playButton" disabled title="Play or pause (Space)">Play</button>
         <label>Speed <select id="speedSelect"><option value="0.25">¼×</option><option value="0.5">½×</option><option value="1" selected>1×</option><option value="2">2×</option></select></label>
         <label title="Draw every hit of the path at once, coloured by when it lands"><input type="checkbox" id="allCheck" /> All hits</label>
         <label title="Draw the ground warnings the boss shows before it hits"><input type="checkbox" id="warnCheck" checked /> Warnings</label>
-        <label title="Draw hits that are not damage: marks, checks and statuses the server uses"><input type="checkbox" id="otherCheck" /> Other effects</label>
-        <button id="show3dButton" disabled title="Open the boss's model in the 3D viewer and play this attack with its hit areas on the ground">Show in 3D</button>
+        <label title="List and draw what deals no damage: statuses put on or taken off, marks and the checks the server makes"><input type="checkbox" id="otherCheck" /> Other effects</label>
       </div>
     </header>
     <div id="paths" class="muted"></div>
     <div id="stage">
       <canvas id="map"></canvas>
+      <div id="view3d" hidden></div>
+      <div id="viewStatus" hidden><span id="viewStatusText"></span><progress id="viewProgress" max="1"></progress></div>
       <div id="mapNote"></div>
       <div id="legend">
         <span><i class="sw hit"></i>Hit</span><span><i class="sw warn"></i>Warning</span><span><i class="sw proj"></i>Projectile</span>

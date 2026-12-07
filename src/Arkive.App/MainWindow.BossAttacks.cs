@@ -10,23 +10,37 @@ using Microsoft.Web.WebView2.Core;
 namespace Arkive.App;
 
 /// <summary>
-/// Boss Attacks (Early Preview): a page that lists the bosses in the game's data and draws their attacks from above,
-/// with a timeline of what happens when and where (see <see cref="BossAttackGameData"/> and Viewer/boss-attacks.js).
-/// "Show in 3D" opens the boss's model in the model viewer and plays the attack with its areas on the ground.
+/// Boss Attacks (Early Preview): a page that lists the bosses in the game's data and shows their attacks with a
+/// timeline of what happens when and where (see <see cref="BossAttackGameData"/> and Viewer/boss-attacks.js). Its 2D
+/// map needs only the game's data. Its 3D view is the model viewer's page in a frame of the same page: Arkive
+/// prepares the boss's model and the attack's animations and effects as it does for the Asset Viewer's skill preview,
+/// and hands them to that frame through the page.
 /// </summary>
 public partial class MainWindow
 {
     private const string BossAttacksViewerHost = "viewer.arkive.local";
+    private const string BossAttacksSceneHost = "scenes.arkive.local";
 
     private static readonly JsonSerializerOptions BossAttackJson = new(JsonSerializerDefaults.Web)
     {
         Converters = { new JsonStringEnumConverter(JsonNamingPolicy.CamelCase) },
     };
 
+    // The model viewer's own messages are written as its window writes them.
+    private static readonly JsonSerializerOptions BossViewerJson = new(JsonSerializerDefaults.Web);
+
     private bool _bossAttacksStarted;
     private bool _bossAttacksReady;
     private Task<BossAttackGameData>? _bossAttackData;
     private string? _bossAttackDataRoot;
+
+    // The 3D view's frame: whether its page is up, the load it is working on, and what it shows.
+    private TaskCompletionSource _bossViewerReady = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    private TaskCompletionSource _bossViewerLoaded = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    private CancellationTokenSource? _bossViewLoading;
+    private string? _bossViewerModel;
+    private string? _bossViewerSkillScene;
+    private readonly Dictionary<string, ModelViewerRequest?> _bossModels = new(StringComparer.OrdinalIgnoreCase);
 
     private async Task StartBossAttacksAsync()
     {
@@ -44,6 +58,15 @@ public partial class MainWindow
             core.Settings.IsStatusBarEnabled = false;
             core.SetVirtualHostNameToFolderMapping(BossAttacksViewerHost, Path.Combine(AppContext.BaseDirectory, "Viewer"),
                 CoreWebView2HostResourceAccessKind.DenyCors);
+            // The 3D view reads the model's files and the effects' textures as the Asset Viewer does.
+            if (_umodelBridge is not null)
+            {
+                var scenes = ModelViewerService().Cache.RootDirectory;
+                Directory.CreateDirectory(scenes);
+                core.SetVirtualHostNameToFolderMapping(BossAttacksSceneHost, scenes, CoreWebView2HostResourceAccessKind.Allow);
+                Directory.CreateDirectory(ParticleTextureRoot);
+                core.SetVirtualHostNameToFolderMapping("particles.arkive.local", ParticleTextureRoot, CoreWebView2HostResourceAccessKind.Allow);
+            }
             core.WebMessageReceived += (_, args) => _ = OnBossAttacksMessageAsync(args.WebMessageAsJson);
             core.NewWindowRequested += (_, args) => args.Handled = true;
             BossAttacksBrowser.Visibility = Visibility.Visible;
@@ -81,9 +104,17 @@ public partial class MainWindow
             core.PostWebMessageAsJson(JsonSerializer.Serialize(message, BossAttackJson));
     }
 
+    // A message for the model viewer's page in the 3D view's frame, already written as JSON.
+    private void PostBossViewer(string messageJson)
+    {
+        if (_bossAttacksReady && BossAttacksBrowser.CoreWebView2 is { } core)
+            core.PostWebMessageAsJson($"{{\"type\":\"viewer\",\"message\":{messageJson}}}");
+    }
+
     private async Task OnBossAttacksMessageAsync(string json)
     {
         string? type = null;
+        var request = 0;
         try
         {
             using var document = JsonDocument.Parse(json);
@@ -93,6 +124,11 @@ public partial class MainWindow
             {
                 case "ready":
                     _bossAttacksReady = true;
+                    // A page that has just loaded has no 3D view yet: whatever an earlier one showed is gone.
+                    _bossViewLoading?.Cancel();
+                    _bossViewerReady = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                    _bossViewerModel = null;
+                    _bossViewerSkillScene = null;
                     await SendBossesAsync();
                     break;
                 case "attacks":
@@ -100,23 +136,39 @@ public partial class MainWindow
                     var file = root.GetProperty("actionFile").GetString() ?? string.Empty;
                     if (BossAttackData() is not { } loading) return;
                     var data = await loading;
-                    var attacks = await Task.Run(() => data.Attacks(file));
-                    PostBossAttacks(new { type = "attacks", actionFile = file, attacks });
-                    Log($"Boss Attacks: {file} has {attacks.Count} attack(s).");
+                    var set = await Task.Run(() => BossAttackSet.Of(data.Attacks(file)));
+                    PostBossAttacks(new { type = "attacks", actionFile = file, attacks = set.Attacks, projectiles = set.Projectiles });
+                    Log($"Boss Attacks: {file} has {set.Attacks.Count} attack(s) and {set.Projectiles.Count} projectile(s).");
                     break;
                 }
-                case "show3d":
-                    await ShowBossAttackIn3DAsync(root.GetProperty("actionFile").GetString() ?? string.Empty,
+                case "viewer":
+                    // The frame's page: "ready" once it is up, "loaded" each time it has put a scene on screen.
+                    switch (root.GetProperty("message").GetProperty("type").GetString())
+                    {
+                        case "ready": _bossViewerReady.TrySetResult(); break;
+                        case "loaded": _bossViewerLoaded.TrySetResult(); break;
+                    }
+                    break;
+                case "view3d":
+                    request = root.GetProperty("request").GetInt32();
+                    var steps = root.GetProperty("steps").EnumerateArray().ToArray();
+                    await ShowBossAttackIn3DAsync(request, root.GetProperty("actionFile").GetString() ?? string.Empty,
                         root.GetProperty("model").GetString() ?? string.Empty, root.GetProperty("skill").GetInt32(),
-                        root.GetProperty("stages").EnumerateArray().Select(item => item.GetInt32()).ToArray());
+                        steps.Select(step => step.GetProperty("stage").GetInt32()).ToArray(),
+                        steps.Select(step => step.GetProperty("duration").GetSingle()).ToArray());
                     break;
             }
+        }
+        catch (OperationCanceledException)
+        {
+            // A newer request for the 3D view replaced this one.
         }
         // The page's requests run unawaited: whatever goes wrong is logged and shown on the page, never lost.
         catch (Exception exception) when (exception is not OutOfMemoryException)
         {
             Log($"Boss Attacks {type} failed: {exception}");
-            PostBossAttacks(new { type = "error", message = $"The game data could not be read: {exception.Message}" });
+            if (type == "view3d") PostBossAttacks(new { type = "view3dStatus", request, text = $"The 3D view could not be prepared: {exception.Message}", progress = (double?)null, done = true });
+            else PostBossAttacks(new { type = "error", message = $"The game data could not be read: {exception.Message}" });
         }
     }
 
@@ -127,7 +179,7 @@ public partial class MainWindow
             PostBossAttacks(new { type = "status", text = "Choose the game's Packages folder in the Asset Library first: Boss Attacks reads the game's data from there." });
             return;
         }
-        PostBossAttacks(new { type = "status", text = "Reading the game's bosses (the first time copies two tables out of the game's data)…" });
+        PostBossAttacks(new { type = "status", text = "Reading the game's bosses (the first time takes a little while)…" });
         var data = await loading;
         var bosses = await Task.Run(() => data.Bosses());
         PostBossAttacks(new { type = "bosses", bosses, theme = _effectiveAppearanceTheme });
@@ -135,35 +187,73 @@ public partial class MainWindow
     }
 
     /// <summary>
-    /// Opens the boss's model in the model viewer and plays one attack along the stages the page's path took, with the
-    /// attack's areas drawn on the ground.
+    /// Loads a boss's model (once per boss) and one attack along the page's path into the 3D view's frame: each stage
+    /// plays for as long as the page's path gives it, so the two views keep the same time.
     /// </summary>
-    private async Task ShowBossAttackIn3DAsync(string actionFile, string model, int skill, IReadOnlyList<int> stages)
+    private async Task ShowBossAttackIn3DAsync(int request, string actionFile, string model, int skill,
+        IReadOnlyList<int> stages, IReadOnlyList<float> seconds)
     {
+        // What the 3D view is doing, with a bar: of unknown length without a fraction, none once it has stopped.
+        void Status(string text, double? progress = null, bool done = false) =>
+            PostBossAttacks(new { type = "view3dStatus", request, text, progress, done });
         if (_libraryRootPath is not { Length: > 0 } root || _umodelBridge is null)
         {
-            PostBossAttacks(new { type = "status", text = "The 3D view needs the game's Packages folder and its index in the Asset Library." });
+            Status("The 3D view needs the game's Packages folder, its index in the Asset Library and UModel.", done: true);
             return;
         }
-        PostBossAttacks(new { type = "status", text = "Finding the boss's model for the 3D view…" });
-        var look = await Task.Run(() => CharacterLooks.ForLook(root, model));
-        if (look?.DefaultMesh is not { } mesh)
+        _bossViewLoading?.Cancel();
+        var loading = _bossViewLoading = new CancellationTokenSource();
+        var token = loading.Token;
+        Status("Finding the boss's model…");
+        if (!_bossModels.TryGetValue(model, out var viewerRequest))
         {
-            PostBossAttacks(new { type = "status", text = $"The game has no model look named {model}." });
-            return;
+            var look = await Task.Run(() => CharacterLooks.ForLook(root, model, token), token);
+            var located = look?.DefaultMesh is { } mesh ? await ParticleAssets().FindObjectAsync(mesh.Object, "skeletalmesh", mesh.Package, token) : null;
+            viewerRequest = _bossModels[model] = located is null || look?.DefaultMesh is not { } found ? null
+                : new ModelViewerRequest(located.PackagePath, found.Package, root, located.Entry.ExportIndex, located.Entry.SerialOffset,
+                    located.Entry.SerialSize, located.Entry.ClassName, located.Entry.ObjectName);
         }
-        var located = await ParticleAssets().FindObjectAsync(mesh.Object, "skeletalmesh", mesh.Package, CancellationToken.None);
-        if (located is null)
+        if (viewerRequest is null)
         {
-            PostBossAttacks(new { type = "status", text = $"{mesh.Package}.{mesh.Object} is not in the Asset Library's index; index the game first." });
+            Status($"The boss's model ({model}) is not in the Asset Library's index.", done: true);
             return;
         }
-        var request = new ModelViewerRequest(located.PackagePath, mesh.Package, root, located.Entry.ExportIndex, located.Entry.SerialOffset,
-            located.Entry.SerialSize, located.Entry.ClassName, located.Entry.ObjectName);
-        // The viewer offers the model's skills once the scene is ready, well after this returns; it starts this one then.
-        if (OpenModelViewer(request, edits: null) && _modelViewerWindow is { } window) window.StartSkill = new ModelViewerSkillStart(actionFile, skill, stages);
-        PostBossAttacks(new { type = "status", text = $"Opened {mesh.Object} in the 3D viewer: the attack plays there once its animations and effects are ready." });
-        Log($"Boss Attacks: showing {actionFile} skill {skill} in 3D on {mesh.Package}.{mesh.Object}, stages {string.Join(",", stages)}.");
+        await _bossViewerReady.Task.WaitAsync(token);
+        if (!string.Equals(_bossViewerModel, model, StringComparison.OrdinalIgnoreCase))
+        {
+            Status($"Preparing {viewerRequest.ObjectName} (the first time for a boss can take a minute or two)…");
+            var progress = new Progress<ModelViewerProgress>(update => { if (!token.IsCancellationRequested) Status($"{update.Stage}: {update.Detail}…"); });
+            var scene = await Task.Run(() => ModelViewerService().PrepareAsync(viewerRequest, progress, token), token);
+            token.ThrowIfCancellationRequested();
+            var baseUrl = $"https://{BossAttacksSceneHost}/{Uri.EscapeDataString(Path.GetFileName(scene.Directory))}/";
+            await LoadBossSceneAsync(JsonSerializer.Serialize(scene.Scene, ModelViewerSceneService.JsonOptions), baseUrl, skillScene: false, token);
+            _bossViewerModel = model;
+            _bossViewerSkillScene = null;
+        }
+        var playback = await SkillPreview().PrepareAsync(viewerRequest, actionFile, skill, 0, null,
+            (text, fraction) => Dispatcher.InvokeAsync(() => { if (!token.IsCancellationRequested) Status(text, fraction); }),
+            token, stages, seconds);
+        token.ThrowIfCancellationRequested();
+        // The boss with its weapon and the parts its look adds replaces the bare mesh while attacks play.
+        if (playback.SceneJson is { } skillScene && skillScene != _bossViewerSkillScene)
+        {
+            await LoadBossSceneAsync(skillScene, $"https://{BossAttacksSceneHost}/", skillScene: true, token);
+            _bossViewerSkillScene = skillScene;
+        }
+        PostBossViewer(JsonSerializer.Serialize(playback.Message, BossViewerJson));
+        PostBossAttacks(new { type = "view3dReady", request });
+        Log($"Boss Attacks: 3D view shows {actionFile} skill {skill} on {viewerRequest.PackageAlias}.{viewerRequest.ObjectName}, stages {string.Join(",", stages)}.");
+    }
+
+    // Hands the frame a scene and waits until it is on screen.
+    private async Task LoadBossSceneAsync(string sceneJson, string baseUrl, bool skillScene, CancellationToken token)
+    {
+        _bossViewerLoaded = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var theme = _effectiveAppearanceTheme.Equals("Light", StringComparison.OrdinalIgnoreCase) ? "light" : "dark";
+        PostBossViewer($"{{\"type\":\"load\",\"theme\":\"{theme}\",\"keepView\":{(skillScene ? "true" : "false")}," +
+                       $"\"skillScene\":{(skillScene ? "true" : "false")},\"hasEdits\":false,\"remember\":false," +
+                       $"\"baseUrl\":{JsonSerializer.Serialize(baseUrl)},\"scene\":{sceneJson}}}");
+        await _bossViewerLoaded.Task.WaitAsync(TimeSpan.FromMinutes(5), token);
     }
 
     /// <summary>

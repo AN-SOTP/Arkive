@@ -64,7 +64,8 @@ public sealed record SkillActionNotify(
 /// A monster action's move to another stage. <paramref name="Condition"/> is the notify's condition without its
 /// prefix (ChangeTarget, SkillEffectHit, MultipleProbability...), or "Next" for an unconditional move to the following
 /// stage. <paramref name="Stages"/> lists the stages (0-based) it can move to, in the order the file lists them; empty
-/// for "Next" and for conditions whose layout Arkive does not read yet.
+/// for "Next" and for conditions whose layout Arkive does not read yet. A target of -1 is no move: the stage plays on
+/// to its end. A single condition lists the stage for when it holds first, then the one for when it does not.
 /// </summary>
 /// <param name="Chance">The percent chance of a Probability condition, or each target's for MultipleProbability.</param>
 /// <param name="SkillEffectId">The hit a SkillEffectHit condition checks.</param>
@@ -217,11 +218,28 @@ public static class SkillActionReader
             }
         }
         var notify = new SkillActionNotify(kind, startTime, duration, name, asset, socket, parameters) { Group = group, Attach = attach };
-        // Combat notifies (hits, stage moves, ground warnings) hold their values right after their name, which follows
-        // the 40-byte header (or 44 for some kinds).
-        if (start + 1 < end && tokens[start + 1].Offset - head.End is >= 40 and <= 48)
-            notify = WithCombatValues(data, notify, tokens[start + 1].End);
+        if (kind is "Effect" or "PlayDecalEffect" || kind.StartsWith("MonsterMoveNextStage", StringComparison.Ordinal))
+        {
+            if (CombatValuesStart(data, head.End) is { } values) notify = WithCombatValues(data, notify, values);
+        }
         return transformStart > 0 ? WithTransform(data, notify, transformStart) : notify;
+    }
+
+    // Combat notifies (hits, stage moves, ground warnings) hold two strings after their 40-byte header: a note the
+    // developers may leave (usually empty) and the notify's name ("notify"); their values follow the name.
+    private static int? CombatValuesStart(ReadOnlySpan<byte> data, int headEnd)
+    {
+        var at = headEnd + 40;
+        for (var text = 0; text < 2; text++)
+        {
+            if (at + 4 > data.Length) return null;
+            var length = BinaryPrimitives.ReadInt32LittleEndian(data[at..]);
+            // A length counts the terminating zero; a negative one counts UTF-16 characters.
+            var bytes = length >= 0 ? length : -2L * length;
+            if (bytes > 1024 || at + 4 + bytes > data.Length) return null;
+            at += 4 + (int)bytes;
+        }
+        return at;
     }
 
     private const string ConditionPrefix = "MonsterMoveNextStageCondition";
@@ -256,9 +274,11 @@ public static class SkillActionReader
         {
             "MultipleProbability" => 2,
             "MultipleConfrontMiniGame" => 2,
+            "MultipleFaceAngle" => 3,
             "MultipleAvoid" => 4,
             "MultipleCheckMoreTarget" => 5,
             "MultipleStatusEffect" => 6,
+            "MultipleCheckArea" => 13,
             _ => 0,
         };
         var count = Int(data, at, 1);
@@ -332,10 +352,6 @@ public static class SkillActionReader
 
     /// <summary>Every string of a file in the client's serialisation, in order (look files, actions...).</summary>
     public static IReadOnlyList<string> Strings(ReadOnlySpan<byte> data) => Tokenise(data).Select(token => token.Value).ToArray();
-
-    /// <summary>Every string of a file in the client's serialisation with where it starts and where it ends.</summary>
-    internal static IReadOnlyList<(int Offset, int End, string Value)> StringsWithOffsets(ReadOnlySpan<byte> data) =>
-        Tokenise(data).Select(token => (token.Offset, token.End, token.Value)).ToArray();
 
     // Every length-prefixed string in the file, scanning byte by byte so fields between them are skipped.
     private static List<Token> Tokenise(ReadOnlySpan<byte> data)

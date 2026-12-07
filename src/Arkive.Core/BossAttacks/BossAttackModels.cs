@@ -19,13 +19,18 @@ public enum BossAreaShape
 /// <param name="Inner">The radius of the hole a ring or a ring-shaped fan leaves around its centre.</param>
 /// <param name="Angle">A fan's width in degrees, or a rectangle's width in game units.</param>
 /// <param name="OffsetAngle">The direction the shape points, turned from the caster's facing.</param>
-/// <param name="Origin">0 when the shape is placed from the caster; another value places it from a target or a spot
-/// the server picks, which a viewer can only show around the caster.</param>
+/// <param name="Origin">0 when the shape is placed from the caster; another value places it from a target (1) or a spot
+/// the server picks (5 and 6 give a distance), which a viewer can only show around the caster.</param>
 public sealed record BossHitArea(BossAreaShape Shape, float Range, float Inner, float Angle, float OffsetX, float OffsetY,
     float OffsetAngle, int Origin)
 {
     [JsonIgnore]
     public bool IsPlacedFromCaster => Origin == 0;
+
+    /// <summary>For a spot the server picks: the two distances the row gives with its origin (often a nearest and a farthest), in game units.</summary>
+    public float OriginNear { get; init; }
+
+    public float OriginFar { get; init; }
 }
 
 /// <summary>What a hit row does (EFTable_SkillEffect Key) as far as Arkive knows.</summary>
@@ -40,6 +45,12 @@ public enum BossHitKind
     /// <summary>Brings in another NPC (Key 15).</summary>
     Summon,
 
+    /// <summary>Puts a status on (Key 7; the status is a row of EFTable_SkillBuff).</summary>
+    Status,
+
+    /// <summary>Takes a status off (Key 8).</summary>
+    StatusRemoved,
+
     /// <summary>Anything else: a status, a mark, a check the server makes.</summary>
     Other,
 }
@@ -47,19 +58,38 @@ public enum BossHitKind
 /// <summary>One row of EFTable_SkillEffect, the part of it a viewer shows.</summary>
 /// <param name="Key">The row's own type number.</param>
 /// <param name="Power">The low end of the damage coefficient for a damage hit, otherwise the row's first value.</param>
-/// <param name="Reference">What the row points at: a projectile's file, a summoned NPC.</param>
+/// <param name="Reference">What the row points at: a projectile's file, a summoned NPC, a status.</param>
 public sealed record BossHit(long Id, int Key, BossHitKind Kind, long Power, long Reference, BossHitArea Area, int HitType);
 
-/// <summary>One hit a projectile deals, some time after it appears.</summary>
-public sealed record BossProjectileHit(float Delay, BossHit Hit);
+/// <summary>
+/// One hit a projectile deals, <paramref name="Delay"/> seconds after it appears (0 for a missile's hit, which lands
+/// when it meets someone).
+/// </summary>
+public sealed record BossProjectileHit(float Delay, BossHit Hit)
+{
+    /// <summary>How many times the hit lands; a lasting area hits again and again.</summary>
+    public int Repeats { get; init; } = 1;
+
+    /// <summary>Seconds between its repeats.</summary>
+    public float Interval { get; init; }
+}
 
 /// <summary>
 /// A projectile: a "FixArea" stays where it appears and hits there (often after a delay), a "Missile" flies off from
-/// there and hits what it meets.
+/// there and hits what it meets, a "Grenade" is thrown to a spot and a "Trace" follows its target.
 /// </summary>
-/// <param name="Delayed">Whether its hits' delays come from its timers, which Arkive reads by their place in the file
-/// and are less certain than an action's own times.</param>
-public sealed record BossProjectile(long Id, string Kind, IReadOnlyList<BossProjectileHit> Hits, bool Delayed);
+/// <param name="Delayed">Whether timers delay its hits.</param>
+public sealed record BossProjectile(long Id, string Kind, IReadOnlyList<BossProjectileHit> Hits, bool Delayed)
+{
+    /// <summary>How fast it flies, in game units a second; null when the file does not say where Arkive looks.</summary>
+    public float? Speed { get; init; }
+
+    /// <summary>How many seconds it lasts.</summary>
+    public float? Lifetime { get; init; }
+
+    /// <summary>False when one of its timers could not be read, so some delays are missing.</summary>
+    public bool Certain { get; init; } = true;
+}
 
 /// <summary>What happens at one moment of an attack.</summary>
 /// <param name="Kind">hit, projectile, summon, effect (another kind of hit row), warning (a ground decal),
@@ -70,7 +100,11 @@ public sealed record BossAttackEvent(string Kind, float Start, float Duration)
 {
     public BossHit? Hit { get; init; }
 
+    /// <summary>The projectile a projectile event starts. In JSON the event gives its id and the projectiles are listed once, apart.</summary>
+    [JsonIgnore]
     public BossProjectile? Projectile { get; init; }
+
+    public long? ProjectileId => Projectile?.Id;
 
     /// <summary>A warning's decal look as the game names it (Circle, Ractangle2, FanShape...).</summary>
     public string? Decal { get; init; }
@@ -81,7 +115,10 @@ public sealed record BossAttackEvent(string Kind, float Start, float Duration)
     /// <summary>For a move: the condition (Next, ChangeTarget, SkillEffectHit, MultipleProbability...).</summary>
     public string? Condition { get; init; }
 
-    /// <summary>For a move: the stages it can go to; empty when Arkive does not read where.</summary>
+    /// <summary>
+    /// For a move: the stages it can go to, -1 for staying in this stage until it ends; empty when Arkive does not read
+    /// where. A single condition gives the stage for when it holds first, then the one for when it does not.
+    /// </summary>
     public IReadOnlyList<int>? Stages { get; init; }
 
     /// <summary>For a move: each target's chance, when the move is random.</summary>
@@ -93,11 +130,11 @@ public sealed record BossAttackEvent(string Kind, float Start, float Duration)
 /// <param name="Anim">The animation it plays (Att_Battle_3_01).</param>
 public sealed record BossAttackStage(int Index, string Name, float Duration, string? Anim, IReadOnlyList<BossAttackEvent> Events)
 {
-    /// <summary>The first move to another stage, which ends this one; null when the attack ends with this stage.</summary>
+    /// <summary>The stage's move to another stage (the game gives a stage one at most); null when the attack ends with this stage.</summary>
     [JsonIgnore]
     public BossAttackEvent? Exit => Events.Where(item => item.Kind == "move").OrderBy(item => item.Start).FirstOrDefault();
 
-    /// <summary>When the stage ends: its first move, or its full length.</summary>
+    /// <summary>When the stage ends if its move is taken: the move's time, or its full length when it has none.</summary>
     [JsonIgnore]
     public float End => Exit?.Start ?? Duration;
 }
@@ -116,3 +153,11 @@ public sealed record BossAttack(int Id, string Name, string Title, int? Number, 
 /// <param name="Model">The NPC table's model look (EFDLCHAR_MN_CNBG_00.MN_CNBG_00).</param>
 /// <param name="Grade">The NPC table's grade: 6 and up are bosses, 10 most raid bosses.</param>
 public sealed record BossEntry(string Name, string ActionFile, string Model, int Grade, IReadOnlyList<long> NpcIds);
+
+/// <summary>An action file's attacks with the projectiles they start, each listed once.</summary>
+public sealed record BossAttackSet(IReadOnlyList<BossAttack> Attacks, IReadOnlyDictionary<long, BossProjectile> Projectiles)
+{
+    public static BossAttackSet Of(IReadOnlyList<BossAttack> attacks) => new(attacks,
+        attacks.SelectMany(attack => attack.Stages).SelectMany(stage => stage.Events).Select(item => item.Projectile).OfType<BossProjectile>()
+            .DistinctBy(projectile => projectile.Id).ToDictionary(projectile => projectile.Id));
+}

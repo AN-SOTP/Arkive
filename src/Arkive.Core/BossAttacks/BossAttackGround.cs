@@ -31,9 +31,11 @@ public static class BossAttackGround
                     break;
                 case "projectile" when item.Hit is { } spawn && item.Projectile is { } projectile:
                     var at = Place("projectile", item.Start, 0, spawn.Area, 0, 0, 0);
+                    // A missile's hit lands wherever its flight takes it, which is not a place on the ground to mark.
+                    if (projectile.Kind != "FixArea") break;
                     foreach (var landing in projectile.Hits.Where(landing => landing.Hit.Area.Shape != BossAreaShape.None))
-                        shapes.Add(Place(landing.Hit.Kind == BossHitKind.Damage ? "hit" : "other", item.Start + landing.Delay, HitFlash,
-                            landing.Hit.Area, at.X, at.Y, at.Angle));
+                        shapes.Add(Place(landing.Hit.Kind == BossHitKind.Damage ? "hit" : "other", item.Start + landing.Delay,
+                            HitFlash + (landing.Repeats - 1) * landing.Interval, landing.Hit.Area, at.X, at.Y, at.Angle));
                     break;
             }
         }

@@ -22,9 +22,6 @@ public sealed record SkillPreviewSkill(int Id, string Name, IReadOnlyList<string
 /// null to keep the shown scene) and the playback message for the page.</summary>
 public sealed record SkillPlayback(string? SceneJson, object Message);
 
-/// <summary>A skill the model viewer starts as soon as it offers the model's skills: an action file, a skill and the stages to play.</summary>
-public sealed record ModelViewerSkillStart(string ClassFile, int Skill, IReadOnlyList<int>? Stages);
-
 /// <summary>
 /// The model viewer's skill preview: a player character plays one of its class's skills from the game's own action
 /// data, with every effect the skill starts placed at its time and socket. A monster or NPC model plays the skills of
@@ -197,8 +194,11 @@ public sealed class SkillPreviewService(
     /// <param name="edits">The mod's working files the viewer shows, drawn on the look's parts and the effects too.</param>
     /// <param name="progress">What is being done and how far along (0-1).</param>
     /// <param name="stagePath">Stages to play in this order (a boss attack's path through its splits) instead of a branch.</param>
+    /// <param name="stageSeconds">How long each stage of <paramref name="stagePath"/> plays (a stage that moves on is cut
+    /// at its move); without it, each plays up to its move.</param>
     public async Task<SkillPlayback> PrepareAsync(ModelViewerRequest request, string classFile, int skillId, int branchIndex,
-        ModelViewerEdits? edits, Action<string, double?> progress, CancellationToken cancellationToken, IReadOnlyList<int>? stagePath = null)
+        ModelViewerEdits? edits, Action<string, double?> progress, CancellationToken cancellationToken, IReadOnlyList<int>? stagePath = null,
+        IReadOnlyList<float>? stageSeconds = null)
     {
         var watch = System.Diagnostics.Stopwatch.StartNew();
         var timings = new List<string>();
@@ -215,6 +215,7 @@ public sealed class SkillPreviewService(
         // areas on the ground.
         var attack = npc && BossAttacks is not null ? await BossAttacks(classFile, skillId, cancellationToken) : null;
         var path = stagePath?.Where(index => index >= 0 && index < skill.Action.Stages.Count).ToArray();
+        if (path?.Length != stagePath?.Count) stageSeconds = null;
         if (path is { Length: > 0 }) branch = new SkillBranch("Path", path.Select(index => skill.Action.Stages[index]).ToArray());
         var bossStages = path is { Length: > 0 } && attack is not null
             ? path.Select(index => attack.Stages.ElementAtOrDefault(index)).ToArray()
@@ -319,7 +320,8 @@ public sealed class SkillPreviewService(
             stages = branch.Stages.Select((stage, index) => new
             {
                 name = stage.Name,
-                duration = path is { Length: > 0 } && bossStages?[index] is { } cut ? cut.End : stage.Duration,
+                duration = path is { Length: > 0 } && stageSeconds is not null && index < stageSeconds.Count ? stageSeconds[index]
+                    : path is { Length: > 0 } && bossStages?[index] is { } cut ? cut.End : stage.Duration,
                 ground = bossStages?[index] is { } boss ? Ground(boss) : null,
                 rate = stage.Rate,
                 anim = stage.Notifies.FirstOrDefault(notify => notify.Kind == "Anim")?.Asset,

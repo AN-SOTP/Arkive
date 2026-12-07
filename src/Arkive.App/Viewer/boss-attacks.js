@@ -1,8 +1,10 @@
-// Boss Attacks (Early Preview): a boss's attacks from the game's own data, drawn from above. Each attack is a chain of
-// stages (one animation each); a stage moves on to another at a set time, sometimes to one of several on a condition
-// the server decides (a hit landing, a new target, a dice roll). The page follows one path through the stages, which
-// the user picks where it splits, and shows what happens when and where: hits with their areas, ground warnings,
-// projectiles and their later hits, counter windows. Game units: 100 = 1 m; X is the boss's forward, Y its right.
+// Boss Attacks (Early Preview): a boss's attacks from the game's own data. Each attack is a chain of stages (one
+// animation each); a stage moves on to another at a set time, sometimes to one of several on a condition the server
+// decides (a hit landing, a new target, a dice roll), and sometimes it may stay and play out. The page follows one path
+// through the stages, which the user picks where it splits, and shows what happens when and where: hits with their
+// areas, ground warnings, projectiles and their later hits, counter windows. The same path, time and areas are shown
+// from above (2D map) or on the boss's model playing the attack (3D view, the model viewer's page in a frame).
+// Game units: 100 = 1 m; X is the boss's forward, Y its right; angles turn clockwise seen from above.
 
 const $ = (id) => document.getElementById(id);
 const post = (message) => window.chrome?.webview?.postMessage(message);
@@ -10,20 +12,40 @@ const escapeHtml = (text) => String(text ?? '').replace(/[&<>"']/g, (c) => ({ '&
 const metres = (units) => `${+(units / 100).toFixed(2)} m`;
 
 const state = {
-  bosses: [], boss: null, attacks: [], attack: null, choices: {}, path: [], items: [], total: 0,
-  time: 0, playing: false, speed: 1, last: 0, selected: null, loading: false,
-  view: { scale: 0.1, panX: 0, panY: 0, fitted: false },
+  bosses: [], boss: null, attacks: [], projectiles: {}, attack: null, choices: {}, path: [], items: [], total: 0,
+  time: 0, playing: false, speed: 1, last: 0, selected: null,
+  view: { scale: 0.1, panX: 0, panY: 0, fitted: false, extent: 1000, bounds: { minX: 0, maxX: 0, minY: 0, maxY: 0 } },
+  mode: '2d',
 };
+
+// The 3D view: the frame, the request it last made of Arkive and what Arkive has loaded into it.
+const view3d = { frame: null, request: 0, wanted: '', ready: '', framed: '' };
 
 const COLORS = { hit: '#e5484d', warn: '#f5a524', proj: '#4c9aff', other: '#8e8ef0', counter: '#30a46c', stagger: '#a77bf3', move: '#9aa1ab', summon: '#12a594' };
+// How long a hit's area stays drawn after it lands.
+const FLASH = 0.6;
 
+// What a move to another stage waits on, and how its two outcomes read (a single condition lists the stage for
+// "yes" first).
 const CONDITIONS = {
-  Next: 'next stage', ChangeTarget: 'when it picks a new target', SkillEffectHit: 'whether its hit lands', Probability: 'by chance',
-  MultipleProbability: 'at random', CheckArea: 'whether players stand in an area', StatusEffect: 'whether a status is on',
-  MultipleStatusEffect: 'by the statuses on', MultipleCheckMoreTarget: 'towards where most players are', MultipleAvoid: 'by how many dodged',
-  Avoid: 'whether players dodged', CheckSpot: 'by where it stands', MultipleConfrontMiniGame: 'by the result of a mechanic',
-  MultipleCheckArea: 'by where players stand',
+  Next: { text: 'next stage' },
+  ChangeTarget: { text: 'on whether it finds a new target', yes: 'finds a new target', no: 'finds none' },
+  SkillEffectHit: { text: 'on whether its hit lands', yes: 'its hit lands', no: 'its hit misses' },
+  Probability: { text: 'by chance', yes: 'chance', no: 'otherwise' },
+  CheckArea: { text: 'on whether players stand in an area', yes: 'players are in the area', no: 'nobody is in the area' },
+  StatusEffect: { text: 'on whether a status is on', yes: 'the status is on', no: 'the status is off' },
+  NpcStatus: { text: "on the boss's own state", yes: 'its state matches', no: 'its state differs' },
+  Avoid: { text: 'on whether players dodged', yes: 'players dodged', no: 'nobody dodged' },
+  CheckSpot: { text: 'on where it stands', yes: 'at the spot', no: 'not at the spot' },
+  MultipleProbability: { text: 'at random' },
+  MultipleStatusEffect: { text: 'by the statuses on' },
+  MultipleCheckMoreTarget: { text: 'towards where most players are' },
+  MultipleAvoid: { text: 'by how many dodged' },
+  MultipleConfrontMiniGame: { text: 'by the result of a mechanic' },
+  MultipleCheckArea: { text: 'by where players stand' },
+  MultipleFaceAngle: { text: 'by which way it faces' },
 };
+const conditionText = (name) => CONDITIONS[name]?.text ?? name;
 
 // ---- Messages from Arkive ----
 
@@ -34,31 +56,54 @@ window.chrome?.webview?.addEventListener('message', (event) => {
       document.documentElement.dataset.theme = (message.theme ?? '').toLowerCase() === 'light' ? 'light' : 'dark';
       state.bosses = message.bosses ?? [];
       renderBosses();
+      setStatus('');
       $('attackHeader').textContent = state.bosses.length ? `${state.bosses.length} bosses. Pick one to see its attacks.` : 'No bosses were found in the game data.';
       break;
     case 'attacks':
       if (state.boss?.actionFile !== message.actionFile) return;
-      state.loading = false;
       state.attacks = message.attacks ?? [];
+      state.projectiles = message.projectiles ?? {};
+      setStatus('');
       renderAttacks();
       break;
     case 'status':
-      $('attackHeader').textContent = message.text;
+      setStatus(message.text);
       break;
     case 'error':
-      state.loading = false;
-      $('attackHeader').textContent = message.message;
+      setStatus(message.message);
+      break;
+    case 'viewer':
+      // Arkive's messages for the model viewer's page in the frame.
+      for (const listener of viewerListeners) listener({ data: message.message });
+      break;
+    case 'view3dStatus':
+      // A bar of unknown length while Arkive gives no fraction; none once it has stopped (an error stays to be read).
+      // Progress that arrives after the view is ready (the last step's report can trail it) is not shown.
+      if (message.request === view3d.request && (message.done || view3d.ready !== view3d.wanted)) {
+        showViewStatus(message.text, message.done ? null : message.progress ?? undefined);
+      }
+      break;
+    case 'view3dReady':
+      if (message.request !== view3d.request) return;
+      view3d.ready = view3d.wanted;
+      showViewStatus('', null);
+      frameCamera();
+      sync3d(true);
       break;
   }
 });
+
+function setStatus(text) {
+  $('status').textContent = text ?? '';
+  $('status').hidden = !text;
+}
 
 // ---- Bosses and attacks ----
 
 function renderBosses() {
   const query = $('bossSearch').value.trim().toLowerCase();
-  const list = $('bossList');
   const shown = state.bosses.filter((boss) => !query || boss.name.toLowerCase().includes(query) || boss.actionFile.toLowerCase().includes(query));
-  list.innerHTML = shown.map((boss) => `
+  $('bossList').innerHTML = shown.map((boss) => `
     <div class="row${boss === state.boss ? ' selected' : ''}" data-file="${escapeHtml(boss.actionFile)}">
       <div>${escapeHtml(boss.name)}${boss.grade >= 10 ? ' <span class="muted">· raid</span>' : ''}</div>
       <div class="sub">${escapeHtml(boss.actionFile)} · ${escapeHtml(boss.model.split('.').pop())}</div>
@@ -73,12 +118,13 @@ $('bossList').addEventListener('click', (event) => {
   if (!boss || boss === state.boss) return;
   state.boss = boss;
   state.attacks = [];
-  state.loading = true;
+  state.projectiles = {};
   selectAttack(null);
-  renderBosses();
+  for (const item of $('bossList').querySelectorAll('.row')) item.classList.toggle('selected', item === row);
   $('attackList').innerHTML = '';
   $('attackSearch').hidden = true;
-  $('attackHeader').textContent = `Reading ${boss.name}'s attacks…`;
+  $('attackHeader').textContent = `${boss.name}`;
+  setStatus(`Reading ${boss.name}'s attacks…`);
   post({ type: 'attacks', actionFile: boss.actionFile });
 });
 
@@ -103,7 +149,7 @@ $('attackList').addEventListener('click', (event) => {
   const row = event.target.closest('.row[data-id]');
   if (!row) return;
   selectAttack(state.attacks.find((attack) => attack.id === Number(row.dataset.id)) ?? null);
-  renderAttacks();
+  for (const item of $('attackList').querySelectorAll('.row')) item.classList.toggle('selected', item === row);
 });
 
 function selectAttack(attack) {
@@ -112,11 +158,12 @@ function selectAttack(attack) {
   state.time = 0;
   state.selected = null;
   state.view.fitted = false;
+  view3d.framed = '';
   setPlaying(false);
   $('attackTitle').innerHTML = attack ? escapeHtml(attack.title) : 'Boss Attacks <span class="badge">Early Preview</span>';
   $('attackName').textContent = attack ? `${attack.name} · skill ${attack.id} · ${attack.stages.length} stage${attack.stages.length === 1 ? '' : 's'}` : '';
   $('empty').hidden = !!attack;
-  for (const id of ['playButton', 'show3dButton', 'timeSlider']) $(id).disabled = !attack;
+  for (const id of ['playButton', 'timeSlider']) $(id).disabled = !attack;
   rebuild();
 }
 
@@ -128,33 +175,46 @@ function stageLabel(index) {
   return `stage ${index + 1}${stage?.anim ? ` · ${stage.anim}` : ''}`;
 }
 
+// The game gives a stage one move at most.
 function exitOf(stage) {
   return stage.events.filter((event) => event.kind === 'move').sort((a, b) => a.start - b.start)[0] ?? null;
 }
 
-// Follows the stages from the first, taking the chosen target wherever a stage can move to several.
+// What choosing an exit's option means: the stage it goes to, or staying (-1) until the stage ends.
+function optionLabel(exit, index) {
+  const target = exit.stages[index];
+  const condition = CONDITIONS[exit.condition];
+  const chance = exit.chances?.[index] != null ? `${exit.chances[index]}%` : '';
+  const when = exit.condition === 'Probability' ? chance
+    : exit.stages.length === 2 && condition?.yes ? (index === 0 ? condition.yes : condition.no)
+    : [`option ${index + 1}`, chance].filter(Boolean).join(', ');
+  return `${when}: ${target < 0 ? 'stays in this stage' : stageLabel(target)}`;
+}
+
+// Follows the stages from the first, taking the chosen option wherever a stage can move to several.
 function buildPath(attack) {
   const path = [];
-  const visits = {};
+  const visited = new Set();
   let index = 0;
   let time = 0;
   while (attack && index != null && index < attack.stages.length && path.length < 80) {
     // A stage the path has already played starts a loop (a boss repeating a swing towards the most players): the
     // path stops there and says so.
-    if (visits[index]) {
+    if (visited.has(index)) {
       path.at(-1).repeats = index;
       break;
     }
-    visits[index] = 1;
+    visited.add(index);
     const stage = attack.stages[index];
     const exit = exitOf(stage);
-    const end = exit ? Math.min(exit.start, stage.duration || exit.start) : stage.duration;
-    const step = { position: path.length, stage, start: time, end: time + Math.max(end, 0.01), exit, next: null };
+    const options = exit?.stages ?? [];
+    const pick = options.length ? Math.min(state.choices[path.length] ?? 0, options.length - 1) : -1;
+    const target = pick >= 0 ? options[pick] : null;
+    // Moving on cuts the stage at the move's time; staying, or having nowhere to go, plays it out.
+    const length = target != null && target >= 0 ? Math.min(exit.start, stage.duration || exit.start) : stage.duration;
+    const step = { position: path.length, stage, start: time, end: time + Math.max(length, 0.01), exit, pick, next: target != null && target >= 0 ? target : null };
     path.push(step);
     time = step.end;
-    if (!exit || !(exit.stages?.length)) break;
-    const pick = Math.min(state.choices[step.position] ?? 0, exit.stages.length - 1);
-    step.next = exit.stages[pick];
     index = step.next;
   }
   return path;
@@ -163,12 +223,15 @@ function buildPath(attack) {
 function rebuild() {
   state.path = state.attack ? buildPath(state.attack) : [];
   state.items = collect(state.path);
-  state.total = Math.max(0.5, ...state.items.map((item) => item.time + (item.duration ?? 0)), state.path.at(-1)?.end ?? 0);
+  const pathEnd = state.path.at(-1)?.end ?? 0;
+  // A lasting area may go on for minutes: the timeline shows a few seconds of it past the last stage.
+  state.total = Math.max(0.5, pathEnd, ...state.items.map((item) => Math.min(item.time + (item.duration ?? 0), pathEnd + 3)));
   state.time = Math.min(state.time, state.total);
   $('timeSlider').max = state.total.toFixed(2);
   if (!state.view.fitted) fitView();
   renderPaths();
   renderEvents();
+  request3d();
   draw();
 }
 
@@ -180,21 +243,16 @@ function renderPaths() {
   }
   const parts = [];
   for (const step of state.path) {
-    const anim = step.stage.anim ?? step.stage.name;
-    parts.push(`<span title="Stage ${step.stage.index + 1}: ${escapeHtml(step.stage.name)}">${escapeHtml(anim)}</span>`);
+    parts.push(`<span title="${escapeHtml(stageLabel(step.stage.index))}: ${escapeHtml(step.stage.name)}">${escapeHtml(step.stage.anim ?? step.stage.name)}</span>`);
     const exit = step.exit;
-    if (!exit) continue;
-    if ((exit.stages?.length ?? 0) > 1) {
-      const options = exit.stages.map((target, index) => {
-        const stage = state.attack.stages[target];
-        const chance = exit.chances?.[index] != null ? ` (${exit.chances[index]}%)` : '';
-        return `<option value="${index}"${index === (state.choices[step.position] ?? 0) ? ' selected' : ''}>${escapeHtml(stageLabel(target))}${chance}</option>`;
-      }).join('');
-      parts.push(`<span title="The server decides ${escapeHtml(CONDITIONS[exit.condition] ?? exit.condition)}">→ splits ${escapeHtml(CONDITIONS[exit.condition] ?? exit.condition)}:</span>` +
+    if (exit && exit.stages.length > 1) {
+      const options = exit.stages.map((_, index) =>
+        `<option value="${index}"${index === step.pick ? ' selected' : ''}>${escapeHtml(optionLabel(exit, index))}</option>`).join('');
+      parts.push(`<span title="The server decides this as the fight goes">→ splits ${escapeHtml(conditionText(exit.condition))}:</span>` +
         `<select data-position="${step.position}">${options}</select>`);
-    } else if (!(exit.stages?.length)) {
-      parts.push(`<span title="${escapeHtml(exit.condition)}">→ moves on ${escapeHtml(CONDITIONS[exit.condition] ?? exit.condition)}, to a stage Arkive can't read yet</span>`);
-    } else {
+    } else if (exit && exit.stages.length === 0 && exit.condition !== 'Next') {
+      parts.push(`<span class="muted">→ moves on ${escapeHtml(conditionText(exit.condition))}, to a stage Arkive can't read</span>`);
+    } else if (step.next != null) {
       parts.push('→');
     }
     if (step.repeats != null) parts.push(`<span class="muted">${escapeHtml(stageLabel(step.repeats))} again, repeating from there</span>`);
@@ -229,6 +287,13 @@ function place(frame, area) {
   };
 }
 
+// What a hit row that deals no damage does, as far as Arkive knows.
+function effectName(hit) {
+  if (hit.kind === 'status') return `Puts status ${hit.reference} on`;
+  if (hit.kind === 'statusRemoved') return `Takes status ${hit.reference} off`;
+  return `Other effect (type ${hit.key})`;
+}
+
 function collect(path) {
   const items = [];
   for (const step of path) {
@@ -239,34 +304,17 @@ function collect(path) {
       switch (event.kind) {
         case 'hit':
         case 'effect':
-          if (event.kind === 'effect' && event.hit.area.shape === 'none') {
-            items.push({ ...base, kind: 'other', what: `Effect (type ${event.hit.key})`, frame: BOSS });
-            break;
-          }
-          items.push({ ...base, kind: event.kind === 'hit' ? 'hit' : 'other', hit: event.hit, frame: place(BOSS, event.hit.area),
-            what: event.kind === 'hit' ? 'Hit' : `Other effect (type ${event.hit.key})` });
+          items.push({ ...base, kind: event.kind === 'hit' ? 'hit' : 'other', hit: event.hit,
+            frame: event.hit.area.shape === 'none' ? BOSS : place(BOSS, event.hit.area), what: event.kind === 'hit' ? 'Hit' : effectName(event.hit) });
           break;
         case 'warning':
           items.push({ ...base, kind: 'warn', duration: event.duration, hit: event.hit, frame: place(BOSS, event.hit.area), what: 'Ground warning' });
           break;
-        case 'projectile': {
-          const spawn = place(BOSS, event.hit.area);
-          const projectile = event.projectile;
-          const kind = projectile?.kind ?? 'Projectile';
-          const lasts = Math.max(0.5, ...(projectile?.hits ?? []).map((hit) => hit.delay + 0.3));
-          items.push({ ...base, kind: 'proj', frame: spawn, duration: lasts, projectile,
-            what: kind === 'Missile' ? 'Missile launched' : kind === 'FixArea' ? 'Projectile placed' : `Projectile (${kind})` });
-          for (const hit of projectile?.hits ?? []) {
-            if (hit.hit.area.shape === 'none' && hit.hit.kind !== 'damage') continue;
-            // A missile hits wherever its flight takes it, which Arkive does not read yet: its hits are listed, not drawn.
-            items.push({ time: time + hit.delay, step, event, kind: hit.hit.kind === 'damage' ? 'hit' : 'other', hit: hit.hit,
-              frame: place(spawn, hit.hit.area), parent: projectile, approximate: projectile.delayed, inFlight: kind === 'Missile',
-              what: hit.hit.kind === 'damage' ? 'Projectile hit' : `Projectile effect (type ${hit.hit.key})` });
-          }
+        case 'projectile':
+          collectProjectile(items, base, event);
           break;
-        }
         case 'summon':
-          items.push({ ...base, kind: 'summon', frame: place(BOSS, event.hit.area), what: `Summons NPC ${event.hit.reference}` });
+          items.push({ ...base, kind: 'summon', frame: place(BOSS, event.hit.area), hit: event.hit, what: `Summons NPC ${event.hit.reference}` });
           break;
         case 'counter':
           items.push({ ...base, kind: 'counter', duration: Math.max(event.duration, 0.05), what: 'Counter window' });
@@ -275,13 +323,47 @@ function collect(path) {
           items.push({ ...base, kind: 'stagger', duration: Math.max(event.duration, 0.05), what: 'Stagger check' });
           break;
         case 'move':
-          if (event === step.exit && (event.stages?.length ?? 0) > 1)
-            items.push({ ...base, kind: 'move', what: `Splits ${CONDITIONS[event.condition] ?? event.condition}` });
+          if (event === step.exit && event.stages.length > 1)
+            items.push({ ...base, kind: 'move', what: `Splits ${conditionText(event.condition)}` });
           break;
       }
     }
   }
   return items.sort((a, b) => a.time - b.time);
+}
+
+// A projectile appears at its row's place. A FixArea stays there and deals its hits by its timers; a missile flies
+// off the way it faces at its speed and deals its hit to whoever it meets on the way.
+function collectProjectile(items, base, event) {
+  const spawn = place(BOSS, event.hit.area);
+  const projectile = state.projectiles[event.projectileId];
+  const kind = projectile?.kind ?? 'Projectile';
+  const hits = projectile?.hits ?? [];
+  const flies = kind !== 'FixArea';
+  const flight = kind === 'Missile' && projectile.speed > 0 && projectile.lifetime > 0
+    ? { speed: projectile.speed, lifetime: projectile.lifetime, angle: spawn.angle } : null;
+  const lasts = flight ? flight.lifetime : Math.max(0.5, ...hits.map((hit) => hit.delay + (hit.repeats - 1) * hit.interval + 0.3));
+  items.push({ ...base, kind: 'proj', frame: spawn, duration: lasts, projectile, flight, hit: event.hit,
+    what: { Missile: 'Missile launched', FixArea: 'Projectile placed', Grenade: 'Grenade thrown', Trace: 'Homing projectile launched' }[kind] ?? `Projectile (${kind})` });
+  for (const hit of hits) {
+    if (hit.hit.area.shape === 'none' && hit.hit.kind !== 'damage') continue;
+    const damage = hit.hit.kind === 'damage';
+    const name = flies ? { Missile: 'Missile', Grenade: 'Grenade', Trace: 'Homing projectile' }[kind] ?? 'Projectile' : 'Projectile';
+    items.push({ time: base.time + hit.delay, step: base.step, event, kind: damage ? 'hit' : 'other', hit: hit.hit,
+      frame: place(spawn, hit.hit.area), parent: projectile, uncertain: !projectile.certain,
+      // A lasting area hits again and again; a flying projectile's hit lands along its flight.
+      lasting: hit.repeats > 1 ? { repeats: hit.repeats, interval: hit.interval } : null,
+      duration: hit.repeats > 1 ? (hit.repeats - 1) * hit.interval : flight ? flight.lifetime : undefined,
+      flight, inFlight: flies,
+      what: `${name}${damage ? ' hit' : `: ${effectName(hit.hit).toLowerCase()}`}${hit.repeats > 1 ? `, ${hit.repeats} times` : ''}` });
+  }
+}
+
+// Where a flying projectile's hit is at a time: along the way it faces, from where it was launched.
+function flightFrame(item, time) {
+  const along = Math.max(0, Math.min(time - item.time, item.flight.lifetime)) * item.flight.speed;
+  const radians = item.flight.angle * Math.PI / 180;
+  return { x: item.frame.x + Math.cos(radians) * along, y: item.frame.y + Math.sin(radians) * along, angle: item.frame.angle };
 }
 
 function direction(angle) {
@@ -303,53 +385,76 @@ function describeShape(area) {
   }
 }
 
+// Where the server places something that does not start from the boss.
+function originText(area) {
+  if (!area || area.origin === 0) return '';
+  if (area.origin === 1) return 'placed on a target';
+  if ((area.origin === 5 || area.origin === 6) && (area.originNear > 0 || area.originFar > 0)) {
+    const distances = [area.originNear, area.originFar].filter((value) => value > 0).map((value) => +(value / 100).toFixed(2));
+    return `placed by the server ${distances.join('–')} m away`;
+  }
+  return 'placed by the server';
+}
+
 function describePlace(item) {
   if (!item.frame) return '';
-  if (item.inFlight) return `where the missile meets someone, flying ${direction(item.frame.angle)} from ${metres(Math.hypot(item.frame.x, item.frame.y))} ${direction(Math.atan2(item.frame.y, item.frame.x) * 180 / Math.PI)}`;
+  const area = item.hit?.area;
+  if (item.inFlight && item.flight) return `along its flight ${direction(item.flight.angle)}, up to ${metres(item.flight.speed * item.flight.lifetime)}`;
+  if (item.inFlight) return 'where it lands or meets someone';
   let { x, y } = item.frame;
   // A rectangle runs forward from where it is placed: its middle says better where it lands.
-  if (item.hit?.area.shape === 'rectangle') {
+  if (area?.shape === 'rectangle') {
     const radians = item.frame.angle * Math.PI / 180;
-    x += Math.cos(radians) * item.hit.area.range / 2;
-    y += Math.sin(radians) * item.hit.area.range / 2;
+    x += Math.cos(radians) * area.range / 2;
+    y += Math.sin(radians) * area.range / 2;
   }
   const distance = Math.hypot(x, y);
   const at = distance < 5 ? 'at the boss' : `${metres(distance)} ${direction(Math.atan2(y, x) * 180 / Math.PI)}`;
-  const area = item.hit?.area;
-  const facing = area && area.shape !== 'circle' && area.shape !== 'none' && Math.abs(((item.frame.angle % 360) + 360) % 360) > 0.5
-    ? `, pointing ${direction(item.frame.angle)}` : '';
-  const target = area && area.origin !== 0 ? ' · placed on a target (shown around the boss)' : '';
-  return at + facing + target;
+  const turned = Math.abs((((item.frame.angle % 360) + 540) % 360) - 180) > 0.5;
+  const facing = area && area.shape !== 'circle' && area.shape !== 'none' && turned ? `, pointing ${direction(item.frame.angle)}` : '';
+  // A projectile's own hits follow the projectile, which is what the server places.
+  const origin = item.parent ? '' : originText(area);
+  return origin ? `${origin} (shown ${at})` : at + facing;
 }
 
 function details(item) {
   const parts = [];
-  if (item.hit) {
+  if (item.kind === 'proj') {
+    const projectile = item.projectile;
+    if (!projectile) return 'the projectile file is missing';
+    if (item.flight) parts.push(`flies ${metres(item.flight.speed)} a second for ${+item.flight.lifetime.toFixed(2)} s`);
+    else if (projectile.lifetime > 0) parts.push(`lasts ${+projectile.lifetime.toFixed(2)} s`);
+    parts.push(`${projectile.hits.length} hit${projectile.hits.length === 1 ? '' : 's'}`, `file ${projectile.id}`);
+    if (!projectile.certain) parts.push('one of its timers could not be read');
+    return parts.join(' · ');
+  }
+  if (item.hit && item.kind !== 'summon') {
     const shape = describeShape(item.hit.area);
     if (shape) parts.push(shape);
     if (item.hit.kind === 'damage' && item.hit.power) parts.push(`power ${item.hit.power.toLocaleString('en')}`);
+    if (item.lasting) parts.push(`every ${+item.lasting.interval.toFixed(2)} s for ${+((item.lasting.repeats - 1) * item.lasting.interval).toFixed(1)} s`);
+    else if (item.duration && item.kind === 'warn') parts.push(`${item.duration.toFixed(2)} s`);
     parts.push(`row ${item.hit.id}`);
+  } else if (item.duration) parts.push(`${item.duration.toFixed(2)} s`);
+  if (item.event?.decal && item.kind === 'warn') {
+    parts.push(`${{ Circle: 'circle', Donut: 'ring', FanShape: 'fan', Ractangle: 'rectangle', Ractangle2: 'rectangle', Arrow: 'arrow' }[item.event.decal] ?? item.event.decal} decal`);
   }
-  if (item.duration && item.kind !== 'proj') parts.push(`${item.duration.toFixed(2)} s`);
-  if (item.event?.decal) parts.push(`${{ Circle: 'circle', FanShape: 'fan', Ractangle: 'rectangle', Ractangle2: 'rectangle', Arrow: 'arrow' }[item.event.decal] ?? item.event.decal} decal`);
-  if (item.projectile) parts.push(`${item.projectile.hits.length} hit${item.projectile.hits.length === 1 ? '' : 's'}, file ${item.projectile.id}`);
-  if (item.approximate) parts.push('delay read from the projectile file, may be off');
-  if (item.kind === 'move') {
-    const exit = item.event;
-    parts.push(exit.stages.map((target, index) => `${stageLabel(target)}${exit.chances?.[index] != null ? ` ${exit.chances[index]}%` : ''}`).join(' or '));
-  }
+  if (item.uncertain) parts.push('one of its timers could not be read, so its time may be off');
+  if (item.kind === 'move') parts.push(item.event.stages.map((_, index) => optionLabel(item.event, index)).join(' · '));
   return parts.join(' · ');
 }
 
 function renderEvents() {
   const body = $('events').tBodies[0];
-  body.innerHTML = state.items.map((item, index) => `
+  // Effects that deal no damage (statuses, the server's checks) are listed when "Other effects" is ticked.
+  const others = $('otherCheck').checked;
+  body.innerHTML = state.items.map((item, index) => (item.kind === 'other' && !others ? '' : `
     <tr data-index="${index}">
       <td>${item.time.toFixed(2)} s</td>
       <td><span class="kind" style="background:${COLORS[item.kind]}"></span>${escapeHtml(item.what)}</td>
       <td>${escapeHtml(describePlace(item))}</td>
       <td class="muted">${escapeHtml(details(item))}</td>
-    </tr>`).join('') || `<tr><td colspan="4" class="muted">${state.attack ? 'Nothing happens on this path that Arkive can read.' : ''}</td></tr>`;
+    </tr>`)).join('') || `<tr><td colspan="4" class="muted">${state.attack ? 'Nothing happens on this path that Arkive can read.' : ''}</td></tr>`;
   markEvents();
 }
 
@@ -358,7 +463,7 @@ function markEvents() {
     const item = state.items[Number(row.dataset.index)];
     if (!item) continue;
     row.classList.toggle('selected', item === state.selected);
-    row.classList.toggle('past', item.time + (item.duration ?? 0) < state.time - 0.6);
+    row.classList.toggle('past', item.time + (item.duration ?? 0) < state.time - FLASH);
   }
 }
 
@@ -403,19 +508,135 @@ function tick(now) {
 $('playButton').addEventListener('click', () => setPlaying(!state.playing));
 $('speedSelect').addEventListener('change', (event) => { state.speed = Number(event.target.value); });
 $('timeSlider').addEventListener('input', (event) => { state.time = Number(event.target.value); setPlaying(false); markEvents(); draw(); });
-for (const id of ['allCheck', 'warnCheck']) $(id).addEventListener('change', draw);
-$('otherCheck').addEventListener('change', () => { fitView(); draw(); });
+for (const id of ['allCheck', 'warnCheck']) $(id).addEventListener('change', () => { sync3d(true); draw(); });
+$('otherCheck').addEventListener('change', () => { fitView(); renderEvents(); sync3d(true); draw(); });
 document.addEventListener('keydown', (event) => {
-  if (event.code === 'Space' && event.target.tagName !== 'INPUT' && event.target.tagName !== 'SELECT' && state.attack) {
+  if (event.code === 'Space' && !['INPUT', 'SELECT', 'BUTTON'].includes(event.target.tagName) && state.attack) {
     event.preventDefault();
     setPlaying(!state.playing);
   }
 });
-$('show3dButton').addEventListener('click', () => {
-  if (!state.attack || !state.boss) return;
-  post({ type: 'show3d', actionFile: state.boss.actionFile, model: state.boss.model, skill: state.attack.id,
-    stages: state.path.map((step) => step.stage.index) });
-});
+
+// What the map and the 3D view draw for an item at a time: how strongly its area is filled and outlined, or null
+// when it does not show. Warnings show while they last; a hit shows faintly in the second before it lands, at full
+// while it lands (again and again for a lasting area) and fades after.
+function showing(item, time, all) {
+  const selected = item === state.selected;
+  if (item.kind === 'warn') {
+    if (!$('warnCheck').checked) return null;
+    const on = time >= item.time && time <= item.time + item.duration;
+    return all || on || selected ? { fill: on ? 0.14 : 0.04, line: on ? 0.95 : 0.4 } : null;
+  }
+  if (item.kind !== 'hit' && item.kind !== 'other') return null;
+  if (item.kind === 'other' && !$('otherCheck').checked) return null;
+  if (all) return { fill: 0.16, line: 0.8 };
+  const lands = item.duration ?? 0;
+  const age = time - item.time;
+  if (age >= -0.02 && age <= lands) return { fill: item.inFlight ? 0.3 : 0.4, line: 1 };
+  if (age > lands && age <= lands + FLASH) return { fill: 0.45 * (1 - (age - lands) / FLASH) + 0.05, line: 1 };
+  if (age < 0 && age > -1 && !item.inFlight) return { fill: 0, line: 0.35 * (1 + age) };
+  return selected ? { fill: 0.1, line: 0.8 } : null;
+}
+
+function ramp(fraction) {
+  const a = [245, 190, 40];
+  const b = [200, 30, 60];
+  return `#${a.map((value, index) => Math.round(value + (b[index] - value) * fraction).toString(16).padStart(2, '0')).join('')}`;
+}
+
+function colorOf(item, all) {
+  if (item.kind === 'warn') return COLORS.warn;
+  if (item.kind === 'other') return COLORS.other;
+  return all ? ramp(state.total > 0 ? Math.min(1, item.time / state.total) : 0) : COLORS.hit;
+}
+
+// ---- The 3D view ----
+
+// The model viewer's page runs in a frame of this page and talks to Arkive through it: its "ready" and "loaded" go
+// out as "viewer" messages, and Arkive's "viewer" messages are handed to the listeners it registered.
+const viewerListeners = [];
+window.arkiveEmbeddedHost = {
+  postMessage: (message) => { if (message?.type === 'ready' || message?.type === 'loaded') post({ type: 'viewer', message: { type: message.type } }); },
+  addEventListener: (type, listener) => { if (type === 'message') viewerListeners.push(listener); },
+};
+
+function setMode(mode) {
+  state.mode = mode;
+  $('view2dButton').classList.toggle('active', mode === '2d');
+  $('view3dButton').classList.toggle('active', mode === '3d');
+  $('map').hidden = mode === '3d';
+  $('view3d').hidden = mode !== '3d';
+  if (mode === '3d' && !view3d.frame) {
+    view3d.frame = document.createElement('iframe');
+    view3d.frame.title = '3D view';
+    view3d.frame.src = `index.html${location.search ? `${location.search}&` : '?'}embedded=1`;
+    $('view3d').append(view3d.frame);
+  }
+  if (mode === '2d') showViewStatus('', null);
+  request3d();
+  draw();
+}
+
+$('view2dButton').addEventListener('click', () => setMode('2d'));
+$('view3dButton').addEventListener('click', () => setMode('3d'));
+
+function showViewStatus(text, progress) {
+  $('viewStatus').hidden = !text || state.mode !== '3d';
+  $('viewStatusText').textContent = text ?? '';
+  const bar = $('viewProgress');
+  bar.hidden = progress === null;
+  if (progress === undefined || progress === null) bar.removeAttribute('value');
+  else bar.value = Math.max(0, Math.min(1, progress));
+}
+
+// Asks Arkive to load the boss's model and this path of the attack into the frame, once per boss, attack and path.
+function request3d() {
+  if (state.mode !== '3d' || !state.attack || !state.boss) return;
+  const steps = state.path.map((step) => ({ stage: step.stage.index, duration: +(step.end - step.start).toFixed(4) }));
+  const wanted = `${state.boss.actionFile}|${state.attack.id}|${steps.map((step) => `${step.stage}:${step.duration}`).join(',')}`;
+  if (wanted === view3d.wanted) return;
+  view3d.wanted = wanted;
+  view3d.request++;
+  showViewStatus('Preparing the 3D view…', undefined);
+  post({ type: 'view3d', request: view3d.request, actionFile: state.boss.actionFile, model: state.boss.model, skill: state.attack.id, steps });
+}
+
+const viewerWindow = () => view3d.frame?.contentWindow ?? null;
+
+// Looks at the boss from behind its right shoulder, far enough to see the attack's areas; once per attack.
+function frameCamera() {
+  const viewer = viewerWindow()?.arkiveViewer;
+  const key = `${state.boss?.actionFile}|${state.attack?.id}`;
+  if (!viewer || view3d.framed === key) return;
+  view3d.framed = key;
+  // The middle of what the areas cover (in metres; the game's forward is the view's x, its right the view's z), from
+  // far enough to see all of it in a wide, low view.
+  const { minX, maxX, minY, maxY } = state.view.bounds;
+  const middle = [(minX + maxX) / 200, (minY + maxY) / 200];
+  const reach = Math.max(4, Math.min(Math.hypot(maxX - minX, maxY - minY) / 200, 60));
+  viewer.controls.target.set(middle[0], 1, middle[1]);
+  viewer.camera.position.set(middle[0] - reach * 1.35, reach * 1.15, middle[1] + reach * 0.6);
+  viewer.camera.far = Math.max(viewer.camera.far, reach * 20);
+  viewer.camera.updateProjectionMatrix();
+  viewer.controls.update();
+  viewer.requestRender();
+}
+
+// Hands the frame the time to show and, when the path or what is shown changed, the areas to draw on its ground.
+function sync3d(areas) {
+  const external = viewerWindow()?.arkiveSkills?.external;
+  if (state.mode !== '3d' || !external || view3d.ready !== view3d.wanted || !state.attack) return;
+  if (areas) {
+    const all = $('allCheck').checked;
+    external.setGround(state.items.filter((item) => item.hit && item.frame && item.hit.area.shape !== 'none' &&
+      (item.kind === 'hit' || item.kind === 'warn' || item.kind === 'other') && (!item.inFlight || item.flight)).map((item) => ({
+      item, color: colorOf(item, all), shape: item.hit.area.shape, range: item.hit.area.range, inner: item.hit.area.inner, width: item.hit.area.angle,
+      x: item.frame.x, y: item.frame.y, angle: item.frame.angle,
+      flight: item.inFlight ? { ...item.flight, from: item.time } : null,
+    })), (entry, time) => showing(entry.item, time, $('allCheck').checked && !entry.flight));
+  }
+  external.setTime(state.time);
+}
 
 // ---- The map ----
 
@@ -424,15 +645,22 @@ const mapContext = map.getContext('2d');
 
 function fitView() {
   let extent = 1000;
+  // What the areas cover around the boss, for the 3D view's camera.
+  const bounds = { minX: -300, maxX: 300, minY: -300, maxY: 300 };
   for (const item of state.items) {
     // Other effects (server checks, often 30 m wide) are hidden unless asked for, so they do not set the zoom.
     if (!item.frame || item.inFlight || (item.kind === 'other' && !$('otherCheck').checked) || item.kind === 'summon') continue;
-    const reach = Math.hypot(item.frame.x, item.frame.y) + (item.hit?.area.shape === 'rectangle'
-      ? Math.hypot(item.hit.area.range, item.hit.area.angle / 2) : item.hit?.area.range ?? 0);
-    extent = Math.max(extent, Math.min(reach, 6000));
+    const size = Math.min(item.hit?.area.shape === 'rectangle' ? Math.hypot(item.hit.area.range, item.hit.area.angle / 2) : item.hit?.area.range ?? 0, 6000);
+    extent = Math.max(extent, Math.min(Math.hypot(item.frame.x, item.frame.y) + size, 6000));
+    bounds.minX = Math.min(bounds.minX, item.frame.x - size);
+    bounds.maxX = Math.max(bounds.maxX, item.frame.x + size);
+    bounds.minY = Math.min(bounds.minY, item.frame.y - size);
+    bounds.maxY = Math.max(bounds.maxY, item.frame.y + size);
   }
-  const width = map.clientWidth || 600;
-  const height = map.clientHeight || 400;
+  state.view.bounds = bounds;
+  const width = map.clientWidth || $('stage').clientWidth || 600;
+  const height = map.clientHeight || $('stage').clientHeight || 400;
+  state.view.extent = extent;
   state.view.scale = Math.min(width, height) / 2 / (extent * 1.1);
   state.view.panX = 0;
   state.view.panY = 0;
@@ -488,27 +716,38 @@ function rgba(hex, alpha) {
   return `rgba(${value >> 16 & 255}, ${value >> 8 & 255}, ${value & 255}, ${alpha})`;
 }
 
-function ramp(fraction) {
-  const a = [245, 190, 40];
-  const b = [200, 30, 60];
-  return `#${a.map((value, index) => Math.round(value + (b[index] - value) * fraction).toString(16).padStart(2, '0')).join('')}`;
-}
-
-function drawArea(context, item, color, fill, line, dashed) {
-  if (!item.hit || item.hit.area.shape === 'none' || item.inFlight) return;
-  trace(context, item.hit.area, item.frame);
-  context.setLineDash(dashed ? [8, 6] : item.hit.area.origin !== 0 ? [2, 4] : []);
-  if (fill > 0) {
-    context.fillStyle = rgba(color, fill);
+function drawArea(context, item, frame, color, look) {
+  if (!item.hit || item.hit.area.shape === 'none') return;
+  trace(context, item.hit.area, frame);
+  // Dashes mark a warning; dots mark something the server places (drawn around the boss).
+  context.setLineDash(item.kind === 'warn' ? [8, 6] : item.hit.area.origin !== 0 && !item.parent ? [2, 4] : []);
+  if (look.fill > 0) {
+    context.fillStyle = rgba(color, look.fill);
     context.fill('evenodd');
   }
-  context.strokeStyle = rgba(color, line);
+  context.strokeStyle = rgba(color, look.line);
   context.lineWidth = item === state.selected ? 3 : 1.5;
   context.stroke();
   context.setLineDash([]);
 }
 
 function draw() {
+  $('timeSlider').value = Math.min(state.time, state.total).toFixed(2);
+  $('timeText').textContent = `${state.time.toFixed(2)} s`;
+  const time = state.time;
+  const counter = state.items.find((item) => item.kind === 'counter' && time >= item.time && time <= item.time + item.duration);
+  const stagger = state.items.find((item) => item.kind === 'stagger' && time >= item.time && time <= item.time + item.duration);
+  const step = state.path.find((item) => time >= item.start && time < item.end) ?? state.path.at(-1);
+  $('mapNote').textContent = state.attack ? [
+    step ? `${step.stage.anim ?? step.stage.name}` : '',
+    counter ? 'COUNTER WINDOW' : '',
+    stagger ? 'STAGGER CHECK' : '',
+  ].filter(Boolean).join(' · ') : '';
+  drawTimeline();
+  if (state.mode === '3d') {
+    sync3d(false);
+    return;
+  }
   const ratio = window.devicePixelRatio || 1;
   const width = map.clientWidth;
   const height = map.clientHeight;
@@ -520,26 +759,14 @@ function draw() {
   context.setTransform(ratio, 0, 0, ratio, 0, 0);
   context.clearRect(0, 0, width, height);
   drawGrid(context, width, height);
-  const time = state.time;
   const all = $('allCheck').checked;
-  const warnings = $('warnCheck').checked;
-  const others = $('otherCheck').checked;
   for (const item of state.items) {
     const selected = item === state.selected;
-    if (item.kind === 'warn' && warnings) {
-      const showing = time >= item.time && time <= item.time + item.duration;
-      if (all || showing || selected) drawArea(context, item, COLORS.warn, showing ? 0.12 : 0.04, showing ? 0.95 : 0.4, true);
-    } else if (item.kind === 'hit' || (item.kind === 'other' && others)) {
-      const color = item.kind === 'other' ? COLORS.other : all ? ramp(state.total > 0 ? item.time / state.total : 0) : COLORS.hit;
-      const age = time - item.time;
-      if (all) drawArea(context, item, color, 0.16, 0.8, false);
-      else if (age >= -0.02 && age <= 0.6) drawArea(context, item, color, 0.45 * (1 - age / 0.6) + 0.1, 1, false);
-      else if (age < 0 && age > -1) drawArea(context, item, color, 0, 0.35 * (1 + age), false);
-      else if (selected) drawArea(context, item, color, 0.1, 0.8, false);
-    } else if (item.kind === 'proj') {
-      const showing = time >= item.time && time <= item.time + item.duration;
-      if (all || showing || selected) drawProjectile(context, item, showing || selected ? 1 : 0.5);
-    } else if (item.kind === 'summon' && (all || Math.abs(time - item.time) < 0.8 || selected)) {
+    if (item.kind === 'proj') {
+      const on = time >= item.time && time <= item.time + item.duration;
+      if (all || on || selected) drawProjectile(context, item, on || selected ? 1 : 0.5);
+    } else if (item.kind === 'summon') {
+      if (!(all || Math.abs(time - item.time) < 0.8 || selected)) continue;
       const [x, y] = toScreen(item.frame.x, item.frame.y);
       context.fillStyle = COLORS.summon;
       context.font = '12px Segoe UI';
@@ -547,20 +774,18 @@ function draw() {
       context.beginPath();
       context.arc(x, y, 4, 0, Math.PI * 2);
       context.fill();
+    } else if (item.inFlight) {
+      // A missile's hit travels with it; all at once, the whole way it sweeps shows.
+      if (!item.flight) continue;
+      const look = showing(item, time, false);
+      if (all) drawSweep(context, item);
+      else if (look) drawArea(context, item, flightFrame(item, time), colorOf(item, false), look);
+    } else {
+      const look = showing(item, time, all);
+      if (look) drawArea(context, item, item.frame, colorOf(item, all), look);
     }
   }
   drawBoss(context);
-  $('timeSlider').value = Math.min(time, state.total).toFixed(2);
-  $('timeText').textContent = `${time.toFixed(2)} s`;
-  const counter = state.items.find((item) => item.kind === 'counter' && time >= item.time && time <= item.time + item.duration);
-  const stagger = state.items.find((item) => item.kind === 'stagger' && time >= item.time && time <= item.time + item.duration);
-  const step = state.path.find((item) => time >= item.start && time < item.end) ?? state.path.at(-1);
-  $('mapNote').textContent = state.attack ? [
-    step ? `${step.stage.anim ?? step.stage.name}` : '',
-    counter ? 'COUNTER WINDOW' : '',
-    stagger ? 'STAGGER CHECK' : '',
-  ].filter(Boolean).join(' · ') : '';
-  drawTimeline();
 }
 
 function drawGrid(context, width, height) {
@@ -608,6 +833,7 @@ function drawBoss(context) {
   context.stroke();
 }
 
+// Where a projectile appears, and for a missile the way it flies: as far as its speed takes it while it lasts.
 function drawProjectile(context, item, alpha) {
   const [x, y] = toScreen(item.frame.x, item.frame.y);
   context.fillStyle = rgba(COLORS.proj, alpha);
@@ -616,16 +842,36 @@ function drawProjectile(context, item, alpha) {
   context.beginPath();
   context.arc(x, y, 5, 0, Math.PI * 2);
   context.fill();
-  // A missile flies off its way; how far is not read yet, so the arrow only shows where.
+  if (!item.projectile || item.projectile.kind === 'FixArea') return;
   const radians = item.frame.angle * Math.PI / 180;
-  const length = item.projectile?.kind === 'Missile' ? 600 : 150;
+  const length = item.flight ? item.flight.speed * item.flight.lifetime : 300;
   const [tx, ty] = toScreen(item.frame.x + Math.cos(radians) * length, item.frame.y + Math.sin(radians) * length);
-  context.setLineDash(item.projectile?.kind === 'Missile' ? [6, 4] : []);
+  context.setLineDash([6, 4]);
   context.beginPath();
   context.moveTo(x, y);
   context.lineTo(tx, ty);
   context.stroke();
   context.setLineDash([]);
+}
+
+// The strip a missile's hit sweeps along its flight: as wide as the hit, as long as the flight.
+function drawSweep(context, item) {
+  const radius = item.hit.area.range;
+  const radians = item.flight.angle * Math.PI / 180;
+  const forward = [Math.cos(radians), Math.sin(radians)];
+  const right = [-Math.sin(radians), Math.cos(radians)];
+  const length = item.flight.speed * item.flight.lifetime;
+  const corners = [[0, -radius], [length, -radius], [length, radius], [0, radius]].map(([along, across]) =>
+    toScreen(item.frame.x + forward[0] * along + right[0] * across, item.frame.y + forward[1] * along + right[1] * across));
+  context.beginPath();
+  corners.forEach(([x, y], index) => (index ? context.lineTo(x, y) : context.moveTo(x, y)));
+  context.closePath();
+  const color = colorOf(item, true);
+  context.fillStyle = rgba(color, 0.12);
+  context.fill();
+  context.strokeStyle = rgba(color, 0.6);
+  context.lineWidth = item === state.selected ? 3 : 1;
+  context.stroke();
 }
 
 let drag = null;
@@ -662,6 +908,9 @@ function timeToX(time) {
   return LEFT + (timeline.clientWidth - LEFT * 2) * (state.total > 0 ? time / state.total : 0);
 }
 
+// Whether an item shows as a bar on the timeline: something that lasts.
+const isBar = (item) => item.duration > 0 && item.kind !== 'proj' && !(item.inFlight && !item.lasting);
+
 function drawTimeline() {
   const ratio = window.devicePixelRatio || 1;
   const width = timeline.clientWidth;
@@ -692,13 +941,14 @@ function drawTimeline() {
     context.restore();
   });
   for (const item of state.items) {
+    if (item.kind === 'other' && !$('otherCheck').checked) continue;
     const y = top + LANES[item.kind] * lane + lane / 2;
     const x = timeToX(item.time);
     context.fillStyle = COLORS[item.kind];
     context.strokeStyle = COLORS[item.kind];
-    if (item.duration && item.kind !== 'proj') {
+    if (isBar(item)) {
       context.globalAlpha = 0.55;
-      context.fillRect(x, y - lane / 3, Math.max(2, timeToX(item.time + item.duration) - x), lane / 1.5);
+      context.fillRect(x, y - lane / 3, Math.max(2, timeToX(Math.min(item.time + item.duration, state.total)) - x), lane / 1.5);
       context.globalAlpha = 1;
     } else if (item.kind === 'move') {
       context.beginPath();
@@ -714,7 +964,7 @@ function drawTimeline() {
   // Seconds along the bottom, and where the play head is.
   context.fillStyle = styles.getPropertyValue('--muted');
   context.font = '10px Segoe UI';
-  const every = state.total > 12 ? 2 : state.total > 5 ? 1 : 0.5;
+  const every = state.total > 30 ? 5 : state.total > 12 ? 2 : state.total > 5 ? 1 : 0.5;
   for (let second = 0; second <= state.total; second += every) context.fillText(`${second}s`, timeToX(second) - 4, height - 2);
   const head = timeToX(state.time);
   context.strokeStyle = styles.getPropertyValue('--accent');
@@ -734,9 +984,10 @@ function itemAt(event) {
   let best = null;
   let distance = 8;
   for (const item of state.items) {
+    if (item.kind === 'other' && !$('otherCheck').checked) continue;
     const ix = timeToX(item.time);
     const iy = top + LANES[item.kind] * lane + lane / 2;
-    const inside = item.duration && item.kind !== 'proj' && x >= ix && x <= timeToX(item.time + item.duration) && Math.abs(y - iy) < lane / 2;
+    const inside = isBar(item) && x >= ix && x <= timeToX(item.time + item.duration) && Math.abs(y - iy) < lane / 2;
     const d = inside ? 0 : Math.hypot(x - ix, (y - iy) / 2);
     if (d < distance) {
       distance = d;

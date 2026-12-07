@@ -18,14 +18,31 @@ export function createSkillPreview(context) {
   const { world, $, post, requestRender, model, scene, socketOffset, animation, renderer, camera, ground } = context;
   const tab = document.querySelector('[data-tab="skills"]');
   const panel = $('tab-skills');
-  const ui = { offer: null, loadingOffer: false, classFile: '', skill: 0, branch: 0, effectSet: DEFAULT_SET, progress: null, stages: null, ground: true };
+  const ui = { offer: null, loadingOffer: false, classFile: '', skill: 0, branch: 0, effectSet: DEFAULT_SET, progress: null, ground: true };
   const assets = new EffectAssets();
   const player = { data: null, clips: new Map(), time: 0, playing: false, speed: 1, loop: true, effects: [], fired: new Set(), last: 0, stages: [], weapons: [],
     warm: null, frames: 0, sets: [], ground: null };
 
   // Whether the chosen effect set plays a notify.
   function plays(notify) { return !isOptional(notify.group) || notify.group.toLowerCase() === ui.effectSet; }
-  window.arkiveSkills = { ui, player };
+  // Another page (Boss Attacks, which shows the viewer in a frame) can drive the skill instead of the viewer's own
+  // clock: it sets the time to show, forwards or back, and the areas to draw on the ground with how each looks at a time.
+  const external = {
+    // In a frame, the page around the viewer drives from the start.
+    on: document.documentElement.classList.contains('embedded'),
+    time: 0,
+    setTime(time) {
+      external.on = true;
+      external.time = Math.max(0, time);
+    },
+    setGround(items, look) {
+      external.on = true;
+      buildGround(items.map((item) => ({ ...item, look })));
+      updateGround(external.time);
+      requestRender();
+    },
+  };
+  window.arkiveSkills = { ui, player, external };
 
   function render() {
     const offer = ui.offer;
@@ -57,7 +74,6 @@ export function createSkillPreview(context) {
         <label class="field"><input type="checkbox" id="skillLoop"${player.loop ? ' checked' : ''}> Loop</label>
         ${offer.npc ? `<label class="field" title="Draws where each hit lands on the ground, from the game's hit data: red when it hits, amber for the ground warnings before it."><input type="checkbox" id="skillGround"${ui.ground ? ' checked' : ''}> Hit areas</label>` : ''}
       </div>
-      ${ui.stages ? `<div class="muted">Playing the path chosen in Boss Attacks: stages ${ui.stages.map((index) => index + 1).join(' → ')}.</div>` : ''}
       ${player.sets.length > 1 ? `<label class="field">Effects <select id="skillSet">${player.sets.map((set) =>
         `<option value="${escapeHtml(set)}"${set === ui.effectSet ? ' selected' : ''}>${set === DEFAULT_SET ? 'Standard (FX-00)' : escapeHtml(set.toUpperCase())}</option>`).join('')}</select></label>` : ''}
       <div class="skill-row">
@@ -72,9 +88,9 @@ export function createSkillPreview(context) {
       <div id="skillTimeline" class="mono"></div>`;
     // Choosing another skill while one plays switches to it.
     const switchTo = () => { const playing = player.playing; render(); if (playing) { stop(); play(); } };
-    $('skillClass').addEventListener('change', (e) => { ui.classFile = e.target.value; ui.skill = 0; ui.branch = 0; ui.stages = null; switchTo(); });
-    $('skillSelect').addEventListener('change', (e) => { ui.skill = Number(e.target.value); ui.branch = 0; ui.stages = null; ui.effectSet = DEFAULT_SET; switchTo(); });
-    $('skillBranch')?.addEventListener('change', (e) => { ui.branch = Number(e.target.value); ui.stages = null; switchTo(); });
+    $('skillClass').addEventListener('change', (e) => { ui.classFile = e.target.value; ui.skill = 0; ui.branch = 0; switchTo(); });
+    $('skillSelect').addEventListener('change', (e) => { ui.skill = Number(e.target.value); ui.branch = 0; ui.effectSet = DEFAULT_SET; switchTo(); });
+    $('skillBranch')?.addEventListener('change', (e) => { ui.branch = Number(e.target.value); switchTo(); });
     $('skillGround')?.addEventListener('change', (e) => { ui.ground = e.target.checked; updateGround(player.time); requestRender(); });
     $('skillSpeed').addEventListener('change', (e) => { player.speed = Number(e.target.value); });
     $('skillLoop').addEventListener('change', (e) => { player.loop = e.target.checked; });
@@ -88,11 +104,11 @@ export function createSkillPreview(context) {
 
   function play() {
     // The skill already loaded plays again straight away.
-    const key = `${ui.classFile}|${ui.skill}|${ui.branch}|${ui.stages?.join(',') ?? ''}`;
+    const key = `${ui.classFile}|${ui.skill}|${ui.branch}`;
     if (player.data && player.loadedKey === key) { replay(); return; }
     player.pendingKey = key;
     progress('Preparing the skill…', 0);
-    post({ type: 'playSkill', classFile: ui.classFile, skill: ui.skill, branch: ui.branch, ...(ui.stages ? { stages: ui.stages } : {}) });
+    post({ type: 'playSkill', classFile: ui.classFile, skill: ui.skill, branch: ui.branch });
   }
 
   function status(text) { progress(text, null); }
@@ -227,7 +243,8 @@ export function createSkillPreview(context) {
       return { ...stage, begins };
     });
     player.length = at;
-    buildGround();
+    // Driven by another page, the areas are that page's to give.
+    if (!external.on) buildGround();
     const sets = new Set(data.stages.flatMap((stage) => stage.notifies.filter((notify) => isOptional(notify.group))
       .map((notify) => notify.group.toLowerCase())));
     if (sets.size) sets.add(DEFAULT_SET);
@@ -260,21 +277,20 @@ export function createSkillPreview(context) {
   // viewer's model is in metres with Unreal X along x and Unreal Y along z, so an area lies flat at the grid's height.
   const GROUND_COLORS = { hit: 0xe5484d, warning: 0xf5a524, other: 0x8e8ef0 };
 
-  function groundOutline(item) {
+  // An area's outline (and its hole's) around the point (x, y).
+  function groundOutline(item, x, y) {
     const steps = 48;
     const arc = (radius, from, to) => Array.from({ length: steps + 1 }, (_, i) => {
       const angle = (from + (to - from) * i / steps) * Math.PI / 180;
-      return new THREE.Vector2(item.x + radius * Math.cos(angle), item.y + radius * Math.sin(angle));
+      return new THREE.Vector2(x + radius * Math.cos(angle), y + radius * Math.sin(angle));
     });
     if (item.shape === 'circle' || (item.shape === 'fan' && item.width >= 359.5)) {
-      const outer = arc(item.range, 0, 360);
-      const inner = item.inner > 0 ? arc(item.inner, 360, 0) : null;
-      return { outer, inner };
+      return { outer: arc(item.range, 0, 360), inner: item.inner > 0 ? arc(item.inner, 360, 0) : null };
     }
     if (item.shape === 'fan') {
       const from = item.angle - item.width / 2;
       const to = item.angle + item.width / 2;
-      const inner = item.inner > 0 ? arc(item.inner, to, from) : [new THREE.Vector2(item.x, item.y)];
+      const inner = item.inner > 0 ? arc(item.inner, to, from) : [new THREE.Vector2(x, y)];
       return { outer: [...arc(item.range, from, to), ...inner], inner: null };
     }
     if (item.shape === 'rectangle') {
@@ -283,17 +299,18 @@ export function createSkillPreview(context) {
       const right = [-Math.sin(radians), Math.cos(radians)];
       const half = item.width / 2;
       return { outer: [[0, -half], [item.range, -half], [item.range, half], [0, half]].map(([along, across]) =>
-        new THREE.Vector2(item.x + forward[0] * along + right[0] * across, item.y + forward[1] * along + right[1] * across)), inner: null };
+        new THREE.Vector2(x + forward[0] * along + right[0] * across, y + forward[1] * along + right[1] * across)), inner: null };
     }
     return null;
   }
 
+  // A flying projectile's area is built around its own middle and moved along its flight as time passes.
   function groundMesh(item) {
-    const outline = groundOutline(item);
+    const outline = item.flight ? groundOutline(item, 0, 0) : groundOutline(item, item.x, item.y);
     if (!outline) return null;
     const shape = new THREE.Shape(outline.outer);
     if (outline.inner) shape.holes.push(new THREE.Path(outline.inner));
-    const color = GROUND_COLORS[item.kind] ?? GROUND_COLORS.other;
+    const color = item.color ? new THREE.Color(item.color) : new THREE.Color(GROUND_COLORS[item.kind] ?? GROUND_COLORS.other);
     const fill = new THREE.Mesh(new THREE.ShapeGeometry(shape, 1).rotateX(Math.PI / 2),
       new THREE.MeshBasicMaterial({ color, transparent: true, opacity: 0.3, depthWrite: false, side: THREE.DoubleSide }));
     const lines = [outline.outer, ...(outline.inner ? [outline.inner] : [])].map((points) => new THREE.LineLoop(
@@ -315,9 +332,12 @@ export function createSkillPreview(context) {
     player.ground = null;
   }
 
-  function buildGround() {
+  // The areas to draw: the played stages' own (each from its time for its length), or the ones another page hands
+  // over, each with a function saying how it looks at a time.
+  function buildGround(items) {
     clearGround();
-    const shapes = player.stages.flatMap((stage) => (stage.ground ?? []).map((item) => ({ ...item, at: stage.begins + item.start })));
+    const shapes = items ?? player.stages.flatMap((stage) => (stage.ground ?? []).map((item) =>
+      ({ ...item, from: stage.begins + item.start, to: stage.begins + item.start + item.duration })));
     if (!shapes.length) return;
     const group = new THREE.Group();
     world.add(group);
@@ -326,30 +346,34 @@ export function createSkillPreview(context) {
       const made = groundMesh(item);
       if (!made) continue;
       group.add(made.group);
-      player.ground.items.push({ ...made, kind: item.kind, from: item.at, to: item.at + item.duration });
+      player.ground.items.push({ ...item, ...made });
     }
   }
 
-  // Warnings show while they last; a hit shows faintly in the second before it lands, then fades once it has.
+  // The viewer's own look: warnings show while they last; a hit shows faintly in the second before it lands, then
+  // fades once it has.
+  function ownLook(item, t) {
+    if (!ui.ground) return null;
+    if (item.kind === 'warning') return t >= item.from && t <= item.to ? { fill: 0.25, line: 0.95 } : null;
+    if (t >= item.from - 1 && t < item.from) return { fill: 0, line: 0.5 * (1 - (item.from - t)) };
+    if (t >= item.from && t <= item.to) return { fill: 0.15 + 0.4 * (1 - (t - item.from) / Math.max(0.01, item.to - item.from)), line: 1 };
+    return null;
+  }
+
   function updateGround(t) {
     if (!player.ground) return;
     for (const item of player.ground.items) {
-      let fill = 0;
-      let line = 0;
-      if (ui.ground) {
-        if (item.kind === 'warning') {
-          if (t >= item.from && t <= item.to) { fill = 0.25; line = 0.95; }
-        } else if (t >= item.from - 1 && t < item.from) {
-          line = 0.5 * (1 - (item.from - t));
-        } else if (t >= item.from && t <= item.to) {
-          const fade = 1 - (t - item.from) / Math.max(0.01, item.to - item.from);
-          fill = 0.15 + 0.4 * fade;
-          line = 1;
-        }
+      const look = item.look ? item.look(item, t) : ownLook(item, t);
+      item.group.visible = !!look && look.line > 0;
+      if (!look) continue;
+      item.fill.material.opacity = look.fill;
+      for (const loop of item.lines) loop.material.opacity = look.line;
+      if (item.flight) {
+        const along = Math.max(0, Math.min(t - item.flight.from, item.flight.lifetime)) * item.flight.speed;
+        const radians = item.flight.angle * Math.PI / 180;
+        item.group.position.x = (item.x + Math.cos(radians) * along) * 0.01;
+        item.group.position.z = (item.y + Math.sin(radians) * along) * 0.01;
       }
-      item.group.visible = line > 0;
-      item.fill.material.opacity = fill;
-      for (const loop of item.lines) loop.material.opacity = line;
     }
   }
 
@@ -409,9 +433,21 @@ export function createSkillPreview(context) {
   function tick(now) {
     requestAnimationFrame(tick);
     if (!player.playing || !player.data) return;
-    const dt = player.last ? Math.min(0.05, (now - player.last) / 1000) * player.speed : 0;
+    let dt = player.last ? Math.min(0.05, (now - player.last) / 1000) * player.speed : 0;
     player.last = now;
-    player.time += dt;
+    if (external.on) {
+      // The other page's clock: small steps forward play on; a step back or a jump starts the effects over from
+      // there, without replaying the ones that began before it.
+      const step = external.time - player.time;
+      if (step < -1e-3 || step > 0.5) {
+        for (const { effect, anchor } of player.effects) { effect.dispose(); anchor.removeFromParent(); }
+        player.effects = [];
+        player.fired = new Set(player.stages.flatMap((stage, s) => stage.notifies
+          .map((notify, n) => (stage.begins + notify.start < external.time ? `${s}:${n}` : null)).filter(Boolean)));
+        dt = 0;
+      } else dt = Math.max(0, step);
+      player.time = external.time;
+    } else player.time += dt;
     const t = player.time;
     updateGround(t);
     if (t > player.length) {
@@ -455,7 +491,8 @@ export function createSkillPreview(context) {
     });
     // Looping, the skill starts again just after its last stage, as a player recasting it would; effects still
     // playing carry on and fade out. Without looping it stops once its effects have played out.
-    if (player.loop && t > player.length + 0.4) loopAgain();
+    if (external.on) { /* the other page loops and stops */ }
+    else if (player.loop && t > player.length + 0.4) loopAgain();
     else if (!player.loop && t > player.length + 0.25) {
       // The skill is over: its effects stop emitting and what they have already emitted lives out its life.
       for (const item of player.effects) if (item.effect.active) item.effect.deactivate();
@@ -471,23 +508,8 @@ export function createSkillPreview(context) {
         ui.offer = message;
         ui.loadingOffer = false;
         ui.classFile = message.defaultClass;
-        ui.stages = null;
         tab.hidden = false;
-        // Boss Attacks' Show in 3D: its attack, along the path chosen there, plays at once on the Skills tab.
-        const start = message.start;
-        const offered = start && message.classes.find((item) => item.file.toLowerCase() === start.classFile.toLowerCase());
-        if (offered) {
-          ui.classFile = offered.file;
-          ui.skill = start.skill;
-          ui.branch = 0;
-          ui.stages = start.stages?.length ? start.stages : null;
-          tab.click();
-        }
         render();
-        if (offered) {
-          if (offered.skills.some((item) => item.id === start.skill)) play();
-          else status("This attack is not among the model's skills the viewer can play (its animation is not in the model's animation sets).");
-        }
       } else if (message?.type === 'skillsLoading') {
         // A player body: the tab shows at once and fills in when the game's skill list has been read.
         ui.loadingOffer = true;

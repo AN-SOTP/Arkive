@@ -24,6 +24,7 @@ public sealed class BossAttackGameData : IDisposable
     private readonly Dictionary<long, BossHit?> _hits = [];
     private readonly Dictionary<long, BossProjectile?> _projectiles = [];
     private readonly Dictionary<int, (string, string)?> _decals = [];
+    private readonly Dictionary<string, IReadOnlyList<BossAttack>> _attacks = new(StringComparer.OrdinalIgnoreCase);
     private readonly string _data2;
     private SqliteConnection? _hitTable;
     private SqliteConnection? _decalTable;
@@ -158,6 +159,7 @@ public sealed class BossAttackGameData : IDisposable
         lock (_gate)
         {
             if (!_actions.TryGetValue(actionFile, out var entry)) return [];
+            if (_attacks.TryGetValue(actionFile, out var read)) return read;
             IReadOnlyList<SkillAction> actions;
             using (var stream = File.OpenRead(_data3))
                 actions = SkillActionReader.Read(LostArkDataArchive.Read(stream, entry));
@@ -182,7 +184,9 @@ public sealed class BossAttackGameData : IDisposable
                 }
             }
             LoadDecals(decalIds, cancellationToken);
-            return BossAttackReader.Read(actions, Hit, Decal, id => _projectiles.GetValueOrDefault(id));
+            // The last few bosses' attacks are kept: the viewer asks again for each attack it plays in 3D.
+            if (_attacks.Count >= 4) _attacks.Clear();
+            return _attacks[actionFile] = BossAttackReader.Read(actions, Hit, Decal, id => _projectiles.GetValueOrDefault(id));
         }
     }
 
@@ -200,7 +204,7 @@ public sealed class BossAttackGameData : IDisposable
             cancellationToken.ThrowIfCancellationRequested();
             using var command = _hitTable.CreateCommand();
             command.CommandText = "SELECT PrimaryKey, Key, ValueA, ValueB, AreaType, AreaRange, AreaRemoveRange, AreaAngle, AreaOffsetX, " +
-                                  "AreaOffsetY, AreaOffsetAngle, AreaOrigin, HitType FROM SkillEffect WHERE PrimaryKey IN (" +
+                                  "AreaOffsetY, AreaOffsetAngle, AreaOrigin, HitType, AreaOriginOption, AreaOriginOption1 FROM SkillEffect WHERE PrimaryKey IN (" +
                                   string.Join(',', batch) + ") ORDER BY PrimaryKey, SecondaryKey";
             using var reader = command.ExecuteReader();
             while (reader.Read())
@@ -213,13 +217,21 @@ public sealed class BossAttackGameData : IDisposable
                     1 or 2 => BossHitKind.Damage,
                     12 => BossHitKind.Projectile,
                     15 => BossHitKind.Summon,
+                    7 => BossHitKind.Status,
+                    8 => BossHitKind.StatusRemoved,
                     _ => BossHitKind.Other,
                 };
                 var shape = reader.GetInt32(4) is var type and >= 0 and <= 3 ? (BossAreaShape)type : BossAreaShape.None;
                 var area = new BossHitArea(shape, reader.GetFloat(5), reader.GetFloat(6), reader.GetFloat(7), reader.GetFloat(8),
-                    reader.GetFloat(9), reader.GetFloat(10), reader.GetInt32(11));
-                _hits[id] = new BossHit(id, key, kind, reader.GetInt64(2), kind is BossHitKind.Projectile or BossHitKind.Summon ? reader.GetInt64(2) : 0,
-                    area, reader.GetInt32(12));
+                    reader.GetFloat(9), reader.GetFloat(10), reader.GetInt32(11)) { OriginNear = reader.GetFloat(13), OriginFar = reader.GetFloat(14) };
+                // A row that takes a status off names it in its second value; the others name what they point at in the first.
+                var reference = kind switch
+                {
+                    BossHitKind.Projectile or BossHitKind.Summon or BossHitKind.Status => reader.GetInt64(2),
+                    BossHitKind.StatusRemoved => reader.GetInt64(3),
+                    _ => 0,
+                };
+                _hits[id] = new BossHit(id, key, kind, reader.GetInt64(2), reference, area, reader.GetInt32(12));
             }
         }
         foreach (var id in missing) _hits.TryAdd(id, null);

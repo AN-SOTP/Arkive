@@ -9,7 +9,7 @@ internal static class BossAttackSmokeTests
     public static IReadOnlyList<SmokeTestCase> Cases { get; } =
     [
         new("boss attacks read a monster action's hits, ground warnings and conditional stage moves", TestAttack),
-        new("boss attacks read a projectile's delayed hits and place them where the projectile lands", TestProjectile),
+        new("boss attacks read a projectile's timers, repeats and flight and place its hits where it lands", TestProjectile),
         new("boss attack titles put the developers' Korean names into English", TestTitles),
     ];
 
@@ -55,6 +55,8 @@ internal static class BossAttackSmokeTests
             .Text("CEFActionStage").Zeros(48).Text("Main").Floats(3.5f, 1).Zeros(40)
             .Notify("Anim", 0, 3.5f).Text("Anim").Zeros(8).Text("Att_Battle_6_01").Zeros(24)
             .Combat("Effect", 2.35f, 0.1f, 1, 1, 430630601)
+            // A hit the developers left a note on: the note comes before the notify's name.
+            .Notify("Effect", 1f, 0.1f).Wide("메모").Text("Notify").Ints(100, 1, 1, 430630605).Zeros(8)
             .Combat("MonsterMoveNextStageConditionChangeTarget", 3.2f, 0.1f, 100, 2, 1, 2)
             .Text("CEFActionStage").Zeros(48).Text("StageName").Floats(2.8f, 1).Zeros(40)
             .Notify("Anim", 0, 2.8f).Text("Anim").Zeros(8).Text("Att_Battle_6_02").Zeros(24)
@@ -63,10 +65,12 @@ internal static class BossAttackSmokeTests
             .Text("CEFActionStage").Zeros(48).Text("StageName").Floats(3.1f, 1).Zeros(40)
             .Notify("Anim", 0, 3.1f).Text("Anim").Zeros(8).Text("Att_Battle_6_03").Zeros(24)
             .Combat("Effect", 2f, 0.1f, 1, 1, 430630605)
+            // Moves back to the first stage when its hit lands, and otherwise stays (-1) until the stage ends.
+            .Combat("MonsterMoveNextStageConditionSkillEffectHit", 2.5f, 0.1f, 100, 2, 0, -1, 1, 430630605)
             .Bytes;
         var actions = SkillActionReader.Read(data);
         var notifies = actions.Single().Stages.SelectMany(stage => stage.Notifies).ToArray();
-        Assert(notifies.Count(notify => notify.SkillEffectId == 430630601) == 1 && notifies.Count(notify => notify.SkillEffectId == 430630605) == 1,
+        Assert(notifies.Count(notify => notify.SkillEffectId == 430630601) == 1 && notifies.Count(notify => notify.SkillEffectId == 430630605) == 2,
             "an Effect notify's hit was not read: " + string.Join(", ", notifies.Select(notify => $"{notify.Kind}:{notify.SkillEffectId}")));
         var decal = notifies.Single(notify => notify.Kind == "PlayDecalEffect").Decal;
         Assert(decal is { DecalId: 6002, SkillEffectId: 430630605 }, $"the ground warning was not read: {decal}");
@@ -76,8 +80,9 @@ internal static class BossAttackSmokeTests
         var attack = attacks.Single();
         Assert(attack is { Number: 6, Title: "No. 6 · forked cloak" }, $"the attack's title was not read: {attack.Title}");
         var first = attack.Stages[0];
-        Assert(first.Anim == "Att_Battle_6_01" && first.Events.Any(item => item is { Kind: "hit", Start: 2.35f, Hit.Id: 430630601 }),
-            "the first stage's hit was not listed");
+        Assert(first.Anim == "Att_Battle_6_01" && first.Events.Any(item => item is { Kind: "hit", Start: 2.35f, Hit.Id: 430630601 }) &&
+               first.Events.Any(item => item is { Kind: "hit", Start: 1f, Hit.Id: 430630605 }),
+            "the first stage's hits were not listed, the one with a note included");
         Assert(first.Exit is { Condition: "ChangeTarget", Stages: [1, 2] } && Math.Abs(first.End - 3.2f) < 1e-5,
             $"the first stage's split was not read: {first.Exit?.Condition} {string.Join(",", first.Exit?.Stages ?? [])}");
         var second = attack.Stages[1];
@@ -85,7 +90,8 @@ internal static class BossAttackSmokeTests
             "the ground warning was not listed with its shape");
         Assert(second.Exit is { Condition: "MultipleProbability", Stages: [0, 2], Chances: [30, 70] },
             $"a random split was not read: {string.Join(",", second.Exit?.Stages ?? [])} {string.Join(",", second.Exit?.Chances ?? [])}");
-        Assert(attack.Stages[2].Exit is null && attack.HitCount == 2, "the last stage should end the attack with its own hit");
+        Assert(attack.Stages[2].Exit is { Condition: "SkillEffectHit", Stages: [0, -1], Hit.Id: 430630605 } && attack.HitCount == 3,
+            $"a move that may stay in its stage was not read: {string.Join(",", attack.Stages[2].Exit?.Stages ?? [])}");
 
         var ground = BossAttackGround.Shapes(attack.Stages[1]);
         Assert(ground.Single() is { Kind: "warning", Angle: 67 }, "the warning's ground area was not placed");
@@ -93,22 +99,48 @@ internal static class BossAttackSmokeTests
 
     private static void TestProjectile()
     {
-        // A FixArea projectile: a timer, then a hit whose delay sits 64 bytes after the hit's class.
+        static int[] Hit(int index, int row, int flag) => [0, 0, 1, 1, 1, 1, 0, index, row, flag];
+        // A FixArea that lives 3 seconds: ten values, then its list of three actions. A timer plays its hit three
+        // times from 0.6 s, 0.4 s apart; a hit outside any timer lands at once; a second timer holds a hit and an
+        // action whose length Arkive does not know, so its own values are found by their shape.
         var data = new Writer()
-            .Text("CEFSequenceSummonsProjectileFixArea").Zeros(100)
+            .Text("CEFSequenceSummonsProjectileFixArea").Zeros(60)
+            .Floats(1, 25).Ints(0, 700, 700).Floats(3).Ints(0, 0, 0, 0)
+            .Ints(3)
             .Text("CEFSequenceSummonsActionTimer").Ints(1)
-            .Text("CEFSequenceSummonsActionSkillEffect").Ints(0, 1, 1, 1, 1, 0, 1, 0).Ints(430630312).Zeros(28).Floats(0.6f, 1).Zeros(8)
+            .Text("CEFSequenceSummonsActionSkillEffect").Ints(Hit(1, 430630312, 0))
+            .Ints(0, 1, 1, 1, 1, 0).Floats(0.6f).Ints(3).Floats(0.4f).Ints(0)
+            .Text("CEFSequenceSummonsActionSkillEffect").Ints(Hit(2, 430630601, 1))
+            .Text("CEFSequenceSummonsActionTimer").Ints(2)
+            .Text("CEFSequenceSummonsActionSkillEffect").Ints(Hit(3, 430630605, 0))
+            .Text("CEFSequenceSummonsActionCameraShake").Ints(0, 0, 1, 1, 1, 1, 0).Zeros(33)
+            .Ints(0, 1, 1, 1, 1, 0).Floats(1.5f).Ints(1).Floats(1).Ints(1)
+            .Zeros(16)
             .Bytes;
         var projectile = BossAttackReader.ReadProjectile(430630311, data, id => Hits.GetValueOrDefault(id));
-        Assert(projectile is { Kind: "FixArea", Delayed: true } && projectile.Hits.Single() is { Hit.Id: 430630312 } hit && Math.Abs(hit.Delay - 0.6f) < 1e-5,
-            $"the projectile's hit was not read: {projectile?.Kind} {string.Join(",", projectile?.Hits.Select(item => $"{item.Hit.Id}@{item.Delay}") ?? [])}");
+        var read = string.Join(", ", projectile?.Hits.Select(item => $"{item.Hit.Id}@{item.Delay}x{item.Repeats}/{item.Interval}") ?? []);
+        Assert(projectile is { Kind: "FixArea", Delayed: true, Certain: true, Speed: 0, Lifetime: 3 }, $"the projectile was not read: {projectile}");
+        Assert(read == "430630601@0x1/0, 430630312@0.6x3/0.4, 430630605@1.5x1/0", $"the projectile's hits were not read with their timers: {read}");
 
-        // Fired 5 m to the boss's right and facing right, its hit 2 m ahead of it lands 2 m further right.
+        // Placed 5 m to the boss's right and facing right, its hit 2 m ahead of it lands 2 m further right, and keeps
+        // landing for its repeats.
         var stage = new BossAttackStage(0, "Main", 3, "Att_Battle_3_02",
             [new BossAttackEvent("projectile", 1.35f, 0) { Hit = Hits[430630314], Projectile = projectile }]);
-        var landing = BossAttackGround.Shapes(stage).Single();
-        Assert(landing.Kind == "hit" && Math.Abs(landing.Start - 1.95f) < 1e-4 && Math.Abs(landing.X) < 1e-3 && Math.Abs(landing.Y - 700) < 1e-3,
-            $"the projectile's hit was not placed where it lands: {landing}");
+        var landing = BossAttackGround.Shapes(stage).Single(shape => shape.Area.Range == 100);
+        Assert(landing.Kind == "hit" && Math.Abs(landing.Start - 1.95f) < 1e-4 && Math.Abs(landing.X) < 1e-3 && Math.Abs(landing.Y - 700) < 1e-3 &&
+               Math.Abs(landing.Duration - (BossAttackGround.HitFlash + 0.8f)) < 1e-4,
+            $"the projectile's hit was not placed where and while it lands: {landing}");
+
+        // A missile gives its speed and how long it flies; its hit lands when it meets someone.
+        var missile = BossAttackReader.ReadProjectile(430630311, new Writer()
+            .Text("CEFSequenceSummonsProjectileMissile").Zeros(60)
+            .Floats(1, 50).Ints(300, 1000, 1000).Floats(5).Ints(1500, 0, 0, 0)
+            .Ints(1)
+            .Text("CEFSequenceSummonsActionSkillEffect").Ints(Hit(1, 430630312, 1))
+            .Zeros(16)
+            .Bytes, id => Hits.GetValueOrDefault(id));
+        Assert(missile is { Kind: "Missile", Speed: 1500, Lifetime: 5, Delayed: false } && missile.Hits.Single().Hit.Id == 430630312,
+            $"the missile was not read: {missile}");
     }
 
     private static void TestTitles()

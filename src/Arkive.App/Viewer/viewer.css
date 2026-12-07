@@ -121,3 +121,8 @@ details > div { padding: 2px 8px 8px; }
 #tab-skills #skillTimeline { margin-top: 8px; font-size: 11px; }
 #tab-skills .skill-progress { display: block; width: 100%; height: 8px; margin: 6px 0; accent-color: var(--accent, #4a8cff); }
 #tab-skills .skill-progress[hidden] { display: none; }
+
+/* In a frame of another page (Boss Attacks' 3D view): only the 3D view shows. */
+.embedded body { grid-template-rows: 1fr; }
+.embedded #toolbar, .embedded #panel, .embedded #statusbar, .embedded #hud { display: none; }
+.embedded main { grid-template-columns: 1fr; }
