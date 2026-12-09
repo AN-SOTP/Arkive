@@ -123,12 +123,12 @@ internal static class BossAttackSmokeTests
         Assert(projectile is { Kind: "FixArea", Delayed: true, Certain: true, Speed: 0, Lifetime: 3 }, $"the projectile was not read: {projectile}");
         Assert(read == "430630601@0x1/0, 430630312@0.6x3/0.4, 430630605@1.5x1/0", $"the projectile's hits were not read with their timers: {read}");
 
-        // Placed 5 m to the boss's right and facing right, its hit 2 m ahead of it lands 2 m further right, and keeps
-        // landing for its repeats.
+        // The projectile's row turns it right and puts it 5 m to its own right, which is behind the boss; its hit 2 m
+        // ahead of it lands 2 m to the boss's right of there, and keeps landing for its repeats.
         var stage = new BossAttackStage(0, "Main", 3, "Att_Battle_3_02",
             [new BossAttackEvent("projectile", 1.35f, 0) { Hit = Hits[430630314], Projectile = projectile }]);
         var landing = BossAttackGround.Shapes(stage).Single(shape => shape.Area.Range == 100);
-        Assert(landing.Kind == "hit" && Math.Abs(landing.Start - 1.95f) < 1e-4 && Math.Abs(landing.X) < 1e-3 && Math.Abs(landing.Y - 700) < 1e-3 &&
+        Assert(landing.Kind == "hit" && Math.Abs(landing.Start - 1.95f) < 1e-4 && Math.Abs(landing.X + 500) < 1e-2 && Math.Abs(landing.Y - 200) < 1e-2 && Math.Abs(landing.Angle - 90) < 1e-3 &&
                Math.Abs(landing.Duration - (BossAttackGround.HitFlash + 0.8f)) < 1e-4,
             $"the projectile's hit was not placed where and while it lands: {landing}");
 

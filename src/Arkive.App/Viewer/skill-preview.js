@@ -220,7 +220,7 @@ export function createSkillPreview(context) {
     const scale = new THREE.Vector3().setFromMatrixScale(parent.matrixWorld).x || 1;
     const units = 0.01 / scale;
     const effectScale = notify.scale ?? [1, 1, 1];
-    // The offset is in the socket's frame, in Unreal units; the effect's rotation turns it within that frame.
+    // The offset is in the socket's frame, in Unreal units.
     if (notify.offset) {
       const [x, y, z] = notify.offset;
       object.position.add(new THREE.Vector3(x, z, y).multiplyScalar(units).applyQuaternion(object.quaternion));
@@ -231,6 +231,9 @@ export function createSkillPreview(context) {
       const frame = parent.getWorldQuaternion(new THREE.Quaternion()).invert().multiply(root.getWorldQuaternion(new THREE.Quaternion()));
       object.position.add(new THREE.Vector3(x, z, y).multiplyScalar(units).applyQuaternion(frame));
     }
+    // The effect's own turn (pitch, yaw, roll in degrees) within that frame: a giant sword laid along the small one
+    // it grows from, a slash tipped over. The offsets above are not turned by it.
+    if (notify.rotation?.some((value) => value)) object.quaternion.multiply(rotator(notify.rotation, 360));
     object.scale.set(units * effectScale[0], units * effectScale[2], units * effectScale[1]);
     // An effect the skill does not attach (UE3's bAttach off: dust, decals, impacts) is only placed at its socket when
     // it starts and stays there in the world while the character and its weapon move on. Actions that do not say
@@ -571,16 +574,20 @@ export function createSkillPreview(context) {
     updateGround(-10);
     placeModel(null);
     if (flash) flash.visible = false;
+    for (const weapon of player.weapons) weapon.root.visible = true;
     animation.end();
     requestRender();
     render();
   }
 
-  // The parts with animations of their own play the one named like the stage's.
+  // The parts with animations of their own play the one named like the stage's. A part whose bone the body's
+  // animation has put away is not drawn.
   function poseWeapons(stage, local) {
     for (const weapon of player.weapons) {
       const clip = stage.anim ? weapon.clips?.get(stage.anim) : null;
       if (clip) animation.posePart(clip, clipTime(stage, clip, local));
+      const bone = weapon.root.parent;
+      weapon.root.visible = !(bone?.isBone && animation.parked?.(bone));
     }
   }
 

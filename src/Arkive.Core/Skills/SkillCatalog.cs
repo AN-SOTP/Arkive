@@ -19,12 +19,23 @@ public sealed record SkillBranch(string Name, IReadOnlyList<SkillActionStage> St
 public sealed partial class SkillCatalog
 {
     private readonly Dictionary<string, IReadOnlyList<SkillCatalogEntry>> _classes;
+    private readonly Dictionary<string, IReadOnlyList<SkillCatalogEntry>> _silent;
 
-    private SkillCatalog(Dictionary<string, IReadOnlyList<SkillCatalogEntry>> classes, IReadOnlyList<GameNpcAction> npcs)
+    private SkillCatalog(Dictionary<string, IReadOnlyList<SkillCatalogEntry>> classes, Dictionary<string, IReadOnlyList<SkillCatalogEntry>> silent,
+        IReadOnlyList<GameNpcAction> npcs)
     {
         _classes = classes;
+        _silent = silent;
         Npcs = npcs;
     }
+
+    /// <summary>
+    /// A skill of an action file by id: one of the listed skills, or one that plays an animation but starts no effect
+    /// (the opening of a boss's brawl), which the lists leave out. Null when the file has no such action.
+    /// </summary>
+    public SkillCatalogEntry? Find(string classFile, int skillId) =>
+        Skills(classFile).FirstOrDefault(skill => skill.Id == skillId) ??
+        (_silent.TryGetValue(classFile, out var silent) ? silent.FirstOrDefault(skill => skill.Id == skillId) : null);
 
     /// <summary>Every NPC's model and action file, from the game's NPC table (empty when it could not be read).</summary>
     public IReadOnlyList<GameNpcAction> Npcs { get; }
@@ -83,6 +94,7 @@ public sealed partial class SkillCatalog
             ? GameSkillNames.ReadWithNpcs(data2, language, true, cancellationToken)
             : (new Dictionary<long, GameSkillName>(), (IReadOnlyList<GameNpcAction>)[]);
         var classes = new Dictionary<string, IReadOnlyList<SkillCatalogEntry>>(StringComparer.OrdinalIgnoreCase);
+        var silent = new Dictionary<string, IReadOnlyList<SkillCatalogEntry>>(StringComparer.OrdinalIgnoreCase);
         using var stream = File.OpenRead(data3);
         foreach (var entry in SkillEffectNameSidecar.FindActionFiles(LostArkDataArchive.ReadEntries(stream, cancellationToken)))
         {
@@ -106,8 +118,15 @@ public sealed partial class SkillCatalog
                 .OrderBy(skill => skill.Name, StringComparer.OrdinalIgnoreCase)
                 .ToArray();
             if (skills.Length > 0) classes[file] = skills;
+            // The actions that play an animation without starting an effect: not listed, but playable when asked for.
+            var quiet = actions
+                .Where(action => action.Id >= 1000 && action.Notifies.Any(notify => notify.Kind == "Anim" && notify.Asset is not null) &&
+                                 !action.ParticleSystems.Any())
+                .Select(action => new SkillCatalogEntry(file, action.Id, names.TryGetValue(action.Id, out var name) ? name.Name : DevelopersName(action.Name, action.Id), 0, action))
+                .ToArray();
+            if (quiet.Length > 0) silent[file] = quiet;
         }
-        return new SkillCatalog(classes, npcs);
+        return new SkillCatalog(classes, silent, npcs);
     }
 
     /// <summary>

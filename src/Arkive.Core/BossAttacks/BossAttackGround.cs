@@ -42,12 +42,14 @@ public static class BossAttackGround
         return shapes.OrderBy(shape => shape.Start).ToArray();
     }
 
-    // The area's own offset turns with the frame it is placed in (the boss's, or a projectile's).
+    // The area turns by its own angle within the frame it is placed in (the boss's, or a projectile's), and its offset
+    // is along and across the way it then points: rows that share an offset and differ in angle make a ring around
+    // the boss, and a rectangle offset by half its length lies centred on it at any angle.
     private static BossGroundShape Place(string kind, float start, float duration, BossHitArea area, float x, float y, float angle)
     {
-        var radians = angle * MathF.PI / 180;
-        var (sin, cos) = MathF.SinCos(radians);
+        var facing = angle + area.OffsetAngle;
+        var (sin, cos) = MathF.SinCos(facing * MathF.PI / 180);
         return new BossGroundShape(kind, start, duration, area,
-            x + area.OffsetX * cos - area.OffsetY * sin, y + area.OffsetX * sin + area.OffsetY * cos, angle + area.OffsetAngle);
+            x + area.OffsetX * cos - area.OffsetY * sin, y + area.OffsetX * sin + area.OffsetY * cos, facing);
     }
 }

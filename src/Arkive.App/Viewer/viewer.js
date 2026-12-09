@@ -1276,6 +1276,7 @@ function rememberRestPose() {
   state.model?.traverse((object) => {
     if (object.isBone) animation.rest.push([object, object.quaternion.clone(), object.position.clone(), object.scale.clone()]);
   });
+  animation.restPlace = new Map(animation.rest.map(([bone, , position]) => [bone, position]));
   // Corrections per bone object, from the mesh's rest locals and UModel's rest locals (by bone name).
   const local = new Map(), umodel = new Map();
   for (const [bone, quaternion, position, scale] of animation.rest) {
@@ -1496,6 +1497,9 @@ const skillPreview = createSkillPreview({
     load: loadSkillClip,
     loadPart: loadPartClip,
     posePart: poseClip,
+    // True while an animation keeps a bone at its parent's very middle though the mesh binds it elsewhere: how the
+    // game's animations put away a part an attack does not use (a boss's coffin).
+    parked: (bone) => bone.position.lengthSq() < 1e-6 && (animation.restPlace?.get(bone)?.lengthSq() ?? 0) > 1e-4,
     begin() { skillAnimation.saved = { clip: animation.clip, playing: animation.playing, time: animation.time }; animation.playing = false; },
     pose(clip, time) { animation.clip = clip; poseAt(time); },
     end() {

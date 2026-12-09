@@ -26,7 +26,14 @@ internal static class SkillActionSmokeTests
         Text("Anim"); Zeros(8); Text("SK_NotosCrash_01"); Zeros(24);
         Text("CEFActionNotify_PlayParticleEffect"); Zeros(16); writer.Write(0.22f); writer.Write(0.22f); writer.Write(0f); Zeros(12);
         Text("Wing"); Text("FX-01"); Zeros(85); Text("CEFActionParticleData"); Zeros(36); Text("CEFParticleData"); Zeros(12);
-        Text("ParticleSystem'FX_PC_DDK_03.Group.Par_S_DDK_NotosCrash_Wing_01'"); Zeros(59); Text("B_Wing_Root"); Zeros(100);
+        Text("ParticleSystem'FX_PC_DDK_03.Group.Par_S_DDK_NotosCrash_Wing_01'"); Zeros(59); Text("B_Wing_Root");
+        // The effect's place: two 1.0s, an offset, a second offset (a height), a turn in whole rotation units, six
+        // unused floats and a scale.
+        Zeros(8); writer.Write(1f); writer.Write(1f);
+        writer.Write(10f); writer.Write(0f); writer.Write(5f);
+        writer.Write(0f); writer.Write(0f); writer.Write(150f);
+        writer.Write(49152); writer.Write(0); writer.Write(16384);
+        Zeros(24); writer.Write(1f); writer.Write(1f); writer.Write(2f); Zeros(12);
         Text("Color"); writer.Write(3); writer.Write(0f); writer.Write(0); writer.Write(4f); writer.Write(6f); writer.Write(10f); Zeros(32);
         Text("None"); writer.Write(0);
         Text("Lifetime"); writer.Write(1); writer.Write(0.4f); Zeros(48);
@@ -49,8 +56,13 @@ internal static class SkillActionSmokeTests
         Assert(effect.Parameters.Count == 2 && effect.Parameters[0] is { Name: "Color", IsVector: true, X: 4, Y: 6, Z: 10 } &&
                effect.Parameters[1] is { Name: "Lifetime", IsVector: false } && Math.Abs(effect.Parameters[1].Value - 0.4f) < 1e-6,
             "the effect's parameters were not read");
+        Assert(effect.Offset is [10, 0, 5] && effect.Lift is [0, 0, 150] && effect.Rotation is [270, 0, 90] && effect.Scale is [1, 1, 2],
+            "the effect's offset, height, turn or scale was not read: " +
+            $"offset={Show(effect.Offset)} lift={Show(effect.Lift)} rotation={Show(effect.Rotation)} scale={Show(effect.Scale)}");
         Assert(actions[0].ParticleSystems.SequenceEqual(["FX_PC_DDK_03.Par_S_DDK_NotosCrash_Wing_01"]), "the action's effects were not listed");
     }
+
+    private static string Show(float[]? values) => values is null ? "none" : string.Join(",", values);
 
     private static void TestBranches()
     {

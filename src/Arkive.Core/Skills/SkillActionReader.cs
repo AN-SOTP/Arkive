@@ -39,6 +39,13 @@ public sealed record SkillActionNotify(
     /// </summary>
     public float[]? Lift { get; init; }
 
+    /// <summary>
+    /// The turn the action gives an effect within its socket's (or the character's) frame, as pitch, yaw and roll in
+    /// degrees; null when it has none. The action stores it after the two offsets as three whole numbers in Unreal
+    /// rotation units (65536 a full turn): quarter and half turns mostly, and 10, 20, 30, 45 and 60 degrees.
+    /// </summary>
+    public float[]? Rotation { get; init; }
+
     /// <summary>An effect's scale, when the action sets one.</summary>
     public float[]? Scale { get; init; }
 
@@ -299,8 +306,9 @@ public static class SkillActionReader
     }
 
     // After an effect's path (and socket) come a few flags, two 1.0 floats, then its offset (3 floats), a second offset
-    // of three floats (only its Z is used, as a height), nine unused floats and its scale (3). The fields are not always 4-byte aligned, so
-    // the pair of 1.0s marks where they start.
+    // of three floats (only its Z is used, as a height), its turn (pitch, yaw and roll as whole numbers, 65536 a full
+    // turn), six unused floats and its scale (3). The fields are not always 4-byte aligned, so the pair of 1.0s marks
+    // where they start.
     private static SkillActionNotify WithTransform(ReadOnlySpan<byte> data, SkillActionNotify notify, int start)
     {
         ReadOnlySpan<byte> marker = [0, 0, 0x80, 0x3F, 0, 0, 0x80, 0x3F];
@@ -313,7 +321,11 @@ public static class SkillActionReader
         var scale = Vector(data, fields + 60);
         static bool Sane(float value) => value == 0 || Math.Abs(value) is > 1e-4f and < 1e5f;
         if (!offset.Concat(lift).All(Sane) || !scale.All(value => value is > 1e-3f and < 1e3f)) return notify;
-        return notify with { Offset = offset, Lift = lift, Scale = scale };
+        int[] turn = [Int(data, fields + 24, 0), Int(data, fields + 24, 1), Int(data, fields + 24, 2)];
+        var rotation = turn.Any(value => value != 0) && turn.All(value => Math.Abs(value) <= 2 * 65536)
+            ? turn.Select(value => value * 360f / 65536).ToArray()
+            : null;
+        return notify with { Offset = offset, Lift = lift, Rotation = rotation, Scale = scale };
     }
 
     private static float[] Vector(ReadOnlySpan<byte> data, int offset) =>

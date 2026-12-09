@@ -37,7 +37,8 @@ public static class EffectSkillTable
 {
     public const string Format = "arkive-effect-skills";
     // 2: an event's second offset is "lift" (a height); version 1 called it "rotation", which it is not.
-    public const int FormatVersion = 2;
+    // 3: "rotation" is back as the effect's real turn: pitch, yaw and roll in degrees, stored after the two offsets.
+    public const int FormatVersion = 3;
 
     /// <summary>The archive that holds the action files (EFGame\data3.lpk), or null when the game folder has none.</summary>
     public static string? FindArchive(ExportGame game)
@@ -190,6 +191,7 @@ public static class EffectSkillTable
         if (notify.Attach is { } attach) node["attach"] = attach;
         if (notify.Offset is { } offset) node["offset"] = EffectJson.Floats(offset);
         if (notify.Lift is { } lift) node["lift"] = EffectJson.Floats(lift);
+        if (notify.Rotation is { } rotation) node["rotation"] = EffectJson.Floats(rotation);
         if (notify.Scale is { } scale) node["scale"] = EffectJson.Floats(scale);
         if (notify.Parameters.Count > 0)
             node["parameters"] = new JsonArray(notify.Parameters.Select(parameter => (JsonNode?)EffectJson.Object(
@@ -204,7 +206,7 @@ public static class EffectSkillTable
         "A stage's duration is in seconds and rate is its play rate; an event's start and duration are seconds from the start of its stage (duration 0.0 is a one-off event).",
         "kind is the event's class without its prefix: PlayParticleEffect and PlayCameraParticleEffect play a particle system (system is package.object, without groups; camera is true for an effect drawn on the camera). For other kinds asset is the animation or sound event the event names, when it names one.",
         "group is the effect set an event belongs to (FX-00 is the set every character plays). socket is the socket or bone the effect is placed at; attach says whether it then follows the socket (true) or stays where it started (false).",
-        "offset is in Unreal units (1 unit is 1 cm) from the socket or the character, lift is a second offset in the same units, of which skills use only Z: a height added to the effect's place. scale is a factor per axis.",
+        "offset is in Unreal units (1 unit is 1 cm) from the socket or the character, lift is a second offset in the same units, of which skills use only Z: a height added to the effect's place. rotation (when the event has one) is the effect's turn within the socket's or the character's frame: pitch, yaw and roll in degrees. scale is a factor per axis.",
         "soundEvents lists the sound events (Wwise AkEvent objects, package.object) a skill plays through its AKEvent notifies and its projectiles; the file's own soundEvents lists them once for every skill. An AKEvent notify's asset is the same name, at the moment it plays.",
         "parameters are the named values the skill hands to the effect (Color, Size, Lifetime...); type 3 is a vector (read vector), other types are a single number (read value).",
         "projectiles (when present) are what a skill fires: each projectile's number, the skill's hits (skillEffects, rows of EFTable_SkillEffect whose Key is 12 and whose ValueA is the projectile) that fire it, the parts of its file in order, and the particle systems and sounds it plays. A skill's hits are matched by number (the skill's id times 100, or times 10, plus the hit), not by a link the action file stores; when a projectile is launched in a stage is not in these files.",

@@ -13,7 +13,8 @@ public enum BossAreaShape
 
 /// <summary>
 /// Where a hit lands, in game units (100 = 1 m) in the frame of whoever deals it: X forward, Y to the right, angles in
-/// degrees clockwise seen from above (90 is to the right).
+/// degrees clockwise seen from above (90 is to the right). The shape is turned by its angle first and its offset is
+/// then along and across the way it points.
 /// </summary>
 /// <param name="Range">A circle's or fan's radius, or a rectangle's length.</param>
 /// <param name="Inner">The radius of the hole a ring or a ring-shaped fan leaves around its centre.</param>

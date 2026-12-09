@@ -278,14 +278,17 @@ $('paths').addEventListener('change', (event) => {
 // A frame is where something stands: x forward and y right of the boss, facing `angle` degrees clockwise from its front.
 const BOSS = { x: 0, y: 0, angle: 0 };
 
+// An area turns by its own angle within the frame it is placed in, and its offset is along and across the way it
+// then points: rows that share an offset and differ in angle make a ring, and a rectangle offset by half its length
+// lies centred at any angle (a cross slash is two of them).
 function place(frame, area) {
-  const radians = frame.angle * Math.PI / 180;
-  const cos = Math.cos(radians);
-  const sin = Math.sin(radians);
+  const angle = frame.angle + area.offsetAngle;
+  const cos = Math.cos(angle * Math.PI / 180);
+  const sin = Math.sin(angle * Math.PI / 180);
   return {
     x: frame.x + area.offsetX * cos - area.offsetY * sin,
     y: frame.y + area.offsetX * sin + area.offsetY * cos,
-    angle: frame.angle + area.offsetAngle,
+    angle,
   };
 }
 

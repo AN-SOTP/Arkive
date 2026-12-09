@@ -205,8 +205,7 @@ public sealed class SkillPreviewService(
         void Mark(string step) { timings.Add($"{step} {watch.Elapsed.TotalSeconds:0.0}s"); watch.Restart(); }
         progress("Reading the skill…", 0.02);
         var catalog = await CatalogAsync() ?? throw new InvalidDataException("The game's skill data could not be read.");
-        var skill = catalog.Skills(classFile).FirstOrDefault(item => item.Id == skillId) ??
-                    throw new InvalidDataException("That skill is not in the game's data.");
+        var skill = catalog.Find(classFile, skillId) ?? throw new InvalidDataException("That skill is not in the game's data.");
         var branches = SkillCatalog.Branches(skill.Action);
         var branch = branches[Math.Clamp(branchIndex, 0, branches.Count - 1)];
         var root = libraryRoot() ?? throw new InvalidOperationException("Choose the game's Packages folder first.");
@@ -330,7 +329,7 @@ public sealed class SkillPreviewService(
                     .Select(notify => new
                     {
                         start = notify.Start, duration = notify.Duration, system = notify.Asset, socket = notify.Socket, group = notify.Group, attach = notify.Attach,
-                        offset = notify.Offset, lift = notify.Lift, scale = notify.Scale,
+                        offset = notify.Offset, lift = notify.Lift, rotation = notify.Rotation, scale = notify.Scale,
                         parameters = notify.Parameters.Select(parameter => new
                         {
                             name = parameter.Name, isVector = parameter.IsVector, value = parameter.Value,
