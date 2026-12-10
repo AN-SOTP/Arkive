@@ -104,6 +104,36 @@ public partial class MainWindow
             core.PostWebMessageAsJson(JsonSerializer.Serialize(message, BossAttackJson));
     }
 
+    // The page's own names for Arkive's colours: the theme's surfaces and text, and the accent, hover and selection
+    // colours the chosen header sets.
+    private static readonly (string Name, string Brush)[] BossAttackColours =
+    [
+        ("bg", "AppBackgroundBrush"), ("panel", "SurfaceBrush"), ("panel2", "SurfaceAltBrush"),
+        ("control", "ControlBackgroundBrush"), ("control-hover", "ControlHoverBrush"), ("control-pressed", "ControlPressedBrush"),
+        ("line", "BorderBrush"), ("line-strong", "BorderStrongBrush"),
+        ("text", "TextPrimaryBrush"), ("muted", "TextSecondaryBrush"),
+        ("accent", "AccentBrush"), ("accent-hover", "AccentHoverBrush"), ("accent-pressed", "AccentPressedBrush"),
+        ("accent-text", "AccentTextBrush"), ("sel", "SelectionBrush"), ("sel-text", "SelectionTextBrush"),
+    ];
+
+    /// <summary>
+    /// Hands the page Arkive's colours as they are now, so its buttons, highlights and selections look like the rest
+    /// of the window; sent when the page loads and again whenever the theme or the header changes.
+    /// </summary>
+    private void PostBossAttacksTheme()
+    {
+        var colours = new Dictionary<string, string>();
+        foreach (var (name, key) in BossAttackColours)
+        {
+            if (Application.Current.TryFindResource(key) is not System.Windows.Media.SolidColorBrush { Color: var colour }) continue;
+            colours[name] = colour.A == 255
+                ? $"#{colour.R:x2}{colour.G:x2}{colour.B:x2}"
+                : FormattableString.Invariant($"rgba({colour.R}, {colour.G}, {colour.B}, {colour.A / 255.0:0.###})");
+        }
+        var light = _effectiveAppearanceTheme.Equals("Light", StringComparison.OrdinalIgnoreCase);
+        PostBossAttacks(new { type = "theme", theme = light ? "light" : "dark", colours });
+    }
+
     // A message for the model viewer's page in the 3D view's frame, already written as JSON.
     private void PostBossViewer(string messageJson)
     {
@@ -129,6 +159,7 @@ public partial class MainWindow
                     _bossViewerReady = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
                     _bossViewerModel = null;
                     _bossViewerSkillScene = null;
+                    PostBossAttacksTheme();
                     await SendBossesAsync();
                     break;
                 case "attacks":

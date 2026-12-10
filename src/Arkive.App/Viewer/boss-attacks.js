@@ -53,8 +53,13 @@ const conditionText = (name) => CONDITIONS[name]?.text ?? name;
 window.chrome?.webview?.addEventListener('message', (event) => {
   const message = event.data;
   switch (message.type) {
+    case 'theme':
+      // Arkive's own colours: the theme's surfaces and text, and the accent and selection the chosen header sets.
+      document.documentElement.dataset.theme = message.theme === 'light' ? 'light' : 'dark';
+      for (const [name, colour] of Object.entries(message.colours ?? {})) document.documentElement.style.setProperty(`--${name}`, colour);
+      draw();
+      break;
     case 'bosses':
-      document.documentElement.dataset.theme = (message.theme ?? '').toLowerCase() === 'light' ? 'light' : 'dark';
       state.bosses = message.bosses ?? [];
       renderBosses();
       setStatus('');
@@ -881,8 +886,10 @@ function drawBoss(context, flash) {
     context.arc(x, y, 46, 0, Math.PI * 2);
     context.fill();
   }
-  context.fillStyle = flash ?? '#4c9aff';
-  context.strokeStyle = '#ffffff';
+  // The boss's own marker is drawn in the text colour, so it stands apart from the hit areas under any header.
+  const styles = getComputedStyle(document.documentElement);
+  context.fillStyle = flash ?? styles.getPropertyValue('--text').trim();
+  context.strokeStyle = styles.getPropertyValue('--bg').trim();
   context.lineWidth = 1.5;
   context.beginPath();
   context.moveTo(x, y - 16);

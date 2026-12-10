@@ -11,5 +11,6 @@ public partial class MainWindow : Window
         BannerBackdropArtworkBrush.ImageSource = image;
         BannerArtworkBrush.ImageSource = image;
         BannerArtworkBrush.Viewbox = artwork.Viewbox;
+        PostBossAttacksTheme();
     }
 }
