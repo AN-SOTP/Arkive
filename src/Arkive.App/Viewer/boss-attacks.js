@@ -16,6 +16,9 @@ const state = {
   time: 0, playing: false, speed: 1, last: 0, selected: null,
   view: { scale: 0.1, panX: 0, panY: 0, fitted: false, extent: 1000, bounds: { minX: 0, maxX: 0, minY: 0, maxY: 0 } },
   mode: '2d',
+  // The game mode the warnings are shown for: null for every mode, a mode's number, or 'other' for a mode no
+  // warning's list names.
+  gameMode: null,
 };
 
 // The 3D view: the frame, the request it last made of Arkive and what Arkive has loaded into it.
@@ -136,21 +139,36 @@ $('bossList').addEventListener('click', (event) => {
   post({ type: 'attacks', actionFile: boss.actionFile });
 });
 
+// ---- Game modes ----
+// A warning can be listed for some game modes only. The files number the modes; the names come from what the game
+// shows: warnings listed 0 and 4 show in Normal and in Solo / Matchmaking and not in Hard or Nightmare, and raids
+// that gained a Solo mode later list 4 alone. 1 is read as Hard. Nightmare's number is not known.
+const MODE_NAMES = { 0: 'Normal', 1: 'Hard', 4: 'Solo' };
+const modeName = (mode) => MODE_NAMES[mode] ?? `mode ${mode}`;
+const modeList = (modes) => modes.map(modeName).join(modes.length === 2 ? ' and ' : ', ');
+const pickedModeName = () => (state.gameMode === 'other' ? 'Nightmare' : state.gameMode === 4 ? 'Solo / Matchmaking' : modeName(state.gameMode));
+// Whether something listed for `modes` (null: every mode) shows in the picked game mode.
+const inMode = (modes) => !modes || state.gameMode === null || modes.includes(state.gameMode);
+
 // Whether the game draws a ground warning for the hits an attack's boss deals itself: none of them, some, all but
-// only in the game modes the warnings are listed for, or all. Null for an attack with no such hits.
-const modeList = (modes) => `game mode${modes.length === 1 ? '' : 's'} ${modes.join(', ')}`;
+// only in the game modes the warnings are listed for, or all. With a game mode picked, as that mode draws them.
+// Null for an attack with no such hits.
 function warningState(attack) {
   if (!attack.directHits) return null;
-  const covered = attack.warnedHits + attack.modeWarnedHits;
-  if (covered === 0) return { kind: 'none', text: 'no warning', tip: `None of its ${attack.directHits} own hits has a ground warning.` };
-  if (covered < attack.directHits) {
-    return { kind: 'part', text: `${covered} of ${attack.directHits} warned`, tip: `${attack.directHits - covered} of its ${attack.directHits} own hits have no ground warning.` };
+  const mode = state.gameMode;
+  const hits = attack.stages.flatMap((stage) => stage.events).filter((event) => event.warned === true || event.warned === false);
+  const covered = hits.filter((event) => event.warned && inMode(event.modes)).length;
+  const where = mode === null ? '' : ` in ${pickedModeName()}`;
+  if (covered === 0) return { kind: 'none', text: `no warning${where}`, tip: `None of its ${hits.length} own hits has a ground warning${where}.` };
+  if (covered < hits.length) {
+    return { kind: 'part', text: `${covered} of ${hits.length} warned`, tip: `${hits.length - covered} of its ${hits.length} own hits have no ground warning${where}.` };
   }
-  if (attack.modeWarnedHits > 0) {
-    return { kind: 'modes', text: `modes ${attack.warningModes.join(', ')} only`,
-      tip: `Every hit has a ground warning, but ${attack.modeWarnedHits} of them only in ${modeList(attack.warningModes)}. The game files number the modes without naming them.` };
+  const limited = hits.filter((event) => event.modes).length;
+  if (mode === null && limited > 0) {
+    return { kind: 'modes', text: `${attack.warningModes.map(modeName).join(', ')} only`,
+      tip: `Every hit has a ground warning, but ${limited} of them only in ${modeList(attack.warningModes)}.` };
   }
-  return { kind: 'full', text: 'warned', tip: 'Every one of its own hits has a ground warning, in every game mode.' };
+  return { kind: 'full', text: 'warned', tip: `Every one of its own hits has a ground warning${mode === null ? ', in every game mode' : where}.` };
 }
 
 function renderAttacks() {
@@ -162,7 +180,7 @@ function renderAttacks() {
   $('warningFilter').hidden = state.attacks.length === 0;
   const unwarned = state.attacks.filter((attack) => ['none', 'part'].includes(warningState(attack)?.kind)).length;
   $('attackHeader').textContent = state.attacks.length
-    ? `${state.attacks.length} attacks of ${state.boss.name}; ${unwarned} have hits with no ground warning. Names are the developers' own, put into English word by word.`
+    ? `${state.attacks.length} attacks of ${state.boss.name}; ${unwarned} have hits with no ground warning${state.gameMode === null ? '' : ` in ${pickedModeName()}`}. Names are the developers' own, put into English word by word.`
     : `${state.boss?.name ?? 'This boss'} has no attacks in its action file.`;
   $('attackList').innerHTML = shown.map((attack) => {
     const warning = warningState(attack);
@@ -177,6 +195,18 @@ function renderAttacks() {
 
 $('attackSearch').addEventListener('input', renderAttacks);
 $('warningFilter').addEventListener('change', renderAttacks);
+$('modeSelect').addEventListener('change', () => {
+  const value = $('modeSelect').value;
+  state.gameMode = value === '' ? null : value === 'other' ? 'other' : Number(value);
+  renderAttacks();
+  renderEvents();
+  sync3d(true);
+  draw();
+});
+
+// Items the lists and views leave out: effects that deal no damage unless asked for, and warnings the picked game
+// mode does not show.
+const hidden = (item) => (item.kind === 'other' && !$('otherCheck').checked) || (item.kind === 'warn' && !inMode(item.event?.modes));
 $('attackList').addEventListener('click', (event) => {
   const row = event.target.closest('.row[data-id]');
   if (!row) return;
@@ -476,7 +506,11 @@ function details(item) {
   } else if (item.duration) parts.push(`${item.duration.toFixed(2)} s`);
   // The boss's own hits: whether the game draws a ground warning for them.
   if (item.kind === 'hit' && item.event?.warned === false) parts.push('no ground warning');
-  if (item.kind === 'hit' && item.event?.warned === true) parts.push(item.event.modes ? `warned in ${modeList(item.event.modes)} only` : 'has a ground warning');
+  if (item.kind === 'hit' && item.event?.warned === true) {
+    parts.push(!item.event.modes ? 'has a ground warning'
+      : state.gameMode === null ? `warned in ${modeList(item.event.modes)} only`
+        : inMode(item.event.modes) ? 'has a ground warning' : `no ground warning in ${pickedModeName()}`);
+  }
   if (item.kind === 'warn' && item.event?.modes) parts.push(`shown in ${modeList(item.event.modes)} only`);
   if (item.event?.decal && item.kind === 'warn') {
     parts.push(`${{ Circle: 'circle', Donut: 'ring', FanShape: 'fan', Ractangle: 'rectangle', Ractangle2: 'rectangle', Arrow: 'arrow' }[item.event.decal] ?? item.event.decal} decal`);
@@ -488,9 +522,9 @@ function details(item) {
 
 function renderEvents() {
   const body = $('events').tBodies[0];
-  // Effects that deal no damage (statuses, the server's checks) are listed when "Other effects" is ticked.
-  const others = $('otherCheck').checked;
-  body.innerHTML = state.items.map((item, index) => (item.kind === 'other' && !others ? '' : `
+  // Effects that deal no damage (statuses, the server's checks) are listed when "Other effects" is ticked, and
+  // warnings only when the picked game mode shows them.
+  body.innerHTML = state.items.map((item, index) => (hidden(item) ? '' : `
     <tr data-index="${index}">
       <td>${item.time.toFixed(2)} s</td>
       <td><span class="kind" style="background:${item.guard ? COLORS.guard : COLORS[item.kind]}"></span>${escapeHtml(item.what)}</td>
@@ -565,7 +599,7 @@ document.addEventListener('keydown', (event) => {
 function showing(item, time, all) {
   const selected = item === state.selected;
   if (item.kind === 'warn') {
-    if (!$('warnCheck').checked) return null;
+    if (!$('warnCheck').checked || hidden(item)) return null;
     const on = time >= item.time && time <= item.time + item.duration;
     // As in game, a warning fills up from where it starts until it is over, which is when its hit lands.
     if (on && !all) return { fill: 0.08, line: 0.95, grow: Math.min(1, (time - item.time) / Math.max(0.05, item.duration)) };
@@ -714,7 +748,7 @@ function fitView() {
   const bounds = { minX: -300, maxX: 300, minY: -300, maxY: 300 };
   for (const item of state.items) {
     // Other effects (server checks, often 30 m wide) are hidden unless asked for, so they do not set the zoom.
-    if (!item.frame || item.inFlight || (item.kind === 'other' && !$('otherCheck').checked) || item.kind === 'summon') continue;
+    if (!item.frame || item.inFlight || hidden(item) || item.kind === 'summon') continue;
     const size = Math.min(item.hit?.area.shape === 'rectangle' ? Math.hypot(item.hit.area.range, item.hit.area.angle / 2) : item.hit?.area.range ?? 0, 6000);
     extent = Math.max(extent, Math.min(Math.hypot(item.frame.x, item.frame.y) + size, 6000));
     bounds.minX = Math.min(bounds.minX, item.frame.x - size);
@@ -868,7 +902,7 @@ function draw() {
 function flashAt(time) {
   const within = (item) => time >= item.time && time <= item.time + item.duration;
   if (state.items.some((item) => item.kind === 'counter' && within(item))) return COLORS.counter;
-  if ($('warnCheck').checked && state.items.some((item) => item.guard && within(item))) return COLORS.guard;
+  if ($('warnCheck').checked && state.items.some((item) => item.guard && !hidden(item) && within(item))) return COLORS.guard;
   return null;
 }
 
@@ -1038,7 +1072,7 @@ function drawTimeline() {
     context.restore();
   });
   for (const item of state.items) {
-    if (item.kind === 'other' && !$('otherCheck').checked) continue;
+    if (hidden(item)) continue;
     const y = top + LANES[item.kind] * lane + lane / 2;
     const x = timeToX(item.time);
     context.fillStyle = item.guard ? COLORS.guard : COLORS[item.kind];
@@ -1081,7 +1115,7 @@ function itemAt(event) {
   let best = null;
   let distance = 8;
   for (const item of state.items) {
-    if (item.kind === 'other' && !$('otherCheck').checked) continue;
+    if (hidden(item)) continue;
     const ix = timeToX(item.time);
     const iy = top + LANES[item.kind] * lane + lane / 2;
     const inside = isBar(item) && x >= ix && x <= timeToX(item.time + item.duration) && Math.abs(y - iy) < lane / 2;

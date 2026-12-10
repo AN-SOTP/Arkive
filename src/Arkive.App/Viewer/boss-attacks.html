@@ -39,6 +39,15 @@
         <label>Speed <select id="speedSelect"><option value="0.25">¼×</option><option value="0.5">½×</option><option value="1" selected>1×</option><option value="2">2×</option></select></label>
         <label title="Draw every hit of the path at once, coloured by when it lands"><input type="checkbox" id="allCheck" /> All hits</label>
         <label title="Draw the ground warnings the boss shows before it hits"><input type="checkbox" id="warnCheck" checked /> Warnings</label>
+        <label title="Some warnings are only listed for some game modes. Pick a mode to see the attack, and the tags in the attack list, as that mode draws it. The files number the modes: 0 and 4 are Normal and Solo / Matchmaking, 1 is read as Hard, and Nightmare is drawn as a mode no list names.">as in
+          <select id="modeSelect">
+            <option value="">every mode</option>
+            <option value="0">Normal</option>
+            <option value="4">Solo / Matchmaking</option>
+            <option value="1">Hard</option>
+            <option value="other">Nightmare</option>
+          </select>
+        </label>
         <label title="List and draw what deals no damage: statuses put on or taken off, marks and the checks the server makes"><input type="checkbox" id="otherCheck" /> Other effects</label>
       </div>
     </header>
