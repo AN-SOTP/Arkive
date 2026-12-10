@@ -142,7 +142,8 @@ $('bossList').addEventListener('click', (event) => {
 // ---- Game modes ----
 // A warning can be listed for some game modes only. The files number the modes; the names come from what the game
 // shows: warnings listed 0 and 4 show in Normal and in Solo / Matchmaking and not in Hard or Nightmare, and raids
-// that gained a Solo mode later list 4 alone. 1 is read as Hard. Nightmare's number is not known.
+// that gained a Solo mode later list 4 alone. Warnings listed 0, 4 and 1 show everywhere but in Nightmare, so 1 is
+// Hard. Nightmare's number is not known.
 const MODE_NAMES = { 0: 'Normal', 1: 'Hard', 4: 'Solo' };
 const modeName = (mode) => MODE_NAMES[mode] ?? `mode ${mode}`;
 const modeList = (modes) => modes.map(modeName).join(modes.length === 2 ? ' and ' : ', ');
