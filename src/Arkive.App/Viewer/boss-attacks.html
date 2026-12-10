@@ -14,6 +14,13 @@
     <div id="attackHeader" class="muted">Pick a boss to see its attacks.</div>
     <div id="status" class="muted" hidden></div>
     <input id="attackSearch" type="search" placeholder="Filter attacks" hidden />
+    <select id="warningFilter" hidden title="Which of an attack's own hits the game draws a ground warning for, read from the game data. What a projectile hits is not counted: the server places it.">
+      <option value="">All attacks</option>
+      <option value="none">Hits with no ground warning</option>
+      <option value="part">Some hits without a warning</option>
+      <option value="modes">Warned only in some game modes</option>
+      <option value="full">Every hit warned</option>
+    </select>
     <div id="attackList" class="list" role="listbox" aria-label="Attacks"></div>
   </aside>
   <div id="splitSide" class="split along" title="Drag to resize the lists"></div>

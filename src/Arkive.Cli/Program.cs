@@ -381,7 +381,8 @@ static int Run(string[] arguments)
                 json),
             "skill-actions" => SkillActions(target, ReadTextOption(arguments, "--class"), ReadIntegerOption(arguments, "--skill"), json),
             BossAttacksCommand.Name => BossAttacksCommand.Run(target, ReadTextOption(arguments, "--class"), ReadTextOption(arguments, "--cache"),
-                ReadTextOption(arguments, "--out"), arguments.Contains("--check", StringComparer.OrdinalIgnoreCase)),
+                ReadTextOption(arguments, "--out"), arguments.Contains("--check", StringComparer.OrdinalIgnoreCase),
+                arguments.Contains("--warnings", StringComparer.OrdinalIgnoreCase)),
             "arkive-apply" => ArkiveApply(
                 target, arguments.Contains("--confirm", StringComparer.OrdinalIgnoreCase), json),
             "arkive-update" => ArkiveUpdate(target, ReadTextOption(arguments, "--mod"), json),

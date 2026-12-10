@@ -21,7 +21,7 @@ public static class BossAttackReader
         foreach (var action in actions)
         {
             if (action.Id < 1000 || !action.Notifies.Any(notify => notify.Kind == "Anim" && notify.Asset is not null)) continue;
-            var stages = action.Stages.Select((stage, index) => ReadStage(stage, index, action.Stages.Count, hits, decals, projectiles)).ToArray();
+            var stages = WithWarnings(action.Stages.Select((stage, index) => ReadStage(stage, index, action.Stages.Count, hits, decals, projectiles)).ToArray());
             var (title, number) = BossAttackTitles.Read(action.Name);
             attacks.Add(new BossAttack(action.Id, action.Name, title, number, stages));
         }
@@ -43,6 +43,28 @@ public static class BossAttackReader
             }
         }
         return (hits, decals);
+    }
+
+    // Marks each hit the boss deals itself with whether one of the attack's warnings draws it. A warning names the row
+    // whose area it draws: the hit's own, or one made for the decal with the same shape, size and place. Warnings and
+    // hits are matched across the whole attack, since a warning often shows in the stage before its hit.
+    private static BossAttackStage[] WithWarnings(BossAttackStage[] stages)
+    {
+        var warnings = stages.SelectMany(stage => stage.Events).Where(item => item.Kind == "warning" && item.Hit is not null).ToArray();
+        return stages.Select(stage => stage with
+        {
+            Events = stage.Events.Select(item =>
+            {
+                if (item.Kind != "hit" || item.Hit is not { Kind: BossHitKind.Damage, Area.Shape: not BossAreaShape.None } hit) return item;
+                var drawing = warnings.Where(warning => warning.Hit!.Id == hit.Id || warning.Hit.Area == hit.Area).ToArray();
+                if (drawing.Length == 0) return item with { Warned = false };
+                return item with
+                {
+                    Warned = true,
+                    Modes = drawing.Any(warning => warning.Modes is null) ? null : drawing.SelectMany(warning => warning.Modes!).Distinct().Order().ToArray(),
+                };
+            }).ToArray(),
+        }).ToArray();
     }
 
     private static BossAttackStage ReadStage(SkillActionStage stage, int index, int count, Func<long, BossHit?> hits,
@@ -78,6 +100,7 @@ public static class BossAttackReader
                     DecalName = look?.Description,
                     // The developers name these decals "저스트 가드 전용데칼": for Just Guard only.
                     JustGuard = look?.Description.Contains("저스트 가드", StringComparison.Ordinal) == true,
+                    Modes = decal.Modes.Count > 0 ? decal.Modes : null,
                 });
             }
             else if (notify.Branch is { } branch)

@@ -61,7 +61,8 @@ internal static class BossAttackSmokeTests
             .Combat("MonsterMoveNextStageConditionChangeTarget", 3.2f, 0.1f, 100, 2, 1, 2)
             .Text("CEFActionStage").Zeros(48).Text("StageName").Floats(2.8f, 1).Zeros(40)
             .Notify("Anim", 0, 2.8f).Text("Anim").Zeros(8).Text("Att_Battle_6_02").Zeros(24)
-            .Combat("PlayDecalEffect", 0.8f, 1.5f, 6002, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 430630605, 0, 0, 0)
+            // A warning ends with the game modes it is listed for: a count, then the modes.
+            .Combat("PlayDecalEffect", 0.8f, 1.5f, 6002, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 430630605, 0, 0, 0, 0, 0, 0, 2, 0, 4)
             .Combat("MonsterMoveNextStageConditionMultipleProbability", 2f, 0.1f, 2, 30, 0, 70, 2)
             .Text("CEFActionStage").Zeros(48).Text("StageName").Floats(3.1f, 1).Zeros(40)
             .Notify("Anim", 0, 3.1f).Text("Anim").Zeros(8).Text("Att_Battle_6_03").Zeros(24)
@@ -74,7 +75,7 @@ internal static class BossAttackSmokeTests
         Assert(notifies.Count(notify => notify.SkillEffectId == 430630601) == 1 && notifies.Count(notify => notify.SkillEffectId == 430630605) == 2,
             "an Effect notify's hit was not read: " + string.Join(", ", notifies.Select(notify => $"{notify.Kind}:{notify.SkillEffectId}")));
         var decal = notifies.Single(notify => notify.Kind == "PlayDecalEffect").Decal;
-        Assert(decal is { DecalId: 6002, SkillEffectId: 430630605 }, $"the ground warning was not read: {decal}");
+        Assert(decal is { DecalId: 6002, SkillEffectId: 430630605, Modes: [0, 4] }, $"the ground warning or its game modes were not read: {decal}");
 
         var attacks = BossAttackReader.Read(actions, id => Hits.GetValueOrDefault(id),
             id => id == 6002 ? ("부채꼴", "FanShape") : null, _ => null);
@@ -89,6 +90,12 @@ internal static class BossAttackSmokeTests
         var second = attack.Stages[1];
         Assert(second.Events.Any(item => item is { Kind: "warning", Hit.Area.Shape: BossAreaShape.Fan, Decal: "FanShape", DecalName: "부채꼴" }),
             "the ground warning was not listed with its shape");
+        // The warning draws the row two of the hits deal, in the modes it is listed for; the third hit has none.
+        Assert(second.Events.Single(item => item.Kind == "warning").Modes is [0, 4] &&
+               first.Events.Single(item => item.Hit?.Id == 430630601) is { Warned: false } &&
+               first.Events.Single(item => item.Hit?.Id == 430630605) is { Warned: true, Modes: [0, 4] } &&
+               attack is { DirectHits: 3, WarnedHits: 0, ModeWarnedHits: 2, WarningModes: [0, 4] },
+            $"the hits were not matched to their ground warning: {attack.DirectHits} hits, {attack.WarnedHits} warned, {attack.ModeWarnedHits} in some modes");
         Assert(second.Exit is { Condition: "MultipleProbability", Stages: [0, 2], Chances: [30, 70] },
             $"a random split was not read: {string.Join(",", second.Exit?.Stages ?? [])} {string.Join(",", second.Exit?.Chances ?? [])}");
         Assert(attack.Stages[2].Exit is { Condition: "SkillEffectHit", Stages: [0, -1], Hit.Id: 430630605 } && attack.HitCount == 3,

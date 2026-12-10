@@ -90,7 +90,16 @@ public sealed record SkillActionBranch(string Condition, IReadOnlyList<int> Stag
 /// A ground warning: decal <paramref name="DecalId"/> (EFTable_SkillDecal) drawn in the shape of hit
 /// <paramref name="SkillEffectId"/>, fading in, staying and fading out over the given seconds.
 /// </summary>
-public sealed record SkillActionDecal(int DecalId, long SkillEffectId, float FadeIn, float Time, float FadeOut);
+public sealed record SkillActionDecal(int DecalId, long SkillEffectId, float FadeIn, float Time, float FadeOut)
+{
+    /// <summary>
+    /// The short list of numbers the notify ends with; empty on most decals. Where a boss has it, its ordinary attacks'
+    /// warnings carry two numbers (0 and 4) and its mechanics' and Just Guard warnings none or three (0, 4 and 1): the
+    /// game modes (difficulties) the decal shows in, none meaning all of them. Which number is which mode is not in
+    /// the files.
+    /// </summary>
+    public IReadOnlyList<int> Modes { get; init; } = [];
+}
 
 public sealed record SkillActionStage(string Name, float Duration, float Rate, IReadOnlyList<SkillActionNotify> Notifies);
 
@@ -266,7 +275,13 @@ public static class SkillActionReader
                 return IsEffect(Int(data, at, 3)) ? notify with { SkillEffectId = Int(data, at, 3) } : notify;
             case "PlayDecalEffect":
                 return IsEffect(Int(data, at, 16)) && Int(data, at, 1) > 0
-                    ? notify with { Decal = new SkillActionDecal(Int(data, at, 1), Int(data, at, 16), Single(data, at, 76), Single(data, at, 84), Single(data, at, 88)) }
+                    ? notify with
+                    {
+                        Decal = new SkillActionDecal(Int(data, at, 1), Int(data, at, 16), Single(data, at, 76), Single(data, at, 84), Single(data, at, 88))
+                        {
+                            Modes = DecalModes(data, at),
+                        },
+                    }
                     : notify;
             case "MonsterMoveNextStage":
                 return notify with { Branch = new SkillActionBranch("Next", []) };
@@ -303,6 +318,17 @@ public static class SkillActionReader
             chances[item] = Int(data, at, 2 + item * size);
         }
         return notify with { Branch = new SkillActionBranch(condition, stages, condition == "MultipleProbability" ? chances : null) };
+    }
+
+    // A decal's values end with a count and that many small whole numbers (see SkillActionDecal.Modes).
+    private static int[] DecalModes(ReadOnlySpan<byte> data, int at)
+    {
+        if (at + 4 * 24 > data.Length) return [];
+        var count = Int(data, at, 23);
+        if (count is < 1 or > 8 || at + 4 * (24 + count) > data.Length) return [];
+        var modes = new int[count];
+        for (var index = 0; index < count; index++) modes[index] = Int(data, at, 24 + index);
+        return modes.All(mode => mode is >= 0 and < 32) ? modes : [];
     }
 
     // After an effect's path (and socket) come a few flags, two 1.0 floats, then its offset (3 floats), a second offset

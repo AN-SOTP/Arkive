@@ -10,8 +10,9 @@ using Arkive.Core.BossAttacks;
 internal static class BossAttacksCommand
 {
     public const string Name = "boss-attacks";
-    public const string Usage = "boss-attacks <Packages-directory> [--class ACTION | --check] [--cache DIR] [--out FILE]" +
-                                "   (without --class, lists the bosses and their action files; --check reads every boss and counts what was and was not read)";
+    public const string Usage = "boss-attacks <Packages-directory> [--class ACTION | --check] [--warnings] [--cache DIR] [--out FILE]" +
+                                "   (without --class, lists the bosses and their action files; --check reads every boss and counts what was and was not read; " +
+                                "--warnings lists which attacks' own hits have a ground warning, for one boss with --class or as a line per boss)";
 
     public static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web)
     {
@@ -20,15 +21,51 @@ internal static class BossAttacksCommand
         Converters = { new JsonStringEnumConverter(JsonNamingPolicy.CamelCase) },
     };
 
-    public static int Run(string packagesRoot, string? actionFile, string? cache, string? output, bool check = false)
+    public static int Run(string packagesRoot, string? actionFile, string? cache, string? output, bool check = false, bool warnings = false)
     {
         cache ??= Path.Combine(Path.GetTempPath(), "Arkive", "boss-attacks");
         using var data = BossAttackGameData.Open(packagesRoot, cache);
         if (check) return Check(data);
+        if (warnings) return Warnings(data, actionFile, output);
         object result = actionFile is null ? data.Bosses() : BossAttackSet.Of(data.Attacks(actionFile));
         var text = JsonSerializer.Serialize(result, Json);
         if (output is null) Console.WriteLine(text);
         else File.WriteAllText(output, text);
+        return 0;
+    }
+
+    // Which of the hits a boss deals itself have a ground warning: tab-separated, a line per attack of one boss, or a
+    // line per boss. "all modes" counts hits a warning without a mode list draws, "some modes" hits only warnings
+    // listed for some game modes draw, "none" the rest. What a projectile hits is not counted: the server places it.
+    private static int Warnings(BossAttackGameData data, string? actionFile, string? output)
+    {
+        var lines = new List<string>();
+        static string Modes(IEnumerable<int> modes) => string.Join(" ", modes);
+        if (actionFile is not null)
+        {
+            lines.Add("attack	title	direct hits	all modes	some modes	none	projectiles	warnings	listed modes");
+            foreach (var attack in data.Attacks(actionFile))
+                lines.Add(string.Join('	', attack.Id, attack.Title, attack.DirectHits, attack.WarnedHits, attack.ModeWarnedHits,
+                    attack.DirectHits - attack.WarnedHits - attack.ModeWarnedHits,
+                    attack.Stages.Sum(stage => stage.Events.Count(item => item.Kind == "projectile")),
+                    attack.Stages.Sum(stage => stage.Events.Count(item => item.Kind == "warning")), Modes(attack.WarningModes)));
+        }
+        else
+        {
+            lines.Add("action file	boss	grade	attacks with direct hits	fully warned	partly or in some modes	no warning	direct hits	all modes	some modes	none	listed modes");
+            foreach (var boss in data.Bosses())
+            {
+                var attacks = data.Attacks(boss.ActionFile).Where(attack => attack.DirectHits > 0).ToArray();
+                var full = attacks.Count(attack => attack.WarnedHits == attack.DirectHits);
+                var none = attacks.Count(attack => attack.WarnedHits + attack.ModeWarnedHits == 0);
+                lines.Add(string.Join('	', boss.ActionFile, boss.Name, boss.Grade, attacks.Length, full, attacks.Length - full - none, none,
+                    attacks.Sum(attack => attack.DirectHits), attacks.Sum(attack => attack.WarnedHits), attacks.Sum(attack => attack.ModeWarnedHits),
+                    attacks.Sum(attack => attack.DirectHits - attack.WarnedHits - attack.ModeWarnedHits),
+                    Modes(attacks.SelectMany(attack => attack.WarningModes).Distinct().Order())));
+            }
+        }
+        if (output is null) foreach (var line in lines) Console.WriteLine(line);
+        else File.WriteAllLines(output, lines);
         return 0;
     }
 

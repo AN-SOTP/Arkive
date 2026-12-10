@@ -43,6 +43,10 @@ input[type="checkbox"], input[type="range"], progress { accent-color: var(--acce
 .row .sub { font-size: 11px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .row .count { float: right; font-size: 11px; color: var(--muted); }
 .row.selected .sub, .row.selected .count { color: color-mix(in srgb, var(--sel-text) 72%, transparent); }
+/* Whether an attack's own hits have a ground warning. */
+.tag { display: inline-block; padding: 0 5px; border-radius: 7px; border: 1px solid currentColor; font-size: 10px; line-height: 14px; }
+.tag.none { color: #e5484d; } .tag.part { color: #ff8f3d; } .tag.modes { color: #c9a400; } .tag.full { color: var(--muted); }
+#warningFilter { width: 100%; }
 .badge { font-size: 11px; padding: 1px 6px; border-radius: 8px; background: rgba(150, 90, 20, .8); color: #fff4e0; vertical-align: middle; }
 main { display: grid; grid-template-rows: auto auto minmax(120px, 1fr) 5px var(--lower-height, 34%); min-width: 0; min-height: 0; }
 #lower { display: flex; flex-direction: column; min-height: 0; }

@@ -130,28 +130,53 @@ $('bossList').addEventListener('click', (event) => {
   for (const item of $('bossList').querySelectorAll('.row')) item.classList.toggle('selected', item === row);
   $('attackList').innerHTML = '';
   $('attackSearch').hidden = true;
+  $('warningFilter').hidden = true;
   $('attackHeader').textContent = `${boss.name}`;
   setStatus(`Reading ${boss.name}'s attacks…`);
   post({ type: 'attacks', actionFile: boss.actionFile });
 });
 
+// Whether the game draws a ground warning for the hits an attack's boss deals itself: none of them, some, all but
+// only in the game modes the warnings are listed for, or all. Null for an attack with no such hits.
+const modeList = (modes) => `game mode${modes.length === 1 ? '' : 's'} ${modes.join(', ')}`;
+function warningState(attack) {
+  if (!attack.directHits) return null;
+  const covered = attack.warnedHits + attack.modeWarnedHits;
+  if (covered === 0) return { kind: 'none', text: 'no warning', tip: `None of its ${attack.directHits} own hits has a ground warning.` };
+  if (covered < attack.directHits) {
+    return { kind: 'part', text: `${covered} of ${attack.directHits} warned`, tip: `${attack.directHits - covered} of its ${attack.directHits} own hits have no ground warning.` };
+  }
+  if (attack.modeWarnedHits > 0) {
+    return { kind: 'modes', text: `modes ${attack.warningModes.join(', ')} only`,
+      tip: `Every hit has a ground warning, but ${attack.modeWarnedHits} of them only in ${modeList(attack.warningModes)}. The game files number the modes without naming them.` };
+  }
+  return { kind: 'full', text: 'warned', tip: 'Every one of its own hits has a ground warning, in every game mode.' };
+}
+
 function renderAttacks() {
   const query = $('attackSearch').value.trim().toLowerCase();
-  const shown = state.attacks.filter((attack) => !query || attack.title.toLowerCase().includes(query) || attack.name.toLowerCase().includes(query) ||
-    String(attack.id).includes(query));
+  const filter = $('warningFilter').value;
+  const shown = state.attacks.filter((attack) => (!query || attack.title.toLowerCase().includes(query) || attack.name.toLowerCase().includes(query) ||
+    String(attack.id).includes(query)) && (!filter || warningState(attack)?.kind === filter));
   $('attackSearch').hidden = state.attacks.length === 0;
+  $('warningFilter').hidden = state.attacks.length === 0;
+  const unwarned = state.attacks.filter((attack) => ['none', 'part'].includes(warningState(attack)?.kind)).length;
   $('attackHeader').textContent = state.attacks.length
-    ? `${state.attacks.length} attacks of ${state.boss.name}. Names are the developers' own, put into English word by word.`
+    ? `${state.attacks.length} attacks of ${state.boss.name}; ${unwarned} have hits with no ground warning. Names are the developers' own, put into English word by word.`
     : `${state.boss?.name ?? 'This boss'} has no attacks in its action file.`;
-  $('attackList').innerHTML = shown.map((attack) => `
+  $('attackList').innerHTML = shown.map((attack) => {
+    const warning = warningState(attack);
+    return `
     <div class="row${attack === state.attack ? ' selected' : ''}" data-id="${attack.id}">
       <span class="count">${attack.hitCount} hit${attack.hitCount === 1 ? '' : 's'}</span>
       <div>${escapeHtml(attack.title)}</div>
-      <div class="sub">${escapeHtml(attack.name)} · ${attack.id}</div>
-    </div>`).join('');
+      <div class="sub">${warning ? `<span class="tag ${warning.kind}" title="${escapeHtml(warning.tip)}">${escapeHtml(warning.text)}</span> ` : ''}${escapeHtml(attack.name)} · ${attack.id}</div>
+    </div>`;
+  }).join('') || '<div class="row muted">No attack matches.</div>';
 }
 
 $('attackSearch').addEventListener('input', renderAttacks);
+$('warningFilter').addEventListener('change', renderAttacks);
 $('attackList').addEventListener('click', (event) => {
   const row = event.target.closest('.row[data-id]');
   if (!row) return;
@@ -449,6 +474,10 @@ function details(item) {
     else if (item.duration && item.kind === 'warn') parts.push(`${item.duration.toFixed(2)} s`);
     parts.push(`row ${item.hit.id}`);
   } else if (item.duration) parts.push(`${item.duration.toFixed(2)} s`);
+  // The boss's own hits: whether the game draws a ground warning for them.
+  if (item.kind === 'hit' && item.event?.warned === false) parts.push('no ground warning');
+  if (item.kind === 'hit' && item.event?.warned === true) parts.push(item.event.modes ? `warned in ${modeList(item.event.modes)} only` : 'has a ground warning');
+  if (item.kind === 'warn' && item.event?.modes) parts.push(`shown in ${modeList(item.event.modes)} only`);
   if (item.event?.decal && item.kind === 'warn') {
     parts.push(`${{ Circle: 'circle', Donut: 'ring', FanShape: 'fan', Ractangle: 'rectangle', Ractangle2: 'rectangle', Arrow: 'arrow' }[item.event.decal] ?? item.event.decal} decal`);
   }

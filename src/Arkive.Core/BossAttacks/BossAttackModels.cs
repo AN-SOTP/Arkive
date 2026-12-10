@@ -116,6 +116,20 @@ public sealed record BossAttackEvent(string Kind, float Start, float Duration)
     /// <summary>Whether a warning uses one of the decals the game keeps for attacks to Just Guard (the yellow ones).</summary>
     public bool JustGuard { get; init; }
 
+    /// <summary>
+    /// For a warning: the game modes it is listed for (see <see cref="Arkive.Core.Skills.SkillActionDecal.Modes"/>);
+    /// null when it has no list and shows in every mode. For a hit with <see cref="Warned"/>: the modes its warnings
+    /// are listed for, null when one of them shows in every mode.
+    /// </summary>
+    public IReadOnlyList<int>? Modes { get; init; }
+
+    /// <summary>
+    /// For a hit the boss deals itself: whether one of the attack's ground warnings draws its area (the warning names
+    /// the hit's own row, or a row with the same shape, size and place). Null for other events and for what a
+    /// projectile hits, which the server places.
+    /// </summary>
+    public bool? Warned { get; init; }
+
     /// <summary>For a move: the condition (Next, ChangeTarget, SkillEffectHit, MultipleProbability...).</summary>
     public string? Condition { get; init; }
 
@@ -150,6 +164,21 @@ public sealed record BossAttackStage(int Index, string Name, float Duration, str
 public sealed record BossAttack(int Id, string Name, string Title, int? Number, IReadOnlyList<BossAttackStage> Stages)
 {
     public int HitCount => Stages.Sum(stage => stage.Events.Count(item => item.Kind is "hit" or "projectile"));
+
+    /// <summary>The hits with an area the boss deals itself, each of which either has a ground warning or has not.</summary>
+    public int DirectHits => Hits().Count();
+
+    /// <summary>Of <see cref="DirectHits"/>: those a warning that shows in every game mode draws.</summary>
+    public int WarnedHits => Hits().Count(item => item.Warned == true && item.Modes is null);
+
+    /// <summary>Of <see cref="DirectHits"/>: those only warnings listed for some game modes draw.</summary>
+    public int ModeWarnedHits => Hits().Count(item => item.Warned == true && item.Modes is not null);
+
+    /// <summary>The game modes this attack's listed warnings name, in order; empty when none has a list.</summary>
+    public IReadOnlyList<int> WarningModes => Stages.SelectMany(stage => stage.Events).Where(item => item.Kind == "warning")
+        .SelectMany(item => item.Modes ?? []).Distinct().Order().ToArray();
+
+    private IEnumerable<BossAttackEvent> Hits() => Stages.SelectMany(stage => stage.Events).Where(item => item.Warned is not null);
 }
 
 /// <summary>A boss (or one of its forms) whose attacks the viewer can show.</summary>
