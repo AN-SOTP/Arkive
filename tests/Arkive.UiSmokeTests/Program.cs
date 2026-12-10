@@ -98,8 +98,8 @@ internal static class Program
         tabs.SelectedItem = Control<TabItem>(window, "ModifiedUpksTab");
         window.UpdateLayout();
         Check(tabs.Items.OfType<TabItem>().Where(tab => tab.Visibility == Visibility.Visible)
-                .Select(tab => tab.Header.ToString()).SequenceEqual(["Asset Library", "Create Mod", "Edit Mods", "Simple Upscale", "Outfit Swap", "Sounds", "Login Screen", "Fonts", "Language", "Tweaks", "Mods"]),
-            "The main navigation should expose Asset library, Create mod, Edit mods, Simple upscale, Outfit swap, Sounds, Login screen, Fonts, Language, Tweaks, and Mods.");
+                .Select(tab => tab.Header.ToString()).SequenceEqual(["Asset Library", "Create Mod", "Edit Mods", "Simple Upscale", "Outfit Swap", "Sounds", "Login Screen", "Fonts", "Language", "Tweaks", "Boss Attacks", "Mods"]),
+            "The main navigation should expose Asset library, Create mod, Edit mods, Simple upscale, Outfit swap, Sounds, Login screen, Fonts, Language, Tweaks, Boss attacks, and Mods.");
         Check(tabs.SelectedItem == Control<TabItem>(window, "ModifiedUpksTab"), "Mods was not the initial destination.");
         var kinds = Control<ComboBox>(window, "WorkshopKindComboBox").Items.OfType<ComboBoxItem>()
             .Select(item => $"{item.Content}={item.Tag}").ToArray();
