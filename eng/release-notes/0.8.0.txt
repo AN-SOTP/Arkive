@@ -1,0 +1,13 @@
+See where and when a boss's attacks hit, read from the game's own data, in the new Boss Attacks tab.
+
+- New (Early Preview): Boss Attacks. Pick a boss and one of its attacks to see every hit area to scale on a 2D map, with a timeline and a list of what happens when and where: hits, ground warnings, counter windows, projectiles and the ways an attack can split.
+- New (Early Preview): its 3D view plays the same attack on the boss, with its animations and effects and the same hit areas and warnings on the ground.
+- Boss Attacks says which hits have a ground warning and which have none, with a filter for it. Pick Normal, Hard, Solo or Nightmare to see an attack as that mode draws it.
+- Skill preview: effects are turned and raised as their skill sets them, parts a monster carries sit in their sockets and play their own animations, and a monster keeps the place each stage of an attack leaves it in.
+- Skill preview: a screen flash is no longer drawn as a solid block over the model.
+- Sounds: right-click a sound to add it to your favourites and switch on Favourites Only to list just those; the sound window keeps its volume while Arkive runs.
+- Fix: a mod whose outfit uses another package's material can now be built for outfit packages that start with bone-control objects (error PIG008).
+- Fix: Arkive no longer stays running unseen after its window is closed.
+- Effect export: a skill's table gives each effect's turn and height (format 3).
+- Command line: boss-attacks lists the bosses, writes one boss's attacks, and reports which hits have a ground warning.
+- Smaller fixes.

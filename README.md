@@ -15,7 +15,7 @@ Arkive operates on files **while the game, launcher and anti-cheat are closed**.
 
 ## Screenshots
 
-The actual desktop GUI. The library and mod screenshots use fictional demonstration data; the Asset Viewer, Zone Viewer and Recolour screenshots show game models and maps read from a locally installed client, and the Custom Outfit Mods pictures show a mod made with Arkive running in the game. None of them are installable mods, and the repository contains no game files or personal library data.
+The actual desktop GUI. The library and mod screenshots use fictional demonstration data; the Asset Viewer, Zone Viewer, Recolour and Boss Attacks screenshots show game models, maps and attack data read from a locally installed client, and the Custom Outfit Mods pictures show a mod made with Arkive running in the game. None of them are installable mods, and the repository contains no game files or personal library data.
 
 ### Asset Library
 
@@ -87,6 +87,15 @@ Player classes, bosses and other NPCs play their skills from the game's own skil
 | **Kazeros** | **Echidna** |
 | ![Thaemine playing a flying-sword skill in the skill preview](docs/screenshots/skill-thaemine.gif) | ![Serca with her broom starting an attack in the skill preview](docs/screenshots/skill-serca.gif) |
 | **Thaemine** | **Serca** |
+
+### Boss Attacks (Early Preview)
+
+Where and when a boss's attacks hit, read from the game's own data: every hit area to scale on a map, a timeline of what happens when, the ground warnings the game draws first and which game modes show them. The 3D view plays the same attack on the boss, with its effects and the same areas on the ground.
+
+| | |
+|---|---|
+| ![Arkive Boss Attacks tab with an attack's two fan-shaped ground warnings on the 2D map, its timeline and its list of hits](docs/screenshots/boss-attacks-map.png) | ![Arkive Boss Attacks tab in its 3D view: a boss holding a glowing sword over a yellow Just Guard warning on the ground](docs/screenshots/boss-attacks-3d.png) |
+| **2D map** | **3D view** |
 
 ### Tweaks (WIP)
 
@@ -232,7 +241,7 @@ Ctrl-click toggles rows, Shift-click selects a range and Ctrl+A selects every ro
 
 ### Sounds
 
-**Sounds** plays the game's sound effects, voices and music and replaces clips with your own audio. Search by a sound's name: the names are the developers' own (bgm for music, vox for voices, Korean boss names such as kazeroth for Kazeros; some bosses are translated for you).
+**Sounds** plays the game's sound effects, voices and music and replaces clips with your own audio. Search by a sound's name: the names are the developers' own (bgm for music, vox for voices, Korean boss names such as kazeroth for Kazeros; some bosses are translated for you). Right-click a sound and choose **Add to Favourites** to mark it, and switch on **Favourites Only** to list just your favourites.
 
 **Listen and replace** (or a double-click) opens the sound's clips with playback controls. **Replace with audio file** takes a .wav, .mp3, .ogg, .flac, .m4a or .wma file and writes it into the game's audio files (close Lost Ark first). For music, **Fit sound bank to new length** (on by default) changes the song's timing in the sound bank so a longer or shorter file plays through and loops; without it, a longer file is cut with a fade and a shorter one ends in silence. **Restore original** and **Restore all sounds** put the game's audio back byte for byte. A game update or a Steam file check puts the originals back; the clip then says so.
 
