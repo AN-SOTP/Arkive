@@ -149,6 +149,8 @@ export function effectParameters(parameters) {
 const meshTurns = (v) => new THREE.Vector3(-v[0], -v[2], v[1]).multiplyScalar(Math.PI * 2);
 
 const NO_PARAMETERS = {};
+// The game's post materials are named for it: FX_T_Po_RedNoise_01, as particles are _Pa_ and meshes _Me_.
+const POST_MATERIAL = /^b?fx_[a-z]_po_/i;
 const WHITE = [1, 1, 1];
 
 // ---- Assets: textures, meshes and shaders by material and mesh name, loaded once and shared ----
@@ -479,6 +481,9 @@ class Emitter {
     this.isDistortion = /(^|_)(dist|distort|distortion|circledisort|worldoffset)(_|\d)|defaultparticle/.test(model.material ?? '') ||
       /distort|(^|[_-])dist([_-]|$)/i.test(model.name ?? '');
     if (this.isLight || this.isDistortion || !model.material || /^(null|none)$/i.test(model.material)) this.visible = false;
+    // A post material (fx_t_po_rednoise...) redraws the picture behind it, tinted or shaken: a flash over the whole
+    // screen in game. The preview has no such picture to hand it and would draw a solid block, so it is left out.
+    if (POST_MATERIAL.test(model.material ?? '')) { this.isDistortion = true; this.visible = false; }
     this.alignMode = this.isDecal ? 2 : alignment === 'psa_velocity' ? 1 : 0;
     // Axis locks: a locked plane (epal_x/y/z, its two in-plane axes as lockU and lockV in the viewer's axes) or an axis
     // the sprite turns about (epal_rotate_*).
@@ -994,7 +999,8 @@ class Emitter {
     const scalars = found.scalars ?? {};
     // Distortion materials bend the image behind them; the preview leaves them out. The master material's name says so
     // when the instance's does not (fx_k_pa_distortion_01_ad_ts draws BFX_I_Distortion_Ring_01_Ad).
-    if ((scalars.distortion > 0 && found.blend !== 'additive') || /distort/i.test(found.shader?.materialMap ?? '')) {
+    if ((scalars.distortion > 0 && found.blend !== 'additive') || /distort/i.test(found.shader?.materialMap ?? '') ||
+        POST_MATERIAL.test(found.shader?.materialMap ?? '')) {
       this.isDistortion = true; this.visible = false;
     }
     if (this.shaderId) return;

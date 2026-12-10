@@ -235,6 +235,9 @@ public partial class MainWindow
         _bossViewLoading?.Cancel();
         var loading = _bossViewLoading = new CancellationTokenSource();
         var token = loading.Token;
+        var watch = System.Diagnostics.Stopwatch.StartNew();
+        var steps = new List<string>();
+        void Step(string name) { steps.Add($"{name} {watch.Elapsed.TotalSeconds:0.0}s"); watch.Restart(); }
         Status("Finding the boss's model…");
         if (!_bossModels.TryGetValue(model, out var viewerRequest))
         {
@@ -250,6 +253,7 @@ public partial class MainWindow
             return;
         }
         await _bossViewerReady.Task.WaitAsync(token);
+        Step("find");
         if (!string.Equals(_bossViewerModel, model, StringComparison.OrdinalIgnoreCase))
         {
             Status($"Preparing {viewerRequest.ObjectName} (the first time for a boss can take a minute or two)…");
@@ -260,20 +264,29 @@ public partial class MainWindow
             await LoadBossSceneAsync(JsonSerializer.Serialize(scene.Scene, ModelViewerSceneService.JsonOptions), baseUrl, skillScene: false, token);
             _bossViewerModel = model;
             _bossViewerSkillScene = null;
+            Step("model");
         }
         var playback = await SkillPreview().PrepareAsync(viewerRequest, actionFile, skill, 0, null,
             (text, fraction) => Dispatcher.InvokeAsync(() => { if (!token.IsCancellationRequested) Status(text, fraction); }),
             token, stages, seconds);
         token.ThrowIfCancellationRequested();
+        Step("skill");
         // The boss with its weapon and the parts its look adds replaces the bare mesh while attacks play.
         if (playback.SceneJson is { } skillScene && skillScene != _bossViewerSkillScene)
         {
             await LoadBossSceneAsync(skillScene, $"https://{BossAttacksSceneHost}/", skillScene: true, token);
             _bossViewerSkillScene = skillScene;
+            Step("look scene");
         }
         PostBossViewer(JsonSerializer.Serialize(playback.Message, BossViewerJson));
         PostBossAttacks(new { type = "view3dReady", request });
-        Log($"Boss Attacks: 3D view shows {actionFile} skill {skill} on {viewerRequest.PackageAlias}.{viewerRequest.ObjectName}, stages {string.Join(",", stages)}.");
+        // How long each part took and what Arkive holds in memory, so a slow or heavy session can be read from the log.
+        using var process = System.Diagnostics.Process.GetCurrentProcess();
+        Log($"Boss Attacks: 3D view shows {actionFile} skill {skill} on {viewerRequest.PackageAlias}.{viewerRequest.ObjectName}, stages {string.Join(",", stages)}; " +
+            $"{string.Join(", ", steps)}; managed {GC.GetTotalMemory(false) / (1024 * 1024):N0} MB, working set {process.WorkingSet64 / (1024 * 1024):N0} MB.");
+        // Preparing an attack leaves a few hundred megabytes of garbage that the server collector is in no hurry to
+        // free: collecting now keeps Arkive's memory level while attacks are browsed, instead of climbing by gigabytes.
+        _ = Task.Run(() => GC.Collect(GC.MaxGeneration, GCCollectionMode.Forced, blocking: true, compacting: false));
     }
 
     // Hands the frame a scene and waits until it is on screen.

@@ -85,12 +85,23 @@ public sealed partial class SkillCatalog
 
     private static string EffectPackage(string effect) => effect.Contains('.') ? effect[..effect.IndexOf('.')] : effect;
 
-    public static SkillCatalog Load(string packagesRoot, string language = "English", CancellationToken cancellationToken = default)
+    public static SkillCatalog Load(string packagesRoot, string language = "English", CancellationToken cancellationToken = default) =>
+        Load(packagesRoot, language, null, cancellationToken);
+
+    /// <summary>
+    /// One action file's skills alone, under the developers' names: what playing a monster's attack needs. The whole
+    /// catalogue reads every class's and monster's file and the game's skill names, which takes several seconds and
+    /// some 480 MB.
+    /// </summary>
+    public static SkillCatalog LoadFile(string packagesRoot, string classFile, CancellationToken cancellationToken = default) =>
+        Load(packagesRoot, "English", classFile, cancellationToken);
+
+    private static SkillCatalog Load(string packagesRoot, string language, string? only, CancellationToken cancellationToken)
     {
         var data3 = SkillEffectNameSidecar.FindArchive(packagesRoot) ??
                     throw new FileNotFoundException("The game's data3.lpk was not found beside its Packages folder.");
         var data2 = Path.GetFullPath(Path.Combine(packagesRoot, "..", "..", "data2.lpk"));
-        var (names, npcs) = File.Exists(data2)
+        var (names, npcs) = only is null && File.Exists(data2)
             ? GameSkillNames.ReadWithNpcs(data2, language, true, cancellationToken)
             : (new Dictionary<long, GameSkillName>(), (IReadOnlyList<GameNpcAction>)[]);
         var classes = new Dictionary<string, IReadOnlyList<SkillCatalogEntry>>(StringComparer.OrdinalIgnoreCase);
@@ -100,6 +111,7 @@ public sealed partial class SkillCatalog
         {
             cancellationToken.ThrowIfCancellationRequested();
             var file = Path.GetFileNameWithoutExtension(entry.Path);
+            if (only is not null && !file.Equals(only, StringComparison.OrdinalIgnoreCase)) continue;
             IReadOnlyList<SkillAction> actions;
             try
             {

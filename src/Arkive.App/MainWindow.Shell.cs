@@ -536,6 +536,29 @@ public partial class MainWindow : Window
         _clientUpdateAuditCancellation?.Cancel();
         _clientUpdateAuditCancellation?.Dispose();
         base.OnClosed(e);
+        EndWithMainWindow();
+    }
+
+    /// <summary>
+    /// Arkive ends when its last window closes. A window that was made but never shown, or one left hidden, has nothing
+    /// to close it by and would keep the process and its memory alive unseen: those are closed here, and Arkive ends
+    /// unless one of its other windows is still on screen.
+    /// </summary>
+    private void EndWithMainWindow()
+    {
+        // A host that runs Arkive's windows itself (the UI checks, a launch measurement) ends it when it chooses.
+        if (Application.Current.ShutdownMode != ShutdownMode.OnLastWindowClose) return;
+        var others = Application.Current.Windows.Cast<Window>().Where(window => !ReferenceEquals(window, this)).ToArray();
+        if (others.Length > 0)
+            Log("Main window closed with other windows open: " +
+                string.Join(", ", others.Select(window => $"{window.GetType().Name} \"{window.Title}\" ({(window.IsVisible ? "on screen" : "not shown")})")) + ".");
+        foreach (var window in others.Where(window => !window.IsVisible))
+        {
+            try { window.Close(); }
+            catch (InvalidOperationException exception) { Log($"A hidden {window.GetType().Name} could not be closed: {exception.Message}"); }
+        }
+        if (!Application.Current.Windows.Cast<Window>().Any(window => !ReferenceEquals(window, this) && window.IsVisible))
+            Application.Current.Shutdown();
     }
 
 }

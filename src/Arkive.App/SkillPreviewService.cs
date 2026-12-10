@@ -55,6 +55,23 @@ public sealed class SkillPreviewService(
         ["male-gunner"] = "DEVILHUNTER", ["female-specialist"] = "YINYANGSHI", ["male-specialist"] = "SPECIALIST_MALE",
     };
 
+    // One action file's skills, kept for the last few files asked for.
+    private readonly List<(string File, Task<SkillCatalog?> Catalog)> _fileCatalogs = [];
+
+    private Task<SkillCatalog?> FileCatalogAsync(string classFile, CancellationToken cancellationToken)
+    {
+        lock (_fileCatalogs)
+        {
+            var index = _fileCatalogs.FindIndex(item => item.File.Equals(classFile, StringComparison.OrdinalIgnoreCase));
+            if (index >= 0 && !_fileCatalogs[index].Catalog.IsFaulted) return _fileCatalogs[index].Catalog;
+            if (index >= 0) _fileCatalogs.RemoveAt(index);
+            var reading = Task.Run(() => libraryRoot() is { Length: > 0 } root ? SkillCatalog.LoadFile(root, classFile) : null, CancellationToken.None);
+            _fileCatalogs.Add((classFile, reading));
+            if (_fileCatalogs.Count > 4) _fileCatalogs.RemoveAt(0);
+            return reading.WaitAsync(cancellationToken);
+        }
+    }
+
     private Task<SkillCatalog?> CatalogAsync() => _catalog ??= Task.Run(() =>
     {
         try
@@ -204,7 +221,11 @@ public sealed class SkillPreviewService(
         var timings = new List<string>();
         void Mark(string step) { timings.Add($"{step} {watch.Elapsed.TotalSeconds:0.0}s"); watch.Restart(); }
         progress("Reading the skill…", 0.02);
-        var catalog = await CatalogAsync() ?? throw new InvalidDataException("The game's skill data could not be read.");
+        // A boss attack shown along a path needs its boss's action file alone: the whole catalogue is read only when
+        // a skill list has already asked for it.
+        var catalog = (stagePath is not null && _catalog is not { IsCompletedSuccessfully: true }
+                          ? await FileCatalogAsync(classFile, cancellationToken)
+                          : await CatalogAsync()) ?? throw new InvalidDataException("The game's skill data could not be read.");
         var skill = catalog.Find(classFile, skillId) ?? throw new InvalidDataException("That skill is not in the game's data.");
         var branches = SkillCatalog.Branches(skill.Action);
         var branch = branches[Math.Clamp(branchIndex, 0, branches.Count - 1)];
