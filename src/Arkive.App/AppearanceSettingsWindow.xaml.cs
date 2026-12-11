@@ -9,7 +9,6 @@ public partial class AppearanceSettingsWindow : Window
 
     public AppearanceSettingsWindow(
         string theme,
-        string bannerArtwork,
         bool compactDensity,
         bool showValidationPane,
         bool checkForUpdatesOnStartup = true,
@@ -24,22 +23,6 @@ public partial class AppearanceSettingsWindow : Window
         if (!RegisterFilesButton.IsEnabled)
             FileAssociationStatusText.Text = "Launch the published Arkive.App.exe to register Windows file icons.";
         SelectTag(ThemeComboBox, AppearanceManager.NormalizeTheme(theme));
-        BannerArtworkComboBox.Items.Add(new ComboBoxItem
-        {
-            Content = "Random on each launch",
-            Tag = BannerArtworkManager.RandomPreference,
-        });
-        foreach (var artwork in BannerArtworkManager.Artwork)
-        {
-            BannerArtworkComboBox.Items.Add(new ComboBoxItem
-            {
-                Content = $"{artwork.DisplayName} — {TitleCase(artwork.Caption)}",
-                Tag = artwork.Id,
-            });
-        }
-        SelectTag(
-            BannerArtworkComboBox,
-            BannerArtworkManager.NormalizePreference(bannerArtwork));
         SelectTag(DensityComboBox, compactDensity ? "Compact" : "Comfortable");
         ShowValidationCheckBox.IsChecked = showValidationPane;
         SourceInitialized += (_, _) => AppearanceManager.ApplyWindowChrome(
@@ -48,9 +31,6 @@ public partial class AppearanceSettingsWindow : Window
     }
 
     public string SelectedTheme { get; private set; } = "System";
-
-    public string SelectedBannerArtwork { get; private set; } =
-        BannerArtworkManager.RandomPreference;
 
     public bool CompactDensity { get; private set; }
 
@@ -106,9 +86,6 @@ public partial class AppearanceSettingsWindow : Window
     private void SaveButton_Click(object sender, RoutedEventArgs e)
     {
         SelectedTheme = (ThemeComboBox.SelectedItem as ComboBoxItem)?.Tag?.ToString() ?? "System";
-        SelectedBannerArtwork =
-            (BannerArtworkComboBox.SelectedItem as ComboBoxItem)?.Tag?.ToString() ??
-            BannerArtworkManager.RandomPreference;
         CompactDensity = string.Equals(
             (DensityComboBox.SelectedItem as ComboBoxItem)?.Tag?.ToString(),
             "Compact",
@@ -129,8 +106,4 @@ public partial class AppearanceSettingsWindow : Window
             }
         }
     }
-
-    private static string TitleCase(string value) =>
-        System.Globalization.CultureInfo.InvariantCulture.TextInfo.ToTitleCase(
-            value.ToLowerInvariant());
 }

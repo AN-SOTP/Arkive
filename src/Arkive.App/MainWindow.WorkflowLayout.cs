@@ -8,6 +8,8 @@ public partial class MainWindow : Window
 {
     private double _authoringSearchPaneRatio = 0.65;
     private double _modDetailsPaneRatio = 0.5;
+    private bool _wideInspector;
+    private double _modInspectorWidthRatio = 0.32;
 
     private static double WorkflowPaneRatio(double value, double fallback) =>
         double.IsFinite(value) ? Math.Clamp(value, 0.05, 0.95) : fallback;
@@ -28,6 +30,7 @@ public partial class MainWindow : Window
     {
         _authoringSearchPaneRatio = WorkflowPaneRatio(settings.AuthoringSearchPaneRatio, 0.65);
         _modDetailsPaneRatio = WorkflowPaneRatio(settings.ModDetailsPaneRatio, 0.5);
+        _modInspectorWidthRatio = WorkflowPaneRatio(settings.ModInspectorWidthRatio, 0.32);
         SetWorkflowPaneRatio(ModLibraryModsRow, ModLibraryDetailsRow, _modDetailsPaneRatio);
         LibrarySetupExpander.IsExpanded = _libraryRootPath is null || settings.LibrarySetupExpanded;
         AuthoringMetadataExpander.IsExpanded = settings.AuthoringDetailsExpanded;
@@ -38,17 +41,55 @@ public partial class MainWindow : Window
     {
         if (AuthoringSearchExpander.IsExpanded)
             _authoringSearchPaneRatio = ReadWorkflowPaneRatio(AuthoringAssetsRow, AuthoringSearchRow, _authoringSearchPaneRatio);
-        _modDetailsPaneRatio = ReadWorkflowPaneRatio(ModLibraryModsRow, ModLibraryDetailsRow, _modDetailsPaneRatio);
+        if (_wideInspector) _modInspectorWidthRatio = ModInspectorColumn.Width.Value /
+            (ModInspectorColumn.Width.Value + ModListColumn.Width.Value);
+        else _modDetailsPaneRatio = ReadWorkflowPaneRatio(ModLibraryModsRow, ModLibraryDetailsRow, _modDetailsPaneRatio);
     }
 
     private void WorkflowPaneSplitter_DragCompleted(object sender, DragCompletedEventArgs e) => CaptureWorkflowLayout();
+
+    private void WorkshopSearch_SizeChanged(object sender, SizeChangedEventArgs e) =>
+        WorkshopSearchTools.MaxHeight = Math.Max(42, e.NewSize.Height - 82);
+
+    private void WorkingAssets_SizeChanged(object sender, SizeChangedEventArgs e) =>
+        AuthoringAssetTools.MaxHeight = Math.Max(42, e.NewSize.Height - 62);
 
     private void WorkflowPaneGrid_SizeChanged(object sender, SizeChangedEventArgs e)
     {
         if (sender == AuthoringPaneGrid && AuthoringSearchExpander.IsExpanded)
             ScaleWorkflowPaneMinimums(AuthoringPaneGrid, AuthoringAssetsRow, AuthoringSearchRow, 125, 190);
         else if (sender == ModLibraryPaneGrid)
-            ScaleWorkflowPaneMinimums(ModLibraryPaneGrid, ModLibraryModsRow, ModLibraryDetailsRow, 120, 140);
+        {
+            var wide = e.NewSize.Width >= 1050 && e.NewSize.Height >= 370;
+            if (wide != _wideInspector)
+            {
+                CaptureWorkflowLayout();
+                _wideInspector = wide;
+                ModDividerColumn.Width = new GridLength(wide ? 7 : 0);
+                ModInspectorColumn.Width = wide ? new GridLength(_modInspectorWidthRatio, GridUnitType.Star) : new GridLength(0);
+                ModInspectorColumn.MinWidth = wide ? 330 : 0;
+                ModListColumn.MinWidth = wide ? 440 : 0;
+                ModListColumn.Width = new GridLength(wide ? 1 - _modInspectorWidthRatio : 1, GridUnitType.Star);
+                ModDividerRow.Height = new GridLength(wide ? 0 : 8);
+                Grid.SetColumn(ModInspector, wide ? 2 : 0);
+                Grid.SetRow(ModInspector, wide ? 0 : 2);
+                Grid.SetColumn(ModLibraryPaneSplitter, wide ? 1 : 0);
+                Grid.SetRow(ModLibraryPaneSplitter, wide ? 0 : 1);
+                ModLibraryPaneSplitter.ResizeDirection = wide ? GridResizeDirection.Columns : GridResizeDirection.Rows;
+                ModLibraryPaneSplitter.Width = wide ? 7 : double.NaN;
+                ModLibraryPaneSplitter.Height = wide ? double.NaN : 8;
+                ModLibraryPaneSplitter.HorizontalAlignment = wide ? HorizontalAlignment.Center : HorizontalAlignment.Stretch;
+                ModLibraryPaneSplitter.VerticalAlignment = wide ? VerticalAlignment.Stretch : VerticalAlignment.Center;
+                if (wide)
+                {
+                    ModLibraryDetailsRow.MinHeight = 0;
+                    ModLibraryDetailsRow.Height = new GridLength(0);
+                    ModLibraryModsRow.Height = new GridLength(1, GridUnitType.Star);
+                }
+                else SetWorkflowPaneRatio(ModLibraryModsRow, ModLibraryDetailsRow, _modDetailsPaneRatio);
+            }
+            if (!wide) ScaleWorkflowPaneMinimums(ModLibraryPaneGrid, ModLibraryModsRow, ModLibraryDetailsRow, 120, 140);
+        }
     }
 
     private static void ScaleWorkflowPaneMinimums(Grid grid, RowDefinition upper, RowDefinition lower,

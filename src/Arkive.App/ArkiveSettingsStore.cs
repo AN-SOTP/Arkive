@@ -33,6 +33,8 @@ internal sealed record ArkiveSettings
 
     public double ModDetailsPaneRatio { get; init; } = 0.5;
 
+    public double ModInspectorWidthRatio { get; init; } = 0.32;
+
     public bool LibrarySetupExpanded { get; init; }
 
     public bool AuthoringDetailsExpanded { get; init; }

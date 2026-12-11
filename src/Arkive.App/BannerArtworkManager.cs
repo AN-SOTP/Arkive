@@ -12,7 +12,7 @@ internal sealed record BannerArtworkDefinition(
     string ResourcePath,
     Color Accent,
     Color SecondaryAccent,
-    Rect Viewbox,
+    double VerticalFocus,
     string SourcePage,
     bool LightHeader = false);
 
@@ -31,7 +31,7 @@ internal static class BannerArtworkManager
             // indigo shadows; the former cyan palette was not present in this image.
             Color.FromRgb(84, 84, 204),
             Color.FromRgb(40, 40, 120),
-            new Rect(0, 0.05, 1, 0.90),
+            0.07,
             "https://www.playlostark.com/en-us/game/releases/thaemine-extreme"),
         new(
             "ThaemineCommander",
@@ -42,7 +42,7 @@ internal static class BannerArtworkManager
             // rather than the bright azure used by the previous palette.
             Color.FromRgb(84, 108, 180),
             Color.FromRgb(56, 72, 88),
-            new Rect(0, 0, 1, 1),
+            0.14,
             "https://lostark.game.onstove.com/Artwork"),
         new(
             "Kazeros",
@@ -51,7 +51,7 @@ internal static class BannerArtworkManager
             "Assets/Banners/kazeros.jpg",
             Color.FromRgb(245, 195, 91),
             Color.FromRgb(198, 72, 51),
-            new Rect(0, 0.05, 1, 0.90),
+            0.19,
             "https://www.playlostark.com/en-us/game/releases/ends-of-the-abyss"),
         new(
             "KazerosAscendant",
@@ -60,7 +60,7 @@ internal static class BannerArtworkManager
             "Assets/Banners/kazeros-ascendant.jpg",
             Color.FromRgb(255, 103, 72),
             Color.FromRgb(184, 40, 33),
-            new Rect(0, 0, 1, 1),
+            0.46,
             "https://lostark.game.onstove.com/Artwork"),
         new(
             "KazerosFinalDay",
@@ -69,7 +69,7 @@ internal static class BannerArtworkManager
             "Assets/Banners/kazeros-final-day.jpg",
             Color.FromRgb(255, 104, 70),
             Color.FromRgb(126, 35, 31),
-            new Rect(0, 0, 1, 1),
+            0.53,
             "https://www.playlostark.com/en-us/game/releases/day-of-prophecy"),
         new(
             "Echidna",
@@ -78,7 +78,7 @@ internal static class BannerArtworkManager
             "Assets/Banners/echidna.jpg",
             Color.FromRgb(244, 81, 137),
             Color.FromRgb(192, 51, 49),
-            new Rect(0, 0.05, 1, 0.90),
+            0.13,
             "https://www.playlostark.com/en-us/game/releases/summer-heat"),
         new(
             "Brelshaza",
@@ -87,7 +87,7 @@ internal static class BannerArtworkManager
             "Assets/Banners/brelshaza.jpg",
             Color.FromRgb(185, 207, 255),
             Color.FromRgb(132, 94, 207),
-            new Rect(0, 0.05, 1, 0.90),
+            0.14,
             "https://www.playlostark.com/en-us/game/releases/the-bitter-cold"),
         new(
             "BrelshazaClassic",
@@ -96,7 +96,7 @@ internal static class BannerArtworkManager
             "Assets/Banners/brelshaza-classic.jpg",
             Color.FromRgb(169, 143, 255),
             Color.FromRgb(61, 58, 117),
-            new Rect(0, 0, 1, 1),
+            0.26,
             "https://www.playlostark.com/en-us/news/articles/2023-roadmap-part1"),
         new(
             "Nineveh",
@@ -105,7 +105,7 @@ internal static class BannerArtworkManager
             "Assets/Banners/nineveh.jpg",
             Color.FromRgb(112, 196, 226),
             Color.FromRgb(220, 181, 103),
-            new Rect(0, 0, 1, 1),
+            0.16,
             "https://www.playlostark.com/en-us/news/articles/elgacia-release-notes"),
         new(
             "Beatrice",
@@ -114,7 +114,7 @@ internal static class BannerArtworkManager
             "Assets/Banners/beatrice.jpg",
             Color.FromRgb(92, 201, 235),
             Color.FromRgb(219, 188, 118),
-            new Rect(0, 0, 1, 1),
+            0.21,
             "https://lostark.ru/news/1665-podrobnosti-obnovleniya-izmeneniya-v-blagoslovenii-beatris"),
         new(
             "Akkan",
@@ -123,7 +123,7 @@ internal static class BannerArtworkManager
             "Assets/Banners/akkan.jpg",
             Color.FromRgb(105, 200, 75),
             Color.FromRgb(171, 62, 50),
-            new Rect(0, 0, 1, 1),
+            0.41,
             "https://www.playlostark.com/en-gb/news/articles/designing-horror-bosses"),
         new(
             "Vykas",
@@ -132,7 +132,7 @@ internal static class BannerArtworkManager
             "Assets/Banners/vykas.jpg",
             Color.FromRgb(240, 72, 91),
             Color.FromRgb(128, 42, 63),
-            new Rect(0, 0, 1, 1),
+            0.26,
             "https://www.playlostark.com/en-gb/news/articles/lost-ark-academy-preparing-for-vykas"),
         new(
             "Behemoth",
@@ -141,7 +141,7 @@ internal static class BannerArtworkManager
             "Assets/Banners/behemoth.jpg",
             Color.FromRgb(67, 151, 225),
             Color.FromRgb(190, 145, 86),
-            new Rect(0, 0.05, 1, 0.90),
+            0.17,
             "https://www.playlostark.com/en-us/game/releases/chase-the-storm"),
         new(
             "Aegir",
@@ -150,7 +150,7 @@ internal static class BannerArtworkManager
             "Assets/Banners/aegir.jpg",
             Color.FromRgb(225, 91, 52),
             Color.FromRgb(123, 105, 85),
-            new Rect(0, 0.05, 1, 0.90),
+            0.10,
             "https://www.playlostark.com/en-us/news/articles/aegir-release-notes"),
         new(
             "MarianLastAffection",
@@ -161,7 +161,7 @@ internal static class BannerArtworkManager
             // The blue ribbon, on a light header that carries the church's white-gold light.
             Color.FromRgb(88, 132, 232),
             Color.FromRgb(206, 165, 110),
-            new Rect(0, 0, 1, 1),
+            0.40,
             "",
             LightHeader: true),
     ];
@@ -182,16 +182,6 @@ internal static class BannerArtworkManager
         }
 
         return Artwork[RandomNumberGenerator.GetInt32(Artwork.Count)];
-    }
-
-    public static BannerArtworkDefinition ResolveSettingsSelection(
-        string? preference,
-        BannerArtworkDefinition current)
-    {
-        var normalized = NormalizePreference(preference);
-        return string.Equals(normalized, RandomPreference, StringComparison.Ordinal)
-            ? current
-            : Artwork.First(item => string.Equals(item.Id, normalized, StringComparison.Ordinal));
     }
 
     public static ImageSource LoadImage(BannerArtworkDefinition artwork)
@@ -307,10 +297,10 @@ internal static class BannerArtworkManager
         };
         brush.GradientStops.Add(new GradientStop(Mix(artwork.Accent, Colors.Black, 0.84), 0));
         brush.GradientStops.Add(new GradientStop(Mix(artwork.Accent, Colors.Black, 0.78), 0.28));
-        brush.GradientStops.Add(new GradientStop(Mix(artwork.Accent, Colors.Black, 0.62), 0.46));
-        brush.GradientStops.Add(new GradientStop(Mix(artwork.Accent, Colors.Black, 0.46), 0.62));
-        brush.GradientStops.Add(new GradientStop(Mix(artwork.Accent, Colors.Black, 0.34), 0.80));
-        brush.GradientStops.Add(new GradientStop(Mix(artwork.Accent, Colors.Black, 0.25), 1));
+        brush.GradientStops.Add(new GradientStop(Mix(artwork.Accent, Colors.Black, 0.72), 0.46));
+        brush.GradientStops.Add(new GradientStop(Mix(artwork.Accent, Colors.Black, 0.76), 0.62));
+        brush.GradientStops.Add(new GradientStop(Mix(artwork.Accent, Colors.Black, 0.82), 0.80));
+        brush.GradientStops.Add(new GradientStop(Mix(artwork.Accent, Colors.Black, 0.88), 1));
         brush.Freeze();
         return brush;
     }

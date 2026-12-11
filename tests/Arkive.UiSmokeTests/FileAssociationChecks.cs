@@ -24,7 +24,7 @@ internal static class FileAssociationChecks
         Check(files.Count == 2 && files.All(Path.IsPathFullyQualified), "Shell opening accepts non-mod arguments or duplicate paths.");
         Console.WriteLine("PASS: app icons include 16–256 pixel sizes and shell opening only routes .arkive files to import");
 
-        var settings = new AppearanceSettingsWindow("Dark", "random", false, false)
+        var settings = new AppearanceSettingsWindow("Dark", false, false)
         { Owner = window, Left = -5000, Top = -5000, WindowStartupLocation = WindowStartupLocation.Manual };
         settings.Show();
         settings.UpdateLayout();

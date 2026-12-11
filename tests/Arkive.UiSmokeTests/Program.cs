@@ -89,7 +89,7 @@ internal static class Program
         Check(ReadyCheckedChecks.GameDatabase(window) is null &&
               !Control<TextBlock>(window, "GameMetadataText").Text.Contains("relationships", StringComparison.Ordinal),
             "The game database was loaded at launch.");
-        tabs.SelectedItem = Control<TabItem>(window, "LibraryTab");
+        WorkspaceChecks.Open(window, "Explore");
         await UntilAsync(() => Control<DataGrid>(window, "LibraryGrid").Items.Count == 3,
             () => $"The Asset Library did not run its restored search when first shown: {Control<TextBlock>(window, "LibraryCountText").Text}");
         // In-game names come from the game database mapping, which loads after the first search on slow machines.
@@ -97,7 +97,7 @@ internal static class Program
             () => $"The game database mapping did not load: {Control<TextBlock>(window, "GameMetadataText").Text}");
         Check(ReadyCheckedChecks.GameDatabase(window) is not null, "Showing the Asset Library did not load the game database.");
         Console.WriteLine("PASS: the game database loads when the Asset Library is first shown, not at launch, and its restored search runs then");
-        tabs.SelectedItem = Control<TabItem>(window, "ModifiedUpksTab");
+        WorkspaceChecks.Open(window, "Mods");
         window.UpdateLayout();
         Check(tabs.Items.OfType<TabItem>().Where(tab => tab.Visibility == Visibility.Visible)
                 .Select(tab => tab.Header.ToString()).SequenceEqual(["Asset Library", "Create Mod", "Edit Mods", "Simple Upscale", "Outfit Swap", "Sounds", "Login Screen", "Fonts", "Language", "Tweaks", "Boss Attacks", "Mods"]),
@@ -175,6 +175,7 @@ internal static class Program
         Check(results.Items.Count == 3, "The asset library cannot search by package filename.");
         await SearchLibraryAsync(window, "fixture_alias.upk");
         Check(results.Items.Count == 3, "The asset library cannot search by decoded filename.");
+        WorkspaceChecks.Explore(window);
         if (screenshotDirectory is not null) Capture(window, screenshotDirectory, "asset-library.png");
         Console.WriteLine("PASS: full asset library searches filenames, game names, and metadata-only assets with preview and information controls");
         await CheckProblemReportAsync(window, root);
@@ -236,6 +237,7 @@ internal static class Program
             "An empty draft became a portable mod.");
         Console.WriteLine("PASS: incomplete authoring produces an inline actionable message");
         if (screenshotDirectory is not null) Capture(window, screenshotDirectory, "authoring.png");
+        WorkspaceChecks.Workshop(window, screenshotDirectory);
         var firstLog = TweakBusChecks.SessionLogPath(window);
         window.Close();
         await UntilAsync(() => !window.IsVisible, () => "The initial test window did not finish closing.");
@@ -312,7 +314,7 @@ internal static class Program
         }));
     }
 
-    private static T Invoke<T>(MainWindow window, string method, params object?[] arguments) =>
+    internal static T Invoke<T>(MainWindow window, string method, params object?[] arguments) =>
         (T)typeof(MainWindow).GetMethod(method, BindingFlags.Instance | BindingFlags.NonPublic)!.Invoke(window, arguments)!;
 
     // The button itself shows a message box and Explorer, so the report is made from the same content directly.

@@ -18,6 +18,8 @@ internal static class ModSearchDropChecks
         var clear = Control<Button>(window, "ModLibrarySearchClearButton");
         var status = Control<TextBlock>(window, "ModLibraryStatusText");
         await UntilAsync(() => Control<Button>(window, "ModLibraryApplyButton").IsEnabled);
+        await UntilAsync(() => Control<Panel>(window, "WorkspacePages").IsEnabled);
+        WorkspaceChecks.Mods(window, grid);
         var all = Names(grid);
         Check(all.Length >= 3 && search.Text.Length == 0 && count.Text.Length == 0 && !clear.IsEnabled,
             $"The Mods list search did not start empty with every mod shown: mods={string.Join(", ", all)}, search={search.Text}.");

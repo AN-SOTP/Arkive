@@ -332,7 +332,7 @@ public partial class MainWindow : Window
         if ((sender as FrameworkElement)?.DataContext is not ModOverlapRow overlap ||
             _modLibraryRows.FirstOrDefault(row =>
                 row.Entry.ModId.Equals(overlap.Other.ModId, StringComparison.OrdinalIgnoreCase)) is not { } row) return;
-        if (!ShowsInModSearch(row)) ModLibrarySearchTextBox.Clear();
+        RevealMod(row);
         if (row.Group is { IsPack: true, IsExpanded: false } group)
         {
             group.IsExpanded = true;

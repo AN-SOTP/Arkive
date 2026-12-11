@@ -338,6 +338,13 @@ public partial class MainWindow : Window
     private async void ClearLibrarySearchButton_Click(object sender, RoutedEventArgs e)
     {
         LibrarySearchTextBox.Clear();
+        ResetLibraryFilters();
+        await ApplyLibraryFilterAsync("search cleared");
+        LibrarySearchTextBox.Focus();
+    }
+
+    private void ResetLibraryFilters()
+    {
         _suppressLibrarySearchOptionRefresh = true;
         try
         {
@@ -351,9 +358,6 @@ public partial class MainWindow : Window
         {
             _suppressLibrarySearchOptionRefresh = false;
         }
-
-        await ApplyLibraryFilterAsync("search cleared");
-        LibrarySearchTextBox.Focus();
     }
 
     private async Task LoadLibraryDocumentsAsync(string trigger = "cache reload")
@@ -564,9 +568,14 @@ public partial class MainWindow : Window
         }
     }
 
+    private static bool CanSendToWorkshop(LibraryAssetRow row) =>
+        !IsLibrarySoundRow(row) && AssetTypes.Editable(row.Kind, row.ClassName) is not null;
+
     private void UpdateLibraryActionState()
     {
         var row = LibraryGrid.SelectedItem as LibraryAssetRow;
+        AssetActionsButton.IsEnabled = row is not null;
+        FindInWorkshopButton.IsEnabled = row is not null && CanSendToWorkshop(row);
         UpdateLibraryExtractionActions(row);
         if (row is not null && IsLibrarySoundRow(row))
         {

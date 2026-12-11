@@ -213,7 +213,6 @@ public partial class MainWindow : Window
     {
         var dialog = new AppearanceSettingsWindow(
             _appearanceTheme,
-            _bannerArtworkPreference,
             _compactDensity,
             _showValidationPane,
             _checkForUpdatesOnStartup ?? _restoredSettings.CheckForUpdatesOnStartup,
@@ -227,11 +226,8 @@ public partial class MainWindow : Window
         }
 
         _appearanceTheme = dialog.SelectedTheme;
-        _bannerArtworkPreference = dialog.SelectedBannerArtwork;
-        _activeBannerArtwork = BannerArtworkManager.ResolveSettingsSelection(
-            _bannerArtworkPreference,
-            _activeBannerArtwork);
         _compactDensity = dialog.CompactDensity;
+        CompactToggle.IsChecked = _compactDensity;
         _checkForUpdatesOnStartup = dialog.CheckForUpdatesOnStartup;
         _effectiveAppearanceTheme = AppearanceManager.Apply(_appearanceTheme, _compactDensity);
         ApplyBannerArtwork(_activeBannerArtwork);
@@ -433,6 +429,7 @@ public partial class MainWindow : Window
                 ResultsPaneRatio = Math.Clamp(paneRatio, 0.25, 0.9),
                 AuthoringSearchPaneRatio = _authoringSearchPaneRatio,
                 ModDetailsPaneRatio = _modDetailsPaneRatio,
+                ModInspectorWidthRatio = _modInspectorWidthRatio,
                 LibrarySetupExpanded = LibrarySetupExpander.IsExpanded,
                 AuthoringDetailsExpanded = AuthoringMetadataExpander.IsExpanded,
                 AuthoringSearchExpanded = AuthoringSearchExpander.IsExpanded,

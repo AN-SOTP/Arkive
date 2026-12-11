@@ -56,6 +56,14 @@ internal static class WorkflowLayoutChecks
         var modMinimum = modGrid.MinHeight;
         modGrid.MinHeight = Math.Max(modGrid.ActualHeight, 600);
         window.UpdateLayout();
+        var inspector = Control<ColumnDefinition>(window, "ModInspectorColumn");
+        var previousWidth = inspector.ActualWidth;
+        Check(previousWidth >= 330, "The wide inspector did not open beside the mod list.");
+        Resize(window, "ModLibraryPaneSplitter", Key.Left);
+        Check(inspector.ActualWidth > previousWidth + 10, "The horizontal inspector split cannot be resized.");
+        var desktopWidth = window.Width;
+        window.Width = 1100;
+        window.UpdateLayout();
         var detailsRow = Control<RowDefinition>(window, "ModLibraryDetailsRow");
         before = detailsRow.ActualHeight;
         Resize(window, "ModLibraryPaneSplitter", Key.Down);
@@ -64,6 +72,9 @@ internal static class WorkflowLayoutChecks
             "The redundant inner Mod library tab strip still occupies space.");
         Console.WriteLine("PASS: mod details resize without a redundant inner tab strip");
         modGrid.MinHeight = modMinimum;
+        window.Width = desktopWidth;
+        window.UpdateLayout();
+        Check(inspector.ActualWidth > previousWidth + 10, "Switching layouts lost the inspector width.");
 
         tabs.SelectedItem = Control<TabItem>(window, "WorkshopTab");
         var width = window.Width;
@@ -89,6 +100,13 @@ internal static class WorkflowLayoutChecks
         Check(Control<Button>(window, "ModLibraryNewButton").IsVisible,
             "The mod library has no visible content after restarting.");
         using var settings = JsonDocument.Parse(File.ReadAllText(Path.Combine(root, "cache", "arkive-settings.json")));
+        var width = window.Width;
+        var inspector = Control<ColumnDefinition>(window, "ModInspectorColumn").Width.Value;
+        var list = Control<ColumnDefinition>(window, "ModListColumn").Width.Value;
+        Check(Math.Abs(inspector / (inspector + list) - settings.RootElement.GetProperty("ModInspectorWidthRatio").GetDouble()) < 0.001,
+            "The inspector split was not restored.");
+        window.Width = 1100;
+        window.UpdateLayout();
         foreach (var (upper, lower, property) in new[]
         {
             ("AuthoringAssetsRow", "AuthoringSearchRow", "AuthoringSearchPaneRatio"),
@@ -101,6 +119,8 @@ internal static class WorkflowLayoutChecks
             Check(Math.Abs(bottom / (top + bottom) - expected) < 0.001,
                 $"The saved {property} was not restored.");
         }
+        window.Width = width;
+        window.UpdateLayout();
         Check(Control<Expander>(window, "AuthoringSearchExpander").IsExpanded,
             "The search panel's expanded state was not restored.");
         Console.WriteLine("PASS: workflow pane sizes and expanded states survive restarting");

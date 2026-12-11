@@ -33,7 +33,7 @@
                 </Grid.ColumnDefinitions>
                 <Grid.RowDefinitions>
                     <RowDefinition Height="Auto" />
-                    <RowDefinition Height="22" />
+                    <RowDefinition Height="0" />
                     <RowDefinition Height="Auto" />
                     <RowDefinition Height="22" />
                     <RowDefinition Height="Auto" />
@@ -56,13 +56,6 @@
                     <ComboBoxItem Content="Pure black (high contrast)" Tag="Black" />
                 </ComboBox>
 
-                <StackPanel Grid.Row="2">
-                    <TextBlock Text="Banner artwork" FontWeight="SemiBold" />
-                    <TextBlock Text="The artwork also sets Arkive's accent colour."
-                               FontSize="12" TextWrapping="Wrap"
-                               Foreground="{DynamicResource TextSecondaryBrush}" />
-                </StackPanel>
-                <ComboBox x:Name="BannerArtworkComboBox" Grid.Row="2" Grid.Column="1" />
 
                 <StackPanel Grid.Row="4">
                     <TextBlock Text="Interface density" FontWeight="SemiBold" />

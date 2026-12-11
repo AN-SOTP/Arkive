@@ -450,6 +450,7 @@ public partial class MainWindow : Window
         SourceInitialized += (_, _) => StartTweakBus();
         SourceInitialized += (_, _) => StartSpotifyPlayer();
         ApplyRestoredSettings(_restoredSettings);
+        InitializeWorkspaces();
         Log($"Arkive session started. Log file: {_sessionLog.FilePath}");
         Log($"Arkive {typeof(MainWindow).Assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion ?? "unknown"} " +
             $"from {AppContext.BaseDirectory}; {RuntimeInformation.OSDescription} {RuntimeInformation.OSArchitecture}; " +

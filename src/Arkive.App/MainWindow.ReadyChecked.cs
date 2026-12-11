@@ -80,8 +80,8 @@ public partial class MainWindow
         ModLibraryGrid.ItemsSource = view;
         // A mod just imported, created or renamed is shown even when the search would hide it.
         if (selectModId is not null && rows.FirstOrDefault(row => row.Entry.ModId.Equals(
-                selectModId, StringComparison.OrdinalIgnoreCase)) is { } wanted && !ShowsInModSearch(wanted))
-            ModLibrarySearchTextBox.Clear();
+                selectModId, StringComparison.OrdinalIgnoreCase)) is { } wanted)
+            RevealMod(wanted);
         ShowModOverlapWarning();
         ShowModSearchCount(view.Count);
         // Only mods the search box shows can be chosen.
@@ -116,7 +116,7 @@ public partial class MainWindow
             ? "No mods yet. Choose New mod to create one, or Import to add a shared .arkive file."
             : $"{rows.Length:N0} mod(s), {enabled:N0} enabled, {inGame:N0} fully in game. " +
               (ties > 0 ? $"{ties:N0} mod(s) have tied priorities. " : string.Empty) +
-              (pending + disabledActive + unsaved + unlisted + outsideCount + ties > 0 ? "Apply changes to update the game. " : "The game matches the enabled mods. ") +
+              (outsideCount > 0 ? "Check game files before applying. " : pending + disabledActive + unsaved + unlisted + ties > 0 ? "Apply changes to update the game. " : "The game matches the enabled mods. ") +
               (issueCount > 0 ? $"{issueCount:N0} mod file(s) could not be loaded or updated (see Diagnostics)." : string.Empty);
         return rows;
     }

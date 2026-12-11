@@ -466,6 +466,22 @@ public sealed class ArkiveModLibrary
         }, cancellationToken);
     }
 
+    public Task<ArkiveModLibraryManifest> SetPrioritiesAsync(
+        IReadOnlyCollection<string> modIds, int priority, CancellationToken cancellationToken = default)
+    {
+        ValidatePriority(priority);
+        var ids = modIds.ToHashSet(StringComparer.OrdinalIgnoreCase);
+        return UpdateAsync(current =>
+        {
+            if (ids.FirstOrDefault(id => current.Find(id) is null) is { } missing)
+                Refuse("LIB020", $"Mod {missing} is not in the library.");
+            return current with
+            {
+                Mods = current.Mods.Select(mod => ids.Contains(mod.ModId) ? mod with { Priority = priority } : mod).ToArray()
+            };
+        }, cancellationToken);
+    }
+
     public Task<ArkiveModLibraryManifest> SetPriorityAsync(
         string modId, int priority, CancellationToken cancellationToken = default)
     {

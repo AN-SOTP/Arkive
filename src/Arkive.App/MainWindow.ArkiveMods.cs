@@ -482,6 +482,7 @@ public partial class MainWindow : Window
         ModLibraryExportButton.IsEnabled = idle && hasRow;
         ModLibraryEnableButton.IsEnabled = idle && row is not null;
         var chosen = SelectedModRows();
+        UpdateModInspector(chosen, idle);
         ModLibraryEnableButton.Header = chosen.Length > 1
             ? $"{(chosen.Any(item => !item.Enabled) ? "Enable" : "Disable")} {chosen.Length:N0} mods"
             : row?.Enabled == true ? "Disable" : "Enable";
@@ -495,7 +496,7 @@ public partial class MainWindow : Window
         ModLibraryUpdateButton.IsEnabled = idle && hasRow;
         ModLibraryGoToPackageButton.IsEnabled = idle && row is not null;
         ModLibraryRemoveButton.IsEnabled = idle && row is not null;
-        ModLibraryRemoveButton.Content = chosen.Length > 1 ? $"Delete {chosen.Length:N0} mods" : "Delete mod";
+        ModLibraryRemoveButton.Content = chosen.Length > 1 ? $"Delete {chosen.Length:N0} mods" : "Delete";
         UpdateReleaseWorkingFilesItems(row, idle, chosen.Length);
         ModLibraryRemoveAssetButton.IsEnabled = idle && hasRow && assetCount > 0;
         ModLibraryRemoveAssetButton.Content = assetCount > 0 ? $"Remove selected ({assetCount:N0})" : "Remove selected assets";
@@ -696,7 +697,7 @@ public partial class MainWindow : Window
     private async void ModLibraryGrid_PreviewKeyDown(object sender, KeyEventArgs e)
     {
         if (e.OriginalSource is TextBox || ModLibraryGrid.SelectedItem is not ModLibraryRow row || !ModLibraryIdle) return;
-        if (e.Key == Key.F2)
+        if (e.Key == Key.F2 && ModLibraryGrid.SelectedItems.Count == 1)
         {
             e.Handled = true;
             ModLibraryRowRenameItem_Click(sender, e);
@@ -704,7 +705,8 @@ public partial class MainWindow : Window
         else if (Keyboard.Modifiers == ModifierKeys.Control && e.Key is Key.Up or Key.Down)
         {
             e.Handled = true;
-            await SetModPriorityAsync(row, Math.Clamp(row.Priority + (e.Key == Key.Up ? 1 : -1),
+            if (ModLibraryGrid.SelectedItems.Count > 1) await AdjustGroupPriorityAsync(e.Key == Key.Up ? 1 : -1);
+            else await SetModPriorityAsync(row, Math.Clamp(row.Priority + (e.Key == Key.Up ? 1 : -1),
                 ArkiveModLibrary.MinimumPriority, ArkiveModLibrary.MaximumPriority));
         }
     }
@@ -731,16 +733,15 @@ public partial class MainWindow : Window
         ModLibraryRowEnableItem.Header = several
             ? $"{(rows.Any(item => !item.Enabled) ? "Enable" : "Disable")} {rows.Length:N0} mods"
             : row?.Enabled == true ? "Disable" : "Enable";
-        ModLibraryRowEnableItem.IsEnabled = ModLibraryRowPriorityUpItem.IsEnabled =
+        ModLibraryRowPriorityItem.IsEnabled = ModLibraryRowEnableItem.IsEnabled = ModLibraryRowPriorityUpItem.IsEnabled =
             ModLibraryRowPriorityDownItem.IsEnabled = enabled;
         ModLibraryRowRenameItem.IsEnabled = ModLibraryRowAuthorItem.IsEnabled = enabled && !row!.Status.FileMissing;
         ModLibraryRowDeleteItem.IsEnabled = enabled;
         ModLibraryRowDeleteItem.Header = several ? $"Delete {rows.Length:N0} mods" : "Delete mod";
         UpdateReleaseWorkingFilesItems(row, ModLibraryIdle, rows.Length);
-        // Priority, name and author belong to one mod; with several chosen only what applies to all of them shows.
+
         var single = several ? Visibility.Collapsed : Visibility.Visible;
-        ModLibraryRowPriorityUpItem.Visibility = ModLibraryRowPriorityDownItem.Visibility =
-            ModLibraryRowRenameItem.Visibility = ModLibraryRowAuthorItem.Visibility = single;
+        ModLibraryRowRenameItem.Visibility = ModLibraryRowAuthorItem.Visibility = single;
         ModLibraryRowUpdateItem.Header = several ? $"Update {rows.Length:N0} mods for this game version" : "Update for this game version";
         ModLibraryRowUpdateItem.IsEnabled = enabled && rows.All(item => !item.Status.FileMissing);
         ModLibraryRowEditUpscaleItem.Visibility = !several && row is not null && IsEditableUpscaleMod(row.Entry.Manifest)
@@ -815,13 +816,15 @@ public partial class MainWindow : Window
 
     private async void ModLibraryPriorityUpButton_Click(object sender, RoutedEventArgs e)
     {
-        if (ModLibraryGrid.SelectedItem is ModLibraryRow row)
+        if (ModLibraryGrid.SelectedItems.Count > 1) await AdjustGroupPriorityAsync(1);
+        else if (ModLibraryGrid.SelectedItem is ModLibraryRow row)
             await SetModPriorityAsync(row, Math.Min(ArkiveModLibrary.MaximumPriority, row.Priority + 1));
     }
 
     private async void ModLibraryPriorityDownButton_Click(object sender, RoutedEventArgs e)
     {
-        if (ModLibraryGrid.SelectedItem is ModLibraryRow row)
+        if (ModLibraryGrid.SelectedItems.Count > 1) await AdjustGroupPriorityAsync(-1);
+        else if (ModLibraryGrid.SelectedItem is ModLibraryRow row)
             await SetModPriorityAsync(row, Math.Max(ArkiveModLibrary.MinimumPriority, row.Priority - 1));
     }
 

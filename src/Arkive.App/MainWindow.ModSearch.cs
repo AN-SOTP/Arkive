@@ -13,8 +13,35 @@ public partial class MainWindow : Window
 
     private string ModSearchText => ModLibrarySearchTextBox?.Text.Trim() ?? string.Empty;
 
+    private string _modFilter = "All mods";
+
+    private void SetModFilter(string filter)
+    {
+        if (filter == _modFilter) return;
+        _modFilter = filter;
+        ApplyModSearch();
+        SyncWorkspace();
+    }
+
+    private void RevealMod(ModLibraryRow row)
+    {
+        if (ShowsInModSearch(row)) return;
+        SetModFilter("All mods");
+        if (!ShowsInModSearch(row)) ModLibrarySearchTextBox.Clear();
+    }
+
+    private static bool HasConflict(ModLibraryRow row) =>
+        row.Enabled && (row.Status.TiedCount > 0 || row.Status.OverriddenCount > 0 ||
+            row.Status.Assets.Any(asset => asset.Competitor is not null));
+
     private bool ShowsInModSearch(object item) =>
-        item is ModLibraryRow row && ArkiveModSearch.Matches(ModSearchText, row.Entry.Manifest, row.Group?.Pack);
+        item is ModLibraryRow row && (_modFilter switch
+        {
+            "Enabled" => row.Enabled,
+            "Disabled" => !row.Enabled,
+            "Conflicts" => HasConflict(row),
+            _ => true
+        }) && ArkiveModSearch.Matches(ModSearchText, row.Entry.Manifest, row.Group?.Pack);
 
     private void ModLibrarySearchTextBox_TextChanged(object sender, TextChangedEventArgs e) => ApplyModSearch();
 
@@ -34,6 +61,8 @@ public partial class MainWindow : Window
     private void ApplyModSearch()
     {
         if (ModLibraryGrid?.ItemsSource is not ListCollectionView view) return;
+        if (view.IsEditingItem) ModLibraryGrid.CommitEdit(DataGridEditingUnit.Row, true);
+        if (view.IsEditingItem) return;
         view.Refresh();
         if (ModLibraryGrid.SelectedItem is null && view.Count > 0) ModLibraryGrid.SelectedItem = view.GetItemAt(0);
         ShowModSearchCount(view.Count);

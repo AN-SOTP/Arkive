@@ -359,6 +359,21 @@ internal static class ArkiveModSmokeTests
                ArkiveModPackStore.PriorityRaiseToWin(holyPack, mods) == 0,
             "making the pack win did not raise its mods together, keeping their order");
 
+        var updated = library.SetPrioritiesAsync(ids[..2], 8).GetAwaiter().GetResult();
+        Assert(updated.Find(ids[0])!.Priority == 8 && updated.Find(ids[1])!.Priority == 8 &&
+               updated.Find(ids[3])!.Priority == 4, "setting the selected priorities changed the wrong mods");
+        var beforeRejectedChange = File.ReadAllBytes(library.ManifestPath);
+        try
+        {
+            library.SetPrioritiesAsync([ids[1], "unknown"], 3).GetAwaiter().GetResult();
+            throw new InvalidOperationException("a missing mod did not block the group priority change");
+        }
+        catch (ArkiveModRefusalException exception) when (exception.Code == "LIB020")
+        {
+            Assert(beforeRejectedChange.SequenceEqual(File.ReadAllBytes(library.ManifestPath)),
+                "a rejected group priority change left a partial update");
+        }
+
         store.RemoveMod(ids[0]);
         store.SetCollapsed(holy.PackId, true);
         store.HideOverlapWarning("a>b:False:1");
