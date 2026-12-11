@@ -279,6 +279,7 @@ internal static class Program
             Capture(window, screenshotDirectory, "mods.png");
         }
         BannerHeaderChecks.Verify();
+        ControlThemeChecks.Verify();
         await CloseGuardChecks.VerifyAsync(window);
         window.Close();
         await UntilAsync(() => !window.IsVisible);

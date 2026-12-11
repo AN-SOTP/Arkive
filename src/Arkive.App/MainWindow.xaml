@@ -1,6 +1,7 @@
 <Window x:Class="Arkive.App.MainWindow"
         xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:local="clr-namespace:Arkive.App"
         xmlns:wv2="clr-namespace:Microsoft.Web.WebView2.Wpf;assembly=Microsoft.Web.WebView2.Wpf"
         Title="Arkive"
         Icon="Assets/Arkive.ico"
@@ -18,8 +19,36 @@
         PreviewDragOver="Window_PreviewDragOver"
         PreviewDrop="Window_PreviewDrop">
     <Window.Resources>
+        <Style x:Key="SearchField" TargetType="TextBox" BasedOn="{StaticResource {x:Type TextBox}}">
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="TextBox">
+                        <Border x:Name="Field" Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="1">
+                            <DockPanel>
+                                <Path Style="{StaticResource LineIcon}" Data="{StaticResource Icon.search}" Margin="10,0,5,0"/>
+                                <Grid>
+                                    <TextBlock x:Name="Hint" Text="{TemplateBinding Tag}" Foreground="{DynamicResource TextSecondaryBrush}"
+                                               Margin="6,0" VerticalAlignment="Center" Visibility="Collapsed" IsHitTestVisible="False" TextTrimming="CharacterEllipsis"/>
+                                    <ScrollViewer x:Name="PART_ContentHost" VerticalAlignment="Center"/>
+                                </Grid>
+                            </DockPanel>
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="Text" Value="">
+                                <Setter TargetName="Hint" Property="Visibility" Value="Visible"/>
+                            </Trigger>
+                            <Trigger Property="IsKeyboardFocusWithin" Value="True">
+                                <Setter TargetName="Field" Property="BorderBrush" Value="{DynamicResource AccentBrush}"/>
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
         <Style x:Key="WorkspaceButton" TargetType="Button" BasedOn="{StaticResource {x:Type Button}}">
             <Setter Property="Height" Value="46" />
+            <Setter Property="ContentTemplate" Value="{StaticResource NavigationCaption}" />
+            <Setter Property="MinWidth" Value="126"/>
             <Setter Property="FontSize" Value="15" />
             <Setter Property="FontWeight" Value="SemiBold" />
             <Setter Property="Padding" Value="19,0" />
@@ -37,9 +66,10 @@
             </Style.Triggers>
         </Style>
         <Style x:Key="RailButton" TargetType="Button" BasedOn="{StaticResource WorkspaceButton}">
-            <Setter Property="Height" Value="36" />
-            <Setter Property="Padding" Value="10,0" />
-            <Setter Property="HorizontalContentAlignment" Value="Left" />
+            <Setter Property="Height" Value="Auto" />
+            <Setter Property="MinHeight" Value="34" />
+            <Setter Property="Padding" Value="8,0" />
+            <Setter Property="HorizontalContentAlignment" Value="Stretch" />
             <Setter Property="FontSize" Value="13" />
             <Setter Property="FontWeight" Value="Normal" />
             <Setter Property="BorderThickness" Value="2,0,0,0" />
@@ -49,6 +79,36 @@
             <Setter Property="FontSize" Value="11" />
             <Setter Property="FontWeight" Value="SemiBold" />
             <Setter Property="Margin" Value="12,17,0,7" />
+        </Style>
+        <Style x:Key="WorkspaceTable" TargetType="DataGrid" BasedOn="{StaticResource {x:Type DataGrid}}">
+            <Setter Property="RowHeight" Value="{DynamicResource WorkspaceRowHeight}"/>
+            <Setter Property="RowBackground" Value="{DynamicResource AppBackgroundBrush}"/>
+            <Setter Property="AlternatingRowBackground" Value="{DynamicResource AppBackgroundBrush}"/>
+            <Setter Property="Background" Value="{DynamicResource AppBackgroundBrush}"/>
+            <Setter Property="BorderThickness" Value="0,1"/>
+        </Style>
+        <Style x:Key="WorkspaceCell" TargetType="DataGridCell" BasedOn="{StaticResource {x:Type DataGridCell}}">
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="DataGridCell">
+                        <Border x:Name="Cell" Background="{TemplateBinding Background}" BorderThickness="2,0,0,0" BorderBrush="Transparent">
+                            <ContentPresenter VerticalAlignment="Center" Margin="5,0,3,0"/>
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <MultiDataTrigger>
+                                <MultiDataTrigger.Conditions>
+                                    <Condition Binding="{Binding IsSelected, RelativeSource={RelativeSource Self}}" Value="True"/>
+                                    <Condition Binding="{Binding Column.DisplayIndex, RelativeSource={RelativeSource Self}}" Value="0"/>
+                                </MultiDataTrigger.Conditions>
+                                <Setter TargetName="Cell" Property="BorderBrush" Value="{DynamicResource AccentBrush}"/>
+                            </MultiDataTrigger>
+                            <Trigger Property="IsKeyboardFocused" Value="True">
+                                <Setter TargetName="Cell" Property="BorderBrush" Value="{DynamicResource AccentBrush}"/>
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
         </Style>
         <Style x:Key="PageTitle" TargetType="TextBlock">
             <Setter Property="FontSize" Value="21" />
@@ -152,32 +212,37 @@
                     </Grid.ColumnDefinitions>
                     <StackPanel Grid.ColumnSpan="3" Panel.ZIndex="1"
                                 HorizontalAlignment="Center" VerticalAlignment="Center"
-                                IsHitTestVisible="False">
+                                Orientation="Horizontal" IsHitTestVisible="False">
                         <StackPanel.Effect>
                             <DropShadowEffect Color="{DynamicResource BannerTitleShadowColor}" BlurRadius="8"
                                               ShadowDepth="1" Opacity="0.85" />
                         </StackPanel.Effect>
-                        <TextBlock Text="A R K I V E" TextAlignment="Center"
+                        <Image Source="Assets/Arkive.ico" Width="38" Height="38" Margin="0,0,10,0" RenderOptions.BitmapScalingMode="HighQuality"/>
+                        <StackPanel>
+                        <TextBlock Text="A R K I V E" TextAlignment="Left"
                                    Foreground="{DynamicResource HeaderTextBrush}"
-                                   FontSize="21" FontWeight="SemiBold" />
-                        <TextBlock Text="LOST ARK MOD WORKBENCH" Margin="1,2,0,0"
+                                   FontSize="21" FontWeight="Bold" />
+                        <TextBlock Text="LOST ARK WORKBENCH" Margin="1,2,0,0"
                                    TextAlignment="Center"
                                    Foreground="{DynamicResource HeaderMutedTextBrush}"
                                    FontSize="10" FontWeight="SemiBold" />
+                        </StackPanel>
                     </StackPanel>
                     <StackPanel Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Center">
                         <Button x:Name="WorkspaceSearchButton" Click="WorkspaceSearch_Click" AutomationProperties.Name="Search Arkive"
                                 ToolTip="Find a tool, mod or asset (Ctrl+K)">
                             <StackPanel Orientation="Horizontal">
-                                <TextBlock FontFamily="Segoe MDL2 Assets" Text="&#xE721;" VerticalAlignment="Center" Margin="0,0,8,0"/>
+                                <Path Style="{StaticResource LineIcon}" Data="{StaticResource Icon.search}" Margin="0,0,8,0" Stroke="{DynamicResource HeaderTextBrush}"/>
                                 <TextBlock Text="Search Arkive" VerticalAlignment="Center" FontWeight="SemiBold"/>
                                 <Border BorderThickness="1" BorderBrush="{DynamicResource HeaderButtonBorderBrush}" Padding="4,1" Margin="12,0,0,0">
                                     <TextBlock Text="Ctrl K" FontSize="11"/>
                                 </Border>
                             </StackPanel>
                         </Button>
-                        <Button x:Name="ArtworkButton" FontFamily="Segoe MDL2 Assets" FontSize="16" Content="&#xEB9F;"
-                                Click="ArtworkButton_Click" AutomationProperties.Name="Header artwork" ToolTip="Header artwork and accent colour" />
+                        <Button x:Name="ArtworkButton"
+                                Click="ArtworkButton_Click" AutomationProperties.Name="Header artwork" ToolTip="Header artwork and accent colour">
+                            <Path Data="{StaticResource Icon.image}" Style="{StaticResource LineIcon}" Stroke="{DynamicResource HeaderTextBrush}"/>
+                        </Button>
                             <Button x:Name="PackageActionsButton" Content="···" ToolTip="Package actions, logs and licence" Margin="0"
                                     Click="PackageActionsButton_Click">
                             <Button.ContextMenu>
@@ -251,19 +316,19 @@
                 BorderBrush="{DynamicResource BorderBrush}" BorderThickness="0,0,1,0" x:Name="NavigationRail">
             <DockPanel Margin="8,0,8,8">
                 <StackPanel DockPanel.Dock="Bottom">
-                    <Button Content="Settings" Style="{StaticResource RailButton}" Click="AppearanceSettingsButton_Click" />
-                            <Button x:Name="ReportProblemButton" Style="{StaticResource RailButton}" Content="Report a problem" Click="ReportProblemButton_Click"
+                    <Button Content="Settings" local:Navigation.Icon="{StaticResource Icon.settings}" Style="{StaticResource RailButton}" Click="AppearanceSettingsButton_Click" />
+                            <Button x:Name="ReportProblemButton" local:Navigation.Icon="{StaticResource Icon.help}" Style="{StaticResource RailButton}" Content="Report a problem" Click="ReportProblemButton_Click"
                                     ToolTip="Pack Arkive's recent logs, your mod list and the checks of the meshes you're editing into one file and copy it, ready to send. No game files or settings are included." />
                 </StackPanel>
                 <ScrollViewer VerticalScrollBarVisibility="Auto">
                     <StackPanel>
                         <StackPanel x:Name="WorkspacePages"/>
                         <StackPanel x:Name="ModRailTools" Visibility="Collapsed">
-                            <Button Style="{StaticResource RailButton}" x:Name="ModLibraryNewPackButton" Content="New pack…" Click="ModLibraryNewPackButton_Click"
+                            <Button Style="{StaticResource RailButton}" x:Name="ModLibraryNewPackButton" local:Navigation.Icon="{StaticResource Icon.folder}" Content="New pack…" Click="ModLibraryNewPackButton_Click"
                                                 ToolTip="Group several mods into a pack that turns on and off with one switch." />
-                            <Button Style="{StaticResource RailButton}" x:Name="ModLibraryRestoreAllButton" Content="Restore mod changes" Click="ModLibraryRestoreAllButton_Click"
+                            <Button Style="{StaticResource RailButton}" x:Name="ModLibraryRestoreAllButton" local:Navigation.Icon="{StaticResource Icon.restore}" Content="Restore mod changes" Click="ModLibraryRestoreAllButton_Click"
                                                 ToolTip="Restore packages, item looks and table edits. Your enabled mod selection stays. Restore sounds, fonts, language, login and launch settings separately." />
-                            <Button Style="{StaticResource RailButton}" x:Name="ModLibraryCheckUpdateButton" Content="Check after game update" Click="ModLibraryCheckUpdateButton_Click"
+                            <Button Style="{StaticResource RailButton}" x:Name="ModLibraryCheckUpdateButton" local:Navigation.Icon="{StaticResource Icon.shield}" Content="Check after game update" Click="ModLibraryCheckUpdateButton_Click"
                                                 ToolTip="After a game update, find out which mods are ready to apply and which need rebasing. No game file is changed." />
                         </StackPanel>
                     </StackPanel>
@@ -378,6 +443,74 @@
                     </DockPanel>
                 </TabItem>
                 <TabItem x:Name="LibraryTab" Header="Asset Library">
+                        <Grid>
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*" MinWidth="300"/>
+                                <ColumnDefinition Width="7"/>
+                                <ColumnDefinition Width="0.37*" MinWidth="270"/>
+                            </Grid.ColumnDefinitions>
+                            <GridSplitter Grid.Column="1" Width="7" HorizontalAlignment="Center" ResizeDirection="Columns" ResizeBehavior="PreviousAndNext" />
+                            <ScrollViewer Grid.Column="2" Background="{DynamicResource SurfaceBrush}" VerticalScrollBarVisibility="Auto">
+                                <StackPanel Margin="16,18">
+                                    <TextBlock Text="SELECTED ASSET" Style="{StaticResource SectionLabel}" Margin="0,0,0,10"/>
+                                    <StackPanel DataContext="{Binding SelectedItem, ElementName=LibraryGrid}">
+                                        <TextBlock Text="{Binding ObjectName, FallbackValue='Select a result'}" FontSize="16" FontWeight="SemiBold" TextWrapping="Wrap" />
+                                        <TextBlock Text="{Binding InGameNames}" Margin="0,4,0,10" TextWrapping="Wrap" Foreground="{DynamicResource TextSecondaryBrush}"/>
+                                        <DockPanel Margin="0,4">
+                                            <TextBlock Text="Package" Width="85" Foreground="{DynamicResource TextSecondaryBrush}"/>
+                                            <TextBlock Text="{Binding PackageAlias}" TextWrapping="Wrap" TextAlignment="Right"/>
+                                        </DockPanel>
+                                        <DockPanel Margin="0,4">
+                                            <TextBlock Text="Physical file" Width="85" Foreground="{DynamicResource TextSecondaryBrush}"/>
+                                            <TextBlock Text="{Binding PhysicalPackageName}" TextWrapping="Wrap" TextAlignment="Right"/>
+                                        </DockPanel>
+                                        <DockPanel Margin="0,4">
+                                            <TextBlock Text="UE class" Width="85" Foreground="{DynamicResource TextSecondaryBrush}"/>
+                                            <TextBlock Text="{Binding ClassName}" TextWrapping="Wrap" TextAlignment="Right"/>
+                                        </DockPanel>
+                                        <DockPanel Margin="0,4">
+                                            <TextBlock Text="Link" Width="85" Foreground="{DynamicResource TextSecondaryBrush}"/>
+                                            <TextBlock Text="{Binding LinkEvidence}" TextWrapping="Wrap" TextAlignment="Right"/>
+                                        </DockPanel>
+                                        <DockPanel Margin="0,4">
+                                            <TextBlock Text="Match" Width="85" Foreground="{DynamicResource TextSecondaryBrush}"/>
+                                            <TextBlock Text="{Binding MatchReason}" TextWrapping="Wrap" TextAlignment="Right"/>
+                                        </DockPanel>
+                                        <DockPanel Margin="0,4">
+                                            <TextBlock Text="Bytes" Width="85" Foreground="{DynamicResource TextSecondaryBrush}"/>
+                                            <TextBlock Text="{Binding Size}" TextWrapping="Wrap" TextAlignment="Right"/>
+                                        </DockPanel>
+                                    </StackPanel>
+                                    <UniformGrid Columns="2" Margin="0,15,-6,0">
+                                <Button x:Name="LibraryPreviewButton" Padding="4,6" Margin="0,0,6,6" Tag="{StaticResource Icon.play}" ContentTemplate="{StaticResource IconCaption}"
+                                        Content="Preview"
+                                        IsEnabled="False"
+                                        Click="LibraryPreviewButton_Click"
+                                        ToolTip="Open the selected mesh in Arkive's Asset Viewer (every LOD, game colours, materials, textures and UModel's object properties), or the selected texture in the Texture Viewer with the parts the game's interface names on it. You can also double-click a mesh result." />
+                                <Button x:Name="LibraryInspectButton" Padding="4,6" Margin="0,0,6,6" Tag="{StaticResource Icon.Explore}" ContentTemplate="{StaticResource IconCaption}"
+                                        Content="UModel"
+                                        IsEnabled="False"
+                                        Click="LibraryInspectButton_Click"
+                                        ToolTip="Ask UModel to open the selected indexed object. You can also double-click a result; UModel will decide whether that object type can be displayed." />
+                                <Button x:Name="LibraryBrowsePackageButton" Padding="4,6" Margin="0,0,6,6"
+                                        Content="Browse UPK"
+                                        IsEnabled="False"
+                                        Click="LibraryBrowsePackageButton_Click"
+                                        ToolTip="Open the selected result's whole package in UModel." />
+                                <Button x:Name="LibraryOpenPackageFolderButton" Padding="4,6" Margin="0,0,6,6"
+                                        Content="Open folder" ToolTip="Open package folder"
+                                        IsEnabled="False"
+                                        Click="LibraryOpenPackageFolderButton_Click" />
+                                <Button x:Name="LibraryCopyIdentityButton" Padding="4,6" Margin="0,0,6,6"
+                                        Content="Copy identity"
+                                        IsEnabled="False"
+                                        Click="LibraryCopyIdentityButton_Click"
+                                        ToolTip="Copy the decoded package, physical package, class, object, and export index." />
+                                    <Button x:Name="AssetActionsButton" Padding="4,6" Margin="0,0,6,6" Tag="{StaticResource Icon.dots}" ContentTemplate="{StaticResource IconCaption}" IsEnabled="False" Content="More actions" Click="AssetActions_Click"/>
+                                    </UniformGrid>
+                                    <Button Style="{StaticResource PrimaryButtonStyle}" x:Name="FindInWorkshopButton" Tag="{StaticResource Icon.Workshop}" ContentTemplate="{StaticResource IconCaption}" IsEnabled="False" Content="Open in Workshop" Click="FindInWorkshop_Click" Margin="0,12,0,0" />
+                                </StackPanel>
+                            </ScrollViewer>
                     <DockPanel Margin="14,10">
                         <ScrollViewer DockPanel.Dock="Top" VerticalScrollBarVisibility="Auto" x:Name="LibraryOptions" MaxHeight="300">
                         <StackPanel Margin="0,0,0,6">
@@ -487,21 +620,22 @@
                                                  Margin="0,0,0,6" />
                                 </StackPanel>
                             </Expander>
-                            <WrapPanel Orientation="Horizontal">
-                                <TextBlock Text="Search assets" VerticalAlignment="Center" Margin="0,0,8,0" />
-                                <TextBox x:Name="LibrarySearchTextBox"
-                                         Width="260"
-                                         KeyDown="LibrarySearchTextBox_KeyDown"
-                                         ToolTip="Search by package filename, object name, in-game name, or asset class. All words must match; prefix a word with - to exclude it." />
-                                <Button x:Name="LibrarySearchButton" Content="Search"
+                            <DockPanel Margin="0,3,0,8">
+                                <Button DockPanel.Dock="Right" Content="Clear" Margin="6,0,0,0" Click="ClearLibrarySearchButton_Click"/>
+                                <Button DockPanel.Dock="Right" Margin="6,0,0,0" x:Name="LibrarySuggestButton"
+                                        Content="Suggest names"
+                                        Click="LibrarySuggestButton_Click"
+                                        ToolTip="Use the loaded game database to turn a partial name into qualified NPC, character, outfit, and item searches." />
+                                <Button DockPanel.Dock="Right" x:Name="LibrarySearchButton" Content="Search"
                                         Margin="6,0,0,0"
                                         Click="LibrarySearchButton_Click" />
-                                <Button Content="Clear"
-                                        Margin="6,0,0,0"
-                                        Click="ClearLibrarySearchButton_Click" />
-                                <ComboBox x:Name="LibrarySearchScopeComboBox"
-                                          Width="185"
-                                          Margin="8,0,0,0"
+                                <TextBox x:Name="LibrarySearchTextBox"
+                                         Style="{StaticResource SearchField}" AutomationProperties.Name="Search assets" Tag="Search names, objects, classes or files"
+                                         KeyDown="LibrarySearchTextBox_KeyDown"
+                                         ToolTip="Search by package filename, object name, in-game name, or asset class. All words must match; prefix a word with - to exclude it." />
+                            </DockPanel>
+                            <UniformGrid Rows="1" Margin="0,0,-7,8">
+                                <ComboBox Margin="0,0,7,0" x:Name="LibrarySearchScopeComboBox"
                                           SelectedIndex="0"
                                           SelectionChanged="LibrarySearchOption_SelectionChanged"
                                           ToolTip="Choose which indexed fields the search text is allowed to match. In-game name requires the game DB mapping.">
@@ -510,9 +644,7 @@
                                     <ComboBoxItem Content="Object name only" Tag="ObjectName" />
                                     <ComboBoxItem Content="Object + in-game name" Tag="ObjectAndInGameName" />
                                 </ComboBox>
-                                <ComboBox x:Name="LibraryKindComboBox"
-                                          Width="145"
-                                          Margin="8,0,0,0"
+                                <ComboBox Margin="0,0,7,0" x:Name="LibraryKindComboBox"
                                           SelectedIndex="0"
                                           SelectionChanged="LibrarySearchOption_SelectionChanged"
                                           ToolTip="Limit global results to an asset category">
@@ -527,26 +659,13 @@
                                     <ComboBoxItem Content="Sounds" Tag="Sound" />
                                     <ComboBoxItem Content="Metadata only" Tag="Object" />
                                 </ComboBox>
-                                <ComboBox x:Name="LibraryArchetypeComboBox"
-                                          Width="185"
-                                          Margin="8,0,0,0"
+                                <ComboBox Margin="0,0,7,0" x:Name="LibraryArchetypeComboBox"
                                           SelectedIndex="0"
                                           SelectionChanged="LibrarySearchOption_SelectionChanged"
                                           ToolTip="Limit results to assets linked to a playable base archetype. Shared assets remain visible for every archetype that uses them.">
                                     <ComboBoxItem Content="All class types" Tag="" />
                                 </ComboBox>
-                                <TextBlock x:Name="LibraryCountText"
-                                           VerticalAlignment="Center"
-                                           Margin="12,0,0,0"
-                                           Text="No index loaded" />
-                            </WrapPanel>
-                            <WrapPanel Orientation="Horizontal" Margin="0,6,0,0">
-                                <Button x:Name="LibrarySuggestButton"
-                                        Content="Suggest in-game names"
-                                        Click="LibrarySuggestButton_Click"
-                                        ToolTip="Use the loaded game database to turn a partial name into qualified NPC, character, outfit, and item searches." />
-                                <ComboBox x:Name="LibrarySortComboBox"
-                                          Width="145"
+                                <ComboBox Margin="0,0,7,0" x:Name="LibrarySortComboBox"
                                           SelectedIndex="0"
                                           SelectionChanged="LibrarySearchOption_SelectionChanged"
                                           ToolTip="Relevance prefers exact and token-prefix matches and stronger database evidence.">
@@ -555,14 +674,19 @@
                                     <ComboBoxItem Content="Sort: object" Tag="Object" />
                                     <ComboBoxItem Content="Sort: largest" Tag="Size" />
                                 </ComboBox>
+                            </UniformGrid>
+                            <DockPanel>
                                 <CheckBox x:Name="LibraryLinkedOnlyCheckBox"
                                           Content="Database-linked only"
-                                          Margin="9,0,8,0"
+                                          Margin="0,0,8,0"
                                           VerticalAlignment="Center"
                                           Click="LibrarySearchOption_Click"
                                           ToolTip="Hide purely technical name matches that have no in-game database association." />
-
-                            </WrapPanel>
+                                <TextBlock TextAlignment="Right" TextTrimming="CharacterEllipsis" Foreground="{DynamicResource TextSecondaryBrush}" x:Name="LibraryCountText"
+                                           VerticalAlignment="Center"
+                                           Margin="12,0,0,0"
+                                           Text="No index loaded" />
+                            </DockPanel>
                             <Expander x:Name="LibraryDiscoveryExpander"
                                       Header="Discovery suggestions and result facets"
                                       IsExpanded="False"
@@ -636,57 +760,7 @@
                                 </ItemsControl>
                             </StackPanel>
                         </Border>
-                        <Grid>
-                            <Grid.ColumnDefinitions>
-                                <ColumnDefinition Width="*" MinWidth="300"/>
-                                <ColumnDefinition Width="7"/>
-                                <ColumnDefinition Width="0.37*" MinWidth="252"/>
-                            </Grid.ColumnDefinitions>
-                            <GridSplitter Grid.Column="1" Width="7" HorizontalAlignment="Center" ResizeDirection="Columns" ResizeBehavior="PreviousAndNext" />
-                            <ScrollViewer Grid.Column="2" Background="{DynamicResource SurfaceBrush}" VerticalScrollBarVisibility="Auto">
-                                <StackPanel Margin="12">
-                                    <TextBlock Text="SELECTED ASSET" Style="{StaticResource SectionLabel}" Margin="0,0,0,10"/>
-                                    <StackPanel DataContext="{Binding SelectedItem, ElementName=LibraryGrid}">
-                                        <TextBlock Text="{Binding ObjectName, FallbackValue='Select a result'}" FontSize="16" FontWeight="SemiBold" TextWrapping="Wrap" />
-                                        <TextBlock Text="{Binding InGameNames}" Margin="0,4,0,10" TextWrapping="Wrap" Foreground="{DynamicResource TextSecondaryBrush}"/>
-                                        <TextBlock TextWrapping="Wrap" Margin="0,2"><Run Foreground="{DynamicResource TextSecondaryBrush}">Package:&#160;&#160;</Run><Run Text="{Binding PackageAlias, Mode=OneWay}"/></TextBlock>
-                                        <TextBlock TextWrapping="Wrap" Margin="0,2"><Run Foreground="{DynamicResource TextSecondaryBrush}">Physical file:&#160;&#160;</Run><Run Text="{Binding PhysicalPackageName, Mode=OneWay}"/></TextBlock>
-                                        <TextBlock TextWrapping="Wrap" Margin="0,2"><Run Foreground="{DynamicResource TextSecondaryBrush}">UE class:&#160;&#160;</Run><Run Text="{Binding ClassName, Mode=OneWay}"/></TextBlock>
-                                        <TextBlock TextWrapping="Wrap" Margin="0,2"><Run Foreground="{DynamicResource TextSecondaryBrush}">Link:&#160;&#160;</Run><Run Text="{Binding LinkEvidence, Mode=OneWay}"/></TextBlock>
-                                        <TextBlock TextWrapping="Wrap" Margin="0,2"><Run Foreground="{DynamicResource TextSecondaryBrush}">Match:&#160;&#160;</Run><Run Text="{Binding MatchReason, Mode=OneWay}"/></TextBlock>
-                                        <TextBlock TextWrapping="Wrap" Margin="0,2"><Run Foreground="{DynamicResource TextSecondaryBrush}">Bytes:&#160;&#160;</Run><Run Text="{Binding Size, Mode=OneWay}"/></TextBlock>
-                                    </StackPanel>
-                                    <WrapPanel Margin="0,12,0,0">
-                                <Button x:Name="LibraryPreviewButton"
-                                        Content="Preview" Style="{StaticResource PrimaryButtonStyle}"
-                                        IsEnabled="False"
-                                        Click="LibraryPreviewButton_Click"
-                                        ToolTip="Open the selected mesh in Arkive's Asset Viewer (every LOD, game colours, materials, textures and UModel's object properties), or the selected texture in the Texture Viewer with the parts the game's interface names on it. You can also double-click a mesh result." />
-                                <Button x:Name="LibraryInspectButton"
-                                        Content="UModel"
-                                        IsEnabled="False"
-                                        Click="LibraryInspectButton_Click"
-                                        ToolTip="Ask UModel to open the selected indexed object. You can also double-click a result; UModel will decide whether that object type can be displayed." />
-                                <Button x:Name="LibraryBrowsePackageButton"
-                                        Content="Browse package"
-                                        IsEnabled="False"
-                                        Click="LibraryBrowsePackageButton_Click"
-                                        ToolTip="Open the selected result's whole package in UModel." />
-                                <Button x:Name="LibraryOpenPackageFolderButton"
-                                        Content="Open package folder"
-                                        IsEnabled="False"
-                                        Click="LibraryOpenPackageFolderButton_Click" />
-                                <Button x:Name="LibraryCopyIdentityButton"
-                                        Content="Copy asset identity"
-                                        IsEnabled="False"
-                                        Click="LibraryCopyIdentityButton_Click"
-                                        ToolTip="Copy the decoded package, physical package, class, object, and export index." />
-                                    </WrapPanel>
-                                    <Button x:Name="AssetActionsButton" IsEnabled="False" Content="More asset actions…" Click="AssetActions_Click" Margin="0,6,0,0"/>
-                                    <Button x:Name="FindInWorkshopButton" IsEnabled="False" Content="Open in Workshop" Click="FindInWorkshop_Click" Margin="0,6,0,0" />
-                                </StackPanel>
-                            </ScrollViewer>
-                        <DataGrid x:Name="LibraryGrid"
+                        <DataGrid x:Name="LibraryGrid" Style="{StaticResource WorkspaceTable}" CellStyle="{StaticResource WorkspaceCell}"
                                   IsReadOnly="True"
                                   AutoGenerateColumns="False"
                                   CanUserAddRows="False"
@@ -733,8 +807,8 @@
                                 <DataGridTextColumn Visibility="Collapsed" Header="Why matched" Binding="{Binding MatchReason}" Width="*" MinWidth="125" />
                             </DataGrid.Columns>
                         </DataGrid>
-                        </Grid>
                     </DockPanel>
+                        </Grid>
                 </TabItem>
                 <TabItem x:Name="CreateModTab" Header="Create Mod">
                     <ScrollViewer VerticalScrollBarVisibility="Auto">
@@ -772,7 +846,50 @@
                     </ScrollViewer>
                 </TabItem>
                 <TabItem x:Name="WorkshopTab" Header="Edit Mods">
-                    <DockPanel Margin="8">
+                    <DockPanel Margin="8" x:Name="WorkshopBody" SizeChanged="WorkshopBody_SizeChanged">
+                        <ScrollViewer DockPanel.Dock="Right" x:Name="AuthoringAssetTools" Background="{DynamicResource SurfaceBrush}" VerticalScrollBarVisibility="Auto">
+                            <StackPanel x:Name="WorkingActions">
+                                <StackPanel x:Name="WorkingDetails" Margin="0,0,0,16">
+                                    <TextBlock Style="{StaticResource SectionLabel}" Text="WORKING MOD" Margin="0,0,0,5"/>
+                                    <TextBlock Text="{Binding Text, ElementName=AuthoringNameTextBox}" FontSize="19" FontWeight="SemiBold"
+                                               TextWrapping="Wrap" MaxHeight="54" TextTrimming="CharacterEllipsis"/>
+                                    <TextBlock Style="{StaticResource SectionLabel}" Text="SELECTED ASSET" Margin="0,20,0,7"/>
+                                    <TextBlock x:Name="WorkingSelection" TextWrapping="Wrap" FontWeight="SemiBold"/>
+                                    <TextBlock x:Name="WorkingMetadata" TextWrapping="Wrap" Margin="0,5,0,0" Foreground="{DynamicResource TextSecondaryBrush}"/>
+                                </StackPanel>
+                                <WrapPanel x:Name="WorkingPrimaryActions">
+                                    <Button x:Name="AuthoringPrepareButton" Tag="{StaticResource Icon.file}" ContentTemplate="{StaticResource IconCaption}" Margin="0,0,5,6" Padding="8,5" Content="Prepare for editing" Click="AuthoringPrepareButton_Click" />
+                                    <Button x:Name="AuthoringOpenButton" Tag="{StaticResource Icon.Workshop}" ContentTemplate="{StaticResource IconCaption}" Margin="0,0,5,6" Padding="8,5" Content="Open edited file" Click="AuthoringOpenButton_Click" />
+                                    <Button x:Name="AuthoringReplaceButton" Tag="{StaticResource Icon.folder}" ContentTemplate="{StaticResource IconCaption}" Margin="0,0,5,6" Padding="8,5" Content="Replace file…" Click="AuthoringReplaceButton_Click" />
+                                    <Button x:Name="AuthoringCompareButton" Tag="{StaticResource Icon.Explore}" ContentTemplate="{StaticResource IconCaption}" Margin="0,0,5,6" Padding="8,5" Content="Compare with original" Click="AuthoringCompareButton_Click" />
+                                    <Button x:Name="AuthoringViewButton" Tag="{StaticResource Icon.play}" ContentTemplate="{StaticResource IconCaption}" Margin="0,0,5,6" Padding="8,5" Content="Preview with edits" Click="AuthoringViewButton_Click"
+                                            ToolTip="Open the selected mesh (or the mod's first mesh, or the model its textures belong to) in Arkive's Asset Viewer with this mod's edited mesh, textures and material values, also on the skills it plays. The view refreshes when you save a working file." />
+                                    <Button x:Name="AuthoringRemoveButton" Tag="{StaticResource Icon.x}" ContentTemplate="{StaticResource IconCaption}" Margin="0,0,5,6" Padding="8,5" Content="Remove selected assets" Click="AuthoringRemoveButton_Click"
+                                            ToolTip="Remove every selected asset from this draft. Use Ctrl-click or Shift-click to select several rows, or Ctrl+A to select all. Working files are kept." />
+                                </WrapPanel>
+                                <Expander Header="More editing tools" Margin="0,3">
+                                    <WrapPanel x:Name="WorkingExtraActions">
+                                        <Button x:Name="AuthoringColoursButton" Content="Edit colours" Click="AuthoringColoursButton_Click"
+                                                ToolTip="Open the selected texture in Arkive's Texture Viewer to recolour it, or one named part of an interface picture (such as the HP bar), and save it to the working file." />
+                                        <Button x:Name="AuthoringRecolourButton" Content="Recolour…" Click="AuthoringRecolourButton_Click"
+                                                ToolTip="Recolour every selected picture, material and effect at once with one colour choice, with a before-and-after preview. With nothing selected, it recolours the whole mod." />
+                                        <Button x:Name="AuthoringProportionsButton" Content="Edit in proportion editor" Visibility="Collapsed"
+                                                Click="AuthoringProportionsButton_Click"
+                                                ToolTip="Reopen this Simple upscale mod's outfit from the clean game files with the mod's sliders; saving there updates this mod." />
+                                        <CheckBox x:Name="AuthoringTransparencyCheckBox" Content="Use my picture's transparency" Margin="4,0,8,0"
+                                                  VerticalAlignment="Center" VerticalContentAlignment="Center" Click="AuthoringTransparencyCheckBox_Click"
+                                                  ToolTip="For the selected picture. Off, the game's own transparency is kept whatever your picture has, which suits repainting. On, see-through parts of your picture are see-through in game: for hair strands, cut-outs and new shapes. Turning it on rewrites an untouched working picture so it shows the game's real transparency." />
+                                        <Button x:Name="AuthoringTextureSetButton" Content="Import texture set…" Click="AuthoringTextureSetButton_Click"
+                                                ToolTip="For the selected picture of an outfit material (its colour, normal, combined or dye mask picture): bring in the base colour, normal, roughness, metallic, ambient occlusion and opacity files a painting tool exports. Arkive writes them into the material's pictures in this mod the way the game expects." />
+                                        <Button x:Name="AuthoringOutfitButton" Content="Outfit options…" Click="AuthoringOutfitButton_Click"
+                                                ToolTip="For the selected player outfit mesh: make a headwear take the place of the character's hair, see which other outfits share its materials, and give it a material of its own so they keep their look." />
+                                        <Button x:Name="AuthoringPreviewButton" Content="Preview original" Click="AuthoringPreviewButton_Click" />
+                                        <Button x:Name="AuthoringFolderButton" Content="Working folder" Click="AuthoringFolderButton_Click" />
+                                    </WrapPanel>
+                                </Expander>
+                            </StackPanel>
+                        </ScrollViewer>
+
                         <ScrollViewer DockPanel.Dock="Top" MaxHeight="198" VerticalScrollBarVisibility="Auto">
                         <StackPanel Margin="0,0,0,8">
                             <WrapPanel>
@@ -780,9 +897,8 @@
                                 <ComboBox x:Name="AuthoringModComboBox" Width="280" DisplayMemberPath="DisplayName"
                                           SelectionChanged="AuthoringModComboBox_SelectionChanged" />
                                 <Button x:Name="AuthoringNewButton" Content="New mod" Click="NewModButton_Click" />
-                                <Button x:Name="AuthoringSaveButton" Content="Save mod" Click="AuthoringSaveButton_Click" />
+                                <Button x:Name="AuthoringSaveButton" Style="{StaticResource PrimaryButtonStyle}" Content="Save mod" Click="AuthoringSaveButton_Click" />
                                 <Button x:Name="AuthoringApplyButton" Content="Save and apply" Click="AuthoringApplyButton_Click" />
-                                <Button x:Name="AuthoringPreviewChangesButton" Content="Preview changes" Click="AuthoringPreviewChangesButton_Click" />
                                 <Button x:Name="AuthoringShareButton" Content="Share…" Click="AuthoringShareButton_Click" />
                             </WrapPanel>
                             <Expander x:Name="AuthoringMetadataExpander" Header="Mod details" Margin="0,5,0,5">
@@ -824,19 +940,24 @@
                             </Border>
                         </StackPanel>
                         </ScrollViewer>
+                        <DockPanel DockPanel.Dock="Bottom" Margin="0,6,0,0" LastChildFill="False">
+                            <Button DockPanel.Dock="Right" x:Name="AuthoringPreviewChangesButton" Tag="{StaticResource Icon.play}" ContentTemplate="{StaticResource IconCaption}" Content="Preview changes" Click="AuthoringPreviewChangesButton_Click" />
+                        <TextBlock x:Name="AuthoringSummaryText" Text="Include the assets you want this mod to replace."
+                                   Foreground="{DynamicResource TextSecondaryBrush}" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" />
+                        </DockPanel>
                         <Grid x:Name="AuthoringPaneGrid" SizeChanged="WorkflowPaneGrid_SizeChanged" ClipToBounds="True">
                             <Grid.RowDefinitions>
-                                <RowDefinition x:Name="AuthoringAssetsRow" Height="*" MinHeight="125" />
+                                <RowDefinition x:Name="AuthoringAssetsRow" Height="*" MinHeight="85" />
                                 <RowDefinition x:Name="AuthoringSplitterRow" Height="0" />
                                 <RowDefinition x:Name="AuthoringSearchRow" Height="Auto" />
                             </Grid.RowDefinitions>
                             <Expander x:Name="AuthoringSearchExpander" Grid.Row="2" Header="Add assets"
                                       Expanded="AuthoringSearchExpander_Expanded" Collapsed="AuthoringSearchExpander_Collapsed">
-                                <DockPanel Margin="0,7,0,0" SizeChanged="WorkshopSearch_SizeChanged">
+                                <DockPanel Margin="0,3,0,0" SizeChanged="WorkshopSearch_SizeChanged">
                                     <ScrollViewer x:Name="WorkshopSearchTools" DockPanel.Dock="Top" VerticalScrollBarVisibility="Auto">
                                     <StackPanel>
                                         <WrapPanel>
-                                            <TextBox x:Name="WorkshopSearchTextBox" Width="220" KeyDown="AuthoringSearchTextBox_KeyDown"
+                                            <TextBox x:Name="WorkshopSearchTextBox" Style="{StaticResource SearchField}" Tag="Search assets" Width="220" KeyDown="AuthoringSearchTextBox_KeyDown"
                                                      ToolTip="Search by an in-game name or object name." />
                                             <Button Content="Search" Click="WorkshopSearchButton_Click" />
                                             <Button Content="Suggest names" Click="WorkshopSuggestButton_Click" />
@@ -864,7 +985,7 @@
                                                 <ComboBoxItem Content="All class types" Tag="" />
                                             </ComboBox>
                                         </WrapPanel>
-                                        <WrapPanel Margin="0,5,0,3">
+                                        <WrapPanel Margin="0,3,0,3">
                                             <Button x:Name="WorkshopBeginButton" Content="Add asset only" Click="WorkshopBeginButton_Click"
                                                     ToolTip="Create one editable working copy in this mod: GLB for a mesh, PNG/DDS for a texture, or a material parameter project. Dependencies are not added." />
                                             <Button x:Name="WorkshopExtractAssetKitButton" Content="Add mesh + textures/materials"
@@ -888,7 +1009,7 @@
                                         </TextBlock>
                                     </StackPanel>
                                     </ScrollViewer>
-                                    <DataGrid x:Name="WorkshopSearchResultsGrid" IsReadOnly="True" AutoGenerateColumns="False"
+                                    <DataGrid x:Name="WorkshopSearchResultsGrid" Style="{StaticResource WorkspaceTable}" CellStyle="{StaticResource WorkspaceCell}" IsReadOnly="True" AutoGenerateColumns="False"
                                               CanUserAddRows="False" CanUserResizeColumns="True" SelectionMode="Extended" SelectionUnit="FullRow"
                                               SelectionChanged="WorkshopSearchResultsGrid_SelectionChanged"
                                               MouseDoubleClick="WorkshopSearchResultsGrid_MouseDoubleClick">
@@ -906,49 +1027,15 @@
                                           VerticalAlignment="Center" ResizeDirection="Rows" ResizeBehavior="PreviousAndNext"
                                           ShowsPreview="True" Visibility="Collapsed" DragCompleted="WorkflowPaneSplitter_DragCompleted"
                                           ToolTip="Drag to resize working assets and search results. Arrow keys also resize the panes." />
-                            <DockPanel Grid.Row="0" Margin="0,0,0,5" SizeChanged="WorkingAssets_SizeChanged">
-                                <ScrollViewer DockPanel.Dock="Top" x:Name="AuthoringAssetTools" VerticalScrollBarVisibility="Auto">
-                                <StackPanel Margin="0,0,0,6">
-                                    <WrapPanel>
-                                        <Button x:Name="AuthoringPrepareButton" Content="Prepare for editing" Click="AuthoringPrepareButton_Click" />
-                                        <Button x:Name="AuthoringOpenButton" Content="Open edited file" Click="AuthoringOpenButton_Click" />
-                                        <Button x:Name="AuthoringReplaceButton" Content="Replace file…" Click="AuthoringReplaceButton_Click" />
-                                        <Button x:Name="AuthoringCompareButton" Content="Compare with original" Click="AuthoringCompareButton_Click" />
-                                        <Button x:Name="AuthoringViewButton" Content="Preview with edits" Click="AuthoringViewButton_Click"
-                                                ToolTip="Open the selected mesh (or the mod's first mesh, or the model its textures belong to) in Arkive's Asset Viewer with this mod's edited mesh, textures and material values, also on the skills it plays. The view refreshes when you save a working file." />
-                                        <Button x:Name="AuthoringRemoveButton" Content="Remove selected assets" Click="AuthoringRemoveButton_Click"
-                                                ToolTip="Remove every selected asset from this draft. Use Ctrl-click or Shift-click to select several rows, or Ctrl+A to select all. Working files are kept." />
-                                    </WrapPanel>
-                                    <Expander Header="Colour, texture, outfit and file tools" Margin="0,3">
-                                    <WrapPanel>
-                                        <Button x:Name="AuthoringColoursButton" Content="Edit colours" Click="AuthoringColoursButton_Click"
-                                                ToolTip="Open the selected texture in Arkive's Texture Viewer to recolour it, or one named part of an interface picture (such as the HP bar), and save it to the working file." />
-                                        <Button x:Name="AuthoringRecolourButton" Content="Recolour…" Click="AuthoringRecolourButton_Click"
-                                                ToolTip="Recolour every selected picture, material and effect at once with one colour choice, with a before-and-after preview. With nothing selected, it recolours the whole mod." />
-                                        <Button x:Name="AuthoringProportionsButton" Content="Edit in proportion editor" Visibility="Collapsed"
-                                                Click="AuthoringProportionsButton_Click"
-                                                ToolTip="Reopen this Simple upscale mod's outfit from the clean game files with the mod's sliders; saving there updates this mod." />
-                                        <CheckBox x:Name="AuthoringTransparencyCheckBox" Content="Use my picture's transparency" Margin="4,0,8,0"
-                                                  VerticalAlignment="Center" VerticalContentAlignment="Center" Click="AuthoringTransparencyCheckBox_Click"
-                                                  ToolTip="For the selected picture. Off, the game's own transparency is kept whatever your picture has, which suits repainting. On, see-through parts of your picture are see-through in game: for hair strands, cut-outs and new shapes. Turning it on rewrites an untouched working picture so it shows the game's real transparency." />
-                                        <Button x:Name="AuthoringTextureSetButton" Content="Import texture set…" Click="AuthoringTextureSetButton_Click"
-                                                ToolTip="For the selected picture of an outfit material (its colour, normal, combined or dye mask picture): bring in the base colour, normal, roughness, metallic, ambient occlusion and opacity files a painting tool exports. Arkive writes them into the material's pictures in this mod the way the game expects." />
-                                        <Button x:Name="AuthoringOutfitButton" Content="Outfit options…" Click="AuthoringOutfitButton_Click"
-                                                ToolTip="For the selected player outfit mesh: make a headwear take the place of the character's hair, see which other outfits share its materials, and give it a material of its own so they keep their look." />
-                                        <Button x:Name="AuthoringPreviewButton" Content="Preview original" Click="AuthoringPreviewButton_Click" />
-                                        <Button x:Name="AuthoringFolderButton" Content="Working folder" Click="AuthoringFolderButton_Click" />
-                                    </WrapPanel>
-                                    </Expander>
-                                    <TextBlock x:Name="AuthoringSummaryText" Text="Include the assets you want this mod to replace."
-                                               Foreground="{DynamicResource TextSecondaryBrush}" Margin="0,5,0,0" />
+                            <DockPanel Grid.Row="0" Margin="0,0,0,5">
+                                <StackPanel DockPanel.Dock="Top" Margin="0,0,0,6">
                                     <Border x:Name="AuthoringCheckPanel" Visibility="Collapsed" Margin="0,6,0,0" Padding="8,6"
                                             Background="{DynamicResource DangerSurfaceBrush}" BorderBrush="{DynamicResource DangerBorderBrush}"
                                             BorderThickness="1">
                                         <TextBlock x:Name="AuthoringCheckText" TextWrapping="Wrap" Foreground="{DynamicResource DangerTextBrush}" />
                                     </Border>
                                 </StackPanel>
-                                </ScrollViewer>
-                                <DataGrid x:Name="AuthoringAssetsGrid" IsReadOnly="True" AutoGenerateColumns="False"
+                                <DataGrid x:Name="AuthoringAssetsGrid" GridLinesVisibility="Horizontal" Style="{StaticResource WorkspaceTable}" CellStyle="{StaticResource WorkspaceCell}" IsReadOnly="True" AutoGenerateColumns="False"
                                           CanUserAddRows="False" CanUserResizeColumns="True" SelectionMode="Extended" SelectionUnit="FullRow"
                                           SelectionChanged="AuthoringAssetsGrid_SelectionChanged"
                                           MouseDoubleClick="AuthoringAssetsGrid_MouseDoubleClick">
@@ -962,11 +1049,11 @@
                                                 </DataTemplate>
                                             </DataGridTemplateColumn.CellTemplate>
                                         </DataGridTemplateColumn>
-                                        <DataGridTextColumn Header="Asset" Binding="{Binding Name}" Width="2*" />
+                                        <DataGridTextColumn Header="Asset" Binding="{Binding Name}" Width="2*" MinWidth="154" />
                                         <DataGridTextColumn Header="Type" Binding="{Binding Kind}" Width="155" />
                                         <DataGridTextColumn Header="Package" Binding="{Binding Package}" Width="180" />
                                         <DataGridTextColumn Header="Status" Binding="{Binding State}" Width="155" />
-                                        <DataGridTextColumn Header="Working file" Binding="{Binding WorkingFile}" Width="3*" />
+                                        <DataGridTextColumn Header="Working file" Binding="{Binding WorkingFile}" Width="3*" MinWidth="135" />
                                     </DataGrid.Columns>
                                 </DataGrid>
                             </DockPanel>
@@ -1865,8 +1952,8 @@
                                         <DataGridTextColumn Header="Flags" Binding="{Binding Flags}" Width="100" />
                                         <DataGridTextColumn Header="Bulk offset" Binding="{Binding BulkOffset}" Width="105" />
                                         <DataGridTextColumn Header="Payload logical" Binding="{Binding PayloadLogical}" Width="115" />
-                                        <DataGridCheckBoxColumn Header="Offset match" Binding="{Binding OffsetMatches, Mode=OneWay}" Width="90" />
-                                        <DataGridCheckBoxColumn Header="Format size" Binding="{Binding FormatMatches, Mode=OneWay}" Width="85" />
+                                        <DataGridCheckBoxColumn ElementStyle="{StaticResource ReadOnlyTick}" Header="Offset match" Binding="{Binding OffsetMatches, Mode=OneWay}" Width="90" />
+                                        <DataGridCheckBoxColumn ElementStyle="{StaticResource ReadOnlyTick}" Header="Format size" Binding="{Binding FormatMatches, Mode=OneWay}" Width="85" />
                                         <DataGridTextColumn Header="Payload SHA-256" Binding="{Binding PayloadHash}" Width="*" />
                                     </DataGrid.Columns>
                                 </DataGrid>
@@ -3161,8 +3248,8 @@
                                     <WrapPanel DockPanel.Dock="Right" VerticalAlignment="Center" MaxWidth="420">
                                         <Button x:Name="ModLibraryRebaseButton" Content="Rebase mods" Visibility="Collapsed" Click="ModLibraryRebaseButton_Click"
                                                 ToolTip="Set up the mods the game update changed against the updated game files. No game file is changed until you choose Apply changes." />
-                                        <Button x:Name="ModLibraryPreviewButton" Content="Preview changes" Click="ModLibraryPreviewButton_Click" />
-                                        <Button x:Name="ModLibraryApplyButton" Content="Apply changes" Style="{StaticResource PrimaryButtonStyle}" Click="ModLibraryApplyButton_Click"
+                                        <Button x:Name="ModLibraryPreviewButton" Tag="{StaticResource Icon.play}" ContentTemplate="{StaticResource IconCaption}" Content="Preview changes" Click="ModLibraryPreviewButton_Click" />
+                                        <Button x:Name="ModLibraryApplyButton" Tag="{StaticResource Icon.arrow}" ContentTemplate="{StaticResource IconCaption}" Content="Apply changes" Style="{StaticResource PrimaryButtonStyle}" Click="ModLibraryApplyButton_Click"
                                                 ToolTip="Save pending edits, review the plan, then rebuild and apply the enabled mods." />
                                     </WrapPanel>
                                     <ScrollViewer MaxHeight="95" VerticalScrollBarVisibility="Auto">
@@ -3183,8 +3270,8 @@
                                 <StackPanel DockPanel.Dock="Top" Margin="0,0,0,8">
                                     <DockPanel Margin="0,0,0,7">
                                     <WrapPanel DockPanel.Dock="Right">
-                                        <Button x:Name="ModLibraryImportButton" Content="Import…" Click="ModLibraryImportButton_Click" />
-                                        <Button x:Name="ModLibraryNewButton" Content="+  New mod" Style="{StaticResource PrimaryButtonStyle}" Click="NewModButton_Click" />
+                                        <Button x:Name="ModLibraryImportButton" Tag="{StaticResource Icon.down}" ContentTemplate="{StaticResource IconCaption}" Content="Import…" Click="ModLibraryImportButton_Click" />
+                                        <Button x:Name="ModLibraryNewButton" Tag="{StaticResource Icon.plus}" ContentTemplate="{StaticResource IconCaption}" Content="New mod" Style="{StaticResource PrimaryButtonStyle}" Click="NewModButton_Click" />
                                         <Button x:Name="ModLibraryGameTablesButton" Content="Game tables…" Click="ModLibraryGameTablesButton_Click"
                                                 ToolTip="Make a Game Data mod: change cells of the game's tables (item models, NPC name tags, camera blur) or import a .sql patch." />
                                         <Button Content="More actions" Click="ModLibraryMoreButton_Click">
@@ -3261,7 +3348,6 @@
                                         </DockPanel>
                                     </Border>
                                     <DockPanel>
-                                        <TextBlock Text="Search mods" VerticalAlignment="Center" Margin="0,0,8,0" DockPanel.Dock="Left"/>
                                         <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
                                         <CheckBox x:Name="ModColumnsToggle" Content="More columns" Click="ModColumns_Click" VerticalAlignment="Center" Margin="10,0,0,0" />
                                         <CheckBox x:Name="CompactToggle" Content="Compact" Click="Compact_Click" VerticalAlignment="Center" Margin="12,0,4,0" ToolTip="Use compact spacing throughout Arkive."/>
@@ -3270,7 +3356,7 @@
                                         <TextBlock x:Name="ModLibrarySearchCountText" VerticalAlignment="Center" Margin="10,0,0,0"
                                                    Foreground="{DynamicResource TextSecondaryBrush}" />
                                         </StackPanel>
-                                        <TextBox x:Name="ModLibrarySearchTextBox"
+                                        <TextBox x:Name="ModLibrarySearchTextBox" Style="{StaticResource SearchField}" Tag="Search mods, authors or packs"
                                                  AutomationProperties.Name="Search Mods"
                                                  TextChanged="ModLibrarySearchTextBox_TextChanged"
                                                  KeyDown="ModLibrarySearchTextBox_KeyDown"
@@ -3288,7 +3374,7 @@
                                         <RowDefinition x:Name="ModDividerRow" Height="8" />
                                         <RowDefinition x:Name="ModLibraryDetailsRow" Height="*" MinHeight="140" />
                                     </Grid.RowDefinitions>
-                                    <DataGrid x:Name="ModLibraryGrid"
+                                    <DataGrid x:Name="ModLibraryGrid" Style="{StaticResource WorkspaceTable}" CellStyle="{StaticResource WorkspaceCell}"
                                               IsReadOnly="False" AutoGenerateColumns="False"
                                               CanUserAddRows="False" CanUserDeleteRows="False" CanUserResizeColumns="True"
                                               SelectionMode="Extended" SelectionUnit="FullRow"
@@ -3299,31 +3385,61 @@
                                               GridLinesVisibility="Horizontal" HeadersVisibility="Column">
                                         <DataGrid.ContextMenu>
                                             <ContextMenu x:Name="ModLibraryRowMenu" Opened="ModLibraryRowMenu_Opened">
-                                                <MenuItem x:Name="ModLibraryRowPriorityItem" Header="Set priority…" Click="GroupPriority_Click"/>
-                                                <MenuItem x:Name="ModLibraryRowEnableItem" Header="Disable" Click="ModLibraryEnableButton_Click" />
+                                                <MenuItem x:Name="ModLibraryRowEditItem" Header="Edit mod" Click="ModLibraryEditButton_Click">
+                                                    <MenuItem.Icon><Path Style="{StaticResource LineIcon}" Data="{StaticResource Icon.Workshop}"/></MenuItem.Icon>
+                                                </MenuItem>
+                                                <MenuItem x:Name="ModLibraryRowShareItem" Header="Share…" Click="ModLibraryExportButton_Click">
+                                                    <MenuItem.Icon><Path Style="{StaticResource LineIcon}" Data="{StaticResource Icon.share}"/></MenuItem.Icon>
+                                                </MenuItem>
+                                                <MenuItem x:Name="ModLibraryRowPriorityItem" Header="Set priority…" Click="GroupPriority_Click">
+                                                    <MenuItem.Icon><Path Style="{StaticResource LineIcon}" Data="{StaticResource Icon.sort}"/></MenuItem.Icon>
+                                                </MenuItem>
+                                                <MenuItem x:Name="ModLibraryRowEnableItem" Header="Disable" Click="ModLibraryEnableButton_Click">
+                                                    <MenuItem.Icon><Path Style="{StaticResource LineIcon}" Data="{StaticResource Icon.on}"/></MenuItem.Icon>
+                                                </MenuItem>
                                                 <MenuItem x:Name="ModLibraryRowPriorityUpItem" Header="Increase priority" InputGestureText="Ctrl+Up"
-                                                          Click="ModLibraryPriorityUpButton_Click" />
+                                                          Click="ModLibraryPriorityUpButton_Click">
+                                                    <MenuItem.Icon><Path Style="{StaticResource LineIcon}" Data="{StaticResource Icon.plus}"/></MenuItem.Icon>
+                                                </MenuItem>
                                                 <MenuItem x:Name="ModLibraryRowPriorityDownItem" Header="Decrease priority" InputGestureText="Ctrl+Down"
-                                                          Click="ModLibraryPriorityDownButton_Click" />
+                                                          Click="ModLibraryPriorityDownButton_Click">
+                                                    <MenuItem.Icon><Path Style="{StaticResource LineIcon}" Data="{StaticResource Icon.minus}"/></MenuItem.Icon>
+                                                </MenuItem>
                                                 <MenuItem x:Name="ModLibraryRowRenameItem" Header="Rename" InputGestureText="F2"
-                                                          Click="ModLibraryRowRenameItem_Click" />
+                                                          Click="ModLibraryRowRenameItem_Click">
+                                                    <MenuItem.Icon><Path Style="{StaticResource LineIcon}" Data="{StaticResource Icon.text}"/></MenuItem.Icon>
+                                                </MenuItem>
                                                 <MenuItem x:Name="ModLibraryRowAuthorItem" Header="Change author"
-                                                          Click="ModLibraryRowAuthorItem_Click" />
+                                                          Click="ModLibraryRowAuthorItem_Click">
+                                                    <MenuItem.Icon><Path Style="{StaticResource LineIcon}" Data="{StaticResource Icon.file}"/></MenuItem.Icon>
+                                                </MenuItem>
                                                 <MenuItem x:Name="ModLibraryRowUpdateItem" Header="Update for this game version"
                                                           Click="ModLibraryUpdateButton_Click"
-                                                          ToolTip="Set the mod up against your current game files. Changes are kept only if they pass every safety check." />
+                                                          ToolTip="Set the mod up against your current game files. Changes are kept only if they pass every safety check.">
+                                                    <MenuItem.Icon><Path Style="{StaticResource LineIcon}" Data="{StaticResource Icon.restore}"/></MenuItem.Icon>
+                                                </MenuItem>
                                                 <MenuItem x:Name="ModLibraryRowEditUpscaleItem" Header="Edit Simple Upscale"
                                                           Click="ModLibraryRowEditUpscaleItem_Click"
-                                                          ToolTip="Reopen this mod's outfit in the proportion editor with its sliders. Saving there updates this mod; if it is on, choose Apply changes to put the new shape in the game." />
+                                                          ToolTip="Reopen this mod's outfit in the proportion editor with its sliders. Saving there updates this mod; if it is on, choose Apply changes to put the new shape in the game.">
+                                                    <MenuItem.Icon><Path Style="{StaticResource LineIcon}" Data="{StaticResource Icon.Workshop}"/></MenuItem.Icon>
+                                                </MenuItem>
                                                 <Separator />
-                                                <MenuItem x:Name="ModLibraryRowAddToPackItem" Header="Add to pack" />
+                                                <MenuItem x:Name="ModLibraryRowAddToPackItem" Header="Add to pack">
+                                                    <MenuItem.Icon><Path Style="{StaticResource LineIcon}" Data="{StaticResource Icon.folder}"/></MenuItem.Icon>
+                                                </MenuItem>
                                                 <MenuItem x:Name="ModLibraryRowRemoveFromPackItem" Header="Remove from pack"
-                                                          Click="ModLibraryRowRemoveFromPack_Click" />
+                                                          Click="ModLibraryRowRemoveFromPack_Click">
+                                                    <MenuItem.Icon><Path Style="{StaticResource LineIcon}" Data="{StaticResource Icon.minus}"/></MenuItem.Icon>
+                                                </MenuItem>
                                                 <Separator />
                                                 <MenuItem x:Name="ModLibraryRowReleaseWorkingFilesItem" Header="Release working files…"
                                                           Click="ModLibraryReleaseWorkingFilesButton_Click"
-                                                          ToolTip="Free the space this mod's working files take while it is off. Apply sets them up again from its .arkive file when you turn it on." />
-                                                <MenuItem x:Name="ModLibraryRowDeleteItem" Header="Delete mod" Click="ModLibraryRemoveButton_Click" />
+                                                          ToolTip="Free the space this mod's working files take while it is off. Apply sets them up again from its .arkive file when you turn it on.">
+                                                    <MenuItem.Icon><Path Style="{StaticResource LineIcon}" Data="{StaticResource Icon.down}"/></MenuItem.Icon>
+                                                </MenuItem>
+                                                <MenuItem x:Name="ModLibraryRowDeleteItem" Header="Delete mod" Click="ModLibraryRemoveButton_Click">
+                                                    <MenuItem.Icon><Path Style="{StaticResource LineIcon}" Data="{StaticResource Icon.x}"/></MenuItem.Icon>
+                                                </MenuItem>
                                             </ContextMenu>
                                         </DataGrid.ContextMenu>
                                         <!-- Mods in a pack are listed under the pack's heading: its switch, name, state and any overlap. -->
@@ -3357,23 +3473,10 @@
                                                                                               Click="ModPackSwitch_Click"
                                                                                               ToolTip="Turn every mod in this pack on or off. Choose Apply changes to update the game." />
                                                                                 </Border>
-                                                                                <ToggleButton x:Name="PackToggle" Cursor="Hand" Focusable="False"
+                                                                                <ToggleButton x:Name="PackToggle" Template="{StaticResource Disclosure}" Cursor="Hand" Focusable="False"
                                                                                               IsChecked="{Binding Name.IsExpanded, Mode=TwoWay}" Click="ModPackToggle_Click"
                                                                                               ToolTip="Show or hide the mods in this pack.">
-                                                                                    <ToggleButton.Template>
-                                                                                        <ControlTemplate TargetType="{x:Type ToggleButton}">
-                                                                                            <StackPanel Orientation="Horizontal" Background="Transparent">
-                                                                                                <TextBlock x:Name="Arrow" Text="▾" Width="16" VerticalAlignment="Center"
-                                                                                                           Foreground="{DynamicResource TextSecondaryBrush}" />
-                                                                                                <TextBlock Text="{Binding Name.Title}" FontWeight="SemiBold" VerticalAlignment="Center" />
-                                                                                            </StackPanel>
-                                                                                            <ControlTemplate.Triggers>
-                                                                                                <Trigger Property="IsChecked" Value="False">
-                                                                                                    <Setter TargetName="Arrow" Property="Text" Value="▸" />
-                                                                                                </Trigger>
-                                                                                            </ControlTemplate.Triggers>
-                                                                                        </ControlTemplate>
-                                                                                    </ToggleButton.Template>
+                                                                                    <TextBlock Text="{Binding Name.Title}" FontWeight="SemiBold" VerticalAlignment="Center" />
                                                                                 </ToggleButton>
                                                                                 <TextBlock Text="{Binding Name.Summary}" Margin="12,0,0,0" VerticalAlignment="Center"
                                                                                            Foreground="{DynamicResource TextSecondaryBrush}" />
@@ -3409,23 +3512,18 @@
                                                     </DataTemplate>
                                                 </DataGridTemplateColumn.CellTemplate>
                                             </DataGridTemplateColumn>
-                                            <DataGridTemplateColumn Header="Priority" Width="78" MinWidth="68" IsReadOnly="True">
-                                                <DataGridTemplateColumn.CellTemplate>
-                                                    <DataTemplate>
-                                                        <TextBox Text="{Binding Priority, Mode=OneWay}" MinWidth="44" Padding="3,0"
-                                                                 VerticalAlignment="Center" HorizontalContentAlignment="Center"
-                                                                 PreviewKeyDown="ModLibraryPriorityBox_PreviewKeyDown"
-                                                                 LostKeyboardFocus="ModLibraryPriorityBox_LostKeyboardFocus"
-                                                                 ToolTip="Type a priority and press Enter, or use the Up and Down keys. When two enabled mods change the same asset, the higher priority wins." />
-                                                    </DataTemplate>
-                                                </DataGridTemplateColumn.CellTemplate>
-                                            </DataGridTemplateColumn>
                                             <!-- A template column: a bound text column with a one-way binding can never be edited. -->
                                             <DataGridTemplateColumn x:Name="ModLibraryNameColumn" Header="Mod" Width="*" MinWidth="170" SortMemberPath="DisplayName">
                                                 <DataGridTemplateColumn.CellTemplate>
                                                     <DataTemplate>
-                                                        <TextBlock Text="{Binding DisplayName}" VerticalAlignment="Center" Padding="2,0"
-                                                                   TextTrimming="CharacterEllipsis" />
+                                                        <DockPanel VerticalAlignment="Center">
+                                                            <Border Width="32" Height="26" Margin="0,0,10,0" BorderThickness="1"
+                                                                    Background="{DynamicResource SurfaceRaisedBrush}" BorderBrush="{DynamicResource BorderBrush}">
+                                                                <Path Style="{StaticResource LineIcon}" Data="{StaticResource Icon.Mods}"/>
+                                                            </Border>
+                                                            <TextBlock Text="{Binding DisplayName}" FontWeight="SemiBold" VerticalAlignment="Center"
+                                                                       ToolTip="{Binding DisplayName}" TextTrimming="CharacterEllipsis" />
+                                                        </DockPanel>
                                                     </DataTemplate>
                                                 </DataGridTemplateColumn.CellTemplate>
                                                 <DataGridTemplateColumn.CellEditingTemplate>
@@ -3435,7 +3533,6 @@
                                                     </DataTemplate>
                                                 </DataGridTemplateColumn.CellEditingTemplate>
                                             </DataGridTemplateColumn>
-                                            <DataGridTextColumn Header="Version" Binding="{Binding Version}" Width="76" MinWidth="68" IsReadOnly="True" />
                                             <DataGridTemplateColumn x:Name="ModLibraryAuthorColumn" Header="Author" Width="115" MinWidth="85" SortMemberPath="Author">
                                                 <DataGridTemplateColumn.CellTemplate>
                                                     <DataTemplate>
@@ -3450,7 +3547,40 @@
                                                     </DataTemplate>
                                                 </DataGridTemplateColumn.CellEditingTemplate>
                                             </DataGridTemplateColumn>
-                                            <DataGridTextColumn Header="Status" Binding="{Binding State}" Width="173" MinWidth="150" IsReadOnly="True" />
+                                            <DataGridTextColumn Header="Version" Binding="{Binding Version}" Width="76" MinWidth="68" IsReadOnly="True" />
+                                            <DataGridTemplateColumn Header="Priority" Width="78" SortMemberPath="Priority" MinWidth="68" IsReadOnly="True">
+                                                <DataGridTemplateColumn.CellTemplate>
+                                                    <DataTemplate>
+                                                        <TextBox Text="{Binding Priority, Mode=OneWay}" MinWidth="44" Margin="0" VerticalContentAlignment="Center" Padding="3,0" Background="Transparent" BorderThickness="0"
+                                                                 VerticalAlignment="Center" HorizontalContentAlignment="Center"
+                                                                 PreviewKeyDown="ModLibraryPriorityBox_PreviewKeyDown"
+                                                                 LostKeyboardFocus="ModLibraryPriorityBox_LostKeyboardFocus"
+                                                                 ToolTip="Type a priority and press Enter, or use the Up and Down keys. When two enabled mods change the same asset, the higher priority wins." />
+                                                    </DataTemplate>
+                                                </DataGridTemplateColumn.CellTemplate>
+                                            </DataGridTemplateColumn>
+                                            <DataGridTemplateColumn Header="Status" SortMemberPath="State" Width="173" MinWidth="150" IsReadOnly="True">
+                                                <DataGridTemplateColumn.CellTemplate>
+                                                    <DataTemplate>
+                                                        <DockPanel VerticalAlignment="Center" ToolTip="{Binding State}">
+                                                            <Border Width="6" Height="6" Margin="0,0,8,0" Background="{Binding Foreground, ElementName=StateLabel}"/>
+                                                            <TextBlock x:Name="StateLabel" Text="{Binding State}" TextTrimming="CharacterEllipsis"
+                                                                       Foreground="{DynamicResource WarningTextBrush}"/>
+                                                        </DockPanel>
+                                                        <DataTemplate.Triggers>
+                                                            <DataTrigger Binding="{Binding State}" Value="Applied">
+                                                                <Setter TargetName="StateLabel" Property="Foreground" Value="{DynamicResource SuccessTextBrush}"/>
+                                                            </DataTrigger>
+                                                            <DataTrigger Binding="{Binding State}" Value="Disabled">
+                                                                <Setter TargetName="StateLabel" Property="Foreground" Value="{DynamicResource TextSecondaryBrush}"/>
+                                                            </DataTrigger>
+                                                            <DataTrigger Binding="{Binding Status.FileMissing}" Value="True">
+                                                                <Setter TargetName="StateLabel" Property="Foreground" Value="{DynamicResource DangerTextBrush}"/>
+                                                            </DataTrigger>
+                                                        </DataTemplate.Triggers>
+                                                    </DataTemplate>
+                                                </DataGridTemplateColumn.CellTemplate>
+                                            </DataGridTemplateColumn>
                                             <DataGridTextColumn Header="Conflicts" Binding="{Binding Conflicts}" Width="130" MinWidth="130" Visibility="Collapsed" IsReadOnly="True" />
                                             <DataGridTextColumn Header="Assets" Binding="{Binding AssetSummary}" Width="190" MinWidth="190" Visibility="Collapsed" IsReadOnly="True" />
                                             <DataGridTextColumn Header="Packages" Binding="{Binding Packages}" Width="180" MinWidth="180" Visibility="Collapsed" IsReadOnly="True" />
@@ -3467,7 +3597,7 @@
                                             <TextBlock x:Name="ModSelectionTitle" TextTrimming="CharacterEllipsis" FontSize="19" FontWeight="SemiBold" />
                                             <TextBlock x:Name="ModSelectionMetadata" Margin="0,4,0,5" TextWrapping="Wrap" Foreground="{DynamicResource TextSecondaryBrush}"/>
                                             <WrapPanel Margin="0,6,0,0" x:Name="ModSelectionActions">
-                                                <Button x:Name="ModLibraryEditButton" Padding="8,4" Content="Edit mod" Style="{StaticResource PrimaryButtonStyle}" Click="ModLibraryEditButton_Click" />
+                                                <Button x:Name="ModLibraryEditButton" Tag="{StaticResource Icon.Workshop}" ContentTemplate="{StaticResource IconCaption}" Padding="8,4" Content="Edit mod" Click="ModLibraryEditButton_Click" />
                                                 <Button x:Name="ModRenameButton" Padding="8,4" Content="Rename" Click="ModLibraryRowRenameItem_Click" ToolTip="Rename the selected mod (F2)" />
                                                 <Button x:Name="ModLibrarySaveButton" Padding="8,4" Content="Save" ToolTip="Save mod" Click="ModLibrarySaveButton_Click" />
                                                 <Button x:Name="ModLibraryExportButton" Padding="8,4" Content="Share…" Click="ModLibraryExportButton_Click" />

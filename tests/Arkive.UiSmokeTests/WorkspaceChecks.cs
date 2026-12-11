@@ -64,6 +64,11 @@ internal static class WorkspaceChecks
         Check(results.IsVisible && ReferenceEquals(results.SelectedItem, asset), "Workshop lost the exact library export.");
         Check(results.ActualHeight >= 55 && Control<DataGrid>(window, "AuthoringAssetsGrid").ActualHeight >= 55,
             $"Tables became inaccessible at minimum size: results={results.ActualHeight}, assets={Control<DataGrid>(window, "AuthoringAssetsGrid").ActualHeight}.");
+        var panes = Control<Grid>(window, "AuthoringPaneGrid");
+        var preview = Control<Button>(window, "AuthoringPreviewChangesButton");
+        var bottom = results.TranslatePoint(new Point(0, results.ActualHeight), preview).Y;
+        Check(bottom <= 1 && results.TranslatePoint(new Point(0, results.ActualHeight), panes).Y <= panes.ActualHeight + 1,
+            $"The Workshop footer clips the results by {bottom}px at minimum size.");
         if (screenshots is not null) Capture(window, screenshots, "workshop-small.png");
         window.Width = width;
         window.Height = height;

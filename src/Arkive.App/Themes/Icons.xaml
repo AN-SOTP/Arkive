@@ -1,0 +1,69 @@
+<ResourceDictionary xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+                    xmlns:local="clr-namespace:Arkive.App"
+                    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+    <Geometry x:Key="Icon.Mods">M3 7 12 2l9 5-9 5zM3 12l9 5 9-5M3 17l9 5 9-5</Geometry>
+    <Geometry x:Key="Icon.Workshop">M3 17 17 3l4 4L7 21H3zM14 6l4 4M12 21h9</Geometry>
+    <Geometry x:Key="Icon.Explore">M12 2 21 7v10l-9 5-9-5V7zM3 7l9 5 9-5M12 12v10</Geometry>
+    <Geometry x:Key="Icon.Customise">M3 6h6m4 0h8M3 18h10m4 0h4M9 3v6h4V3zM13 15v6h4v-6z</Geometry>
+    <Geometry x:Key="Icon.Tools">M14 3a6 6 0 0 0-5 8L2 18l4 4 7-7a6 6 0 0 0 8-6l-4 3-4-4 3-5z</Geometry>
+    <Geometry x:Key="Icon.grid">M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h7v7h-7z</Geometry>
+    <Geometry x:Key="Icon.check">M5 12l5 5L20 6</Geometry>
+    <Geometry x:Key="Icon.on">M3 3h18v18H3zM7 12l4 4 6-8</Geometry>
+    <Geometry x:Key="Icon.off">M3 3h18v18H3zM8 12h8</Geometry>
+    <Geometry x:Key="Icon.alert">M12 3 22 21H2zM12 10v4m0 3v.2</Geometry>
+    <Geometry x:Key="Icon.folder">M2 5h8l2 2h10v13H2z</Geometry>
+    <Geometry x:Key="Icon.plus">M12 4v16M4 12h16</Geometry>
+    <Geometry x:Key="Icon.down">M12 3v13m-5-5 5 5 5-5M3 15v6h18v-6</Geometry>
+    <Geometry x:Key="Icon.arrow">M3 12h17m-6-6 6 6-6 6</Geometry>
+    <Geometry x:Key="Icon.share">M13 3h8v8m0-8L10 14M10 6H4v15h15v-6</Geometry>
+    <Geometry x:Key="Icon.search">M17 17l5 5M18 10a8 8 0 1 1-16 0 8 8 0 1 1 16 0</Geometry>
+    <Geometry x:Key="Icon.settings">M10 2h4l.6 3 2 .9 2.8-1.3 2 3.5-2.3 2v3.8l2.3 2-2 3.5-2.8-1.3-2 .9-.6 3h-4l-.6-3-2-.9-2.8 1.3-2-3.5 2.3-2v-3.8l-2.3-2 2-3.5 2.8 1.3 2-.9zM15 12a3 3 0 1 1-6 0 3 3 0 1 1 6 0</Geometry>
+    <Geometry x:Key="Icon.help">M22 12a10 10 0 1 1-20 0 10 10 0 1 1 20 0M9 9a3 3 0 1 1 4 3l-1 1v1m0 3v.1</Geometry>
+    <Geometry x:Key="Icon.dots">M4 12h1m6 0h1m6 0h1</Geometry>
+    <Geometry x:Key="Icon.sort">M5 4v16l-3-3m3 3 3-3M10 6h11m-11 6h8m-8 6h5</Geometry>
+    <Geometry x:Key="Icon.clock">M22 12a10 10 0 1 1-20 0 10 10 0 1 1 20 0M12 6v6l4 2</Geometry>
+    <Geometry x:Key="Icon.file">M5 2h9l5 5v15H5zM14 2v6h5M9 12h6m-6 4h6</Geometry>
+    <Geometry x:Key="Icon.x">M5 5l14 14M19 5 5 19</Geometry>
+    <Geometry x:Key="Icon.minus">M4 12h16</Geometry>
+    <Geometry x:Key="Icon.restore">M3 4v6h6M3 10a9 9 0 1 1 2 8</Geometry>
+    <Geometry x:Key="Icon.shield">M12 2 3 6v5q0 7 9 11 9-4 9-11V6zM8 12l3 3 5-6</Geometry>
+    <Geometry x:Key="Icon.image">M2 4h20v16H2zM2 17l6-6 5 5 3-3 6 6M15 8h1</Geometry>
+    <Geometry x:Key="Icon.sound">M4 9h5l5-5v16l-5-5H4zM18 8q4 4 0 8</Geometry>
+    <Geometry x:Key="Icon.text">M4 7V4h16v3M12 4v16M8 20h8</Geometry>
+    <Geometry x:Key="Icon.play">M6 3l15 9-15 9z</Geometry>
+
+    <Style x:Key="LineIcon" TargetType="Path">
+        <Setter Property="Stroke" Value="{DynamicResource TextSecondaryBrush}"/>
+        <Setter Property="StrokeThickness" Value="1.25"/>
+        <Setter Property="Stretch" Value="Uniform"/>
+        <Setter Property="Width" Value="16"/>
+        <Setter Property="Height" Value="16"/>
+        <Setter Property="VerticalAlignment" Value="Center"/>
+        <Setter Property="HorizontalAlignment" Value="Center"/>
+    </Style>
+    <DataTemplate x:Key="IconCaption">
+        <StackPanel Orientation="Horizontal">
+            <Path Style="{StaticResource LineIcon}" Width="14" Height="14" Margin="0,0,9,0"
+                  Data="{Binding Tag, RelativeSource={RelativeSource AncestorType=Button}}"
+                  Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}"/>
+            <TextBlock Text="{Binding}" VerticalAlignment="Center"
+                       Foreground="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}"/>
+        </StackPanel>
+    </DataTemplate>
+    <DataTemplate x:Key="NavigationCaption">
+        <DockPanel LastChildFill="True">
+            <Path x:Name="Symbol" Style="{StaticResource LineIcon}" Margin="0,0,10,0"
+                  Data="{Binding (local:Navigation.Icon), RelativeSource={RelativeSource AncestorType=Button}, FallbackValue={x:Null}}"/>
+            <TextBlock x:Name="Count" DockPanel.Dock="Right" VerticalAlignment="Center" FontSize="11"
+                       Text="{Binding (local:Navigation.Count), RelativeSource={RelativeSource AncestorType=Button}, FallbackValue=''}"/>
+            <TextBlock Text="{Binding}" VerticalAlignment="Center" TextWrapping="Wrap" LineHeight="16"
+                       Foreground="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}"/>
+        </DockPanel>
+        <DataTemplate.Triggers>
+            <DataTrigger Binding="{Binding Tag, RelativeSource={RelativeSource AncestorType=Button}}" Value="Current">
+                <Setter TargetName="Symbol" Property="Stroke" Value="{DynamicResource AccentBrush}"/>
+                <Setter TargetName="Count" Property="Foreground" Value="{DynamicResource AccentBrush}"/>
+            </DataTrigger>
+        </DataTemplate.Triggers>
+    </DataTemplate>
+</ResourceDictionary>

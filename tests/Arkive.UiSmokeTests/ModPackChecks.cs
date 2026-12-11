@@ -160,6 +160,8 @@ internal static class ModPackChecks
         MenuItem Item(string name) => rowMenu.Items.OfType<MenuItem>().Single(item => item.Name == name);
         Check(Item("ModLibraryRowEnableItem").Header as string == "Disable 2 mods" &&
               Item("ModLibraryRowUpdateItem").Header as string == "Update 2 mods for this game version" &&
+              Item("ModLibraryRowEditItem").Visibility == Visibility.Collapsed &&
+              Item("ModLibraryRowShareItem").Visibility == Visibility.Collapsed &&
               Item("ModLibraryRowRenameItem").Visibility == Visibility.Collapsed &&
               Item("ModLibraryRowAuthorItem").Visibility == Visibility.Collapsed &&
               Item("ModLibraryRowDeleteItem") is { Header: "Delete 2 mods", Visibility: Visibility.Visible } &&

@@ -341,8 +341,13 @@ internal static class BannerArtworkManager
 
     private static Color ContrastText(Color background)
     {
-        var luminance = ((0.2126 * background.R) + (0.7152 * background.G) +
-                         (0.0722 * background.B)) / 255d;
-        return luminance > 0.62 ? Color.FromRgb(8, 8, 9) : Colors.White;
+        static double Linear(byte channel)
+        {
+            var value = channel / 255d;
+            return value <= 0.04045 ? value / 12.92 : Math.Pow((value + 0.055) / 1.055, 2.4);
+        }
+
+        var luminance = 0.2126 * Linear(background.R) + 0.7152 * Linear(background.G) + 0.0722 * Linear(background.B);
+        return luminance > 0.185 ? Color.FromRgb(8, 8, 9) : Colors.White;
     }
 }

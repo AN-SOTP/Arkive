@@ -43,6 +43,8 @@ internal static class MultiSelectionChecks
         grid.ItemsSource = rows;
         grid.SelectedItems.Add(rows.GetValue(0)!);
         grid.SelectedItems.Add(rows.GetValue(2)!);
+        Check(Control<TextBlock>(window, "WorkingSelection").Text == "2 assets selected",
+            "The Workshop inspector did not follow the selection.");
         Check(Control<Button>(window, "AuthoringRemoveButton").IsEnabled &&
               !Control<Button>(window, "AuthoringReplaceButton").IsEnabled &&
               !Control<Button>(window, "AuthoringOpenButton").IsEnabled,
@@ -52,7 +54,11 @@ internal static class MultiSelectionChecks
             var search = Control<Expander>(window, "AuthoringSearchExpander");
             var expanded = search.IsExpanded;
             search.IsExpanded = false;
+            var summary = Control<TextBlock>(window, "AuthoringSummaryText");
+            var originalSummary = summary.Text;
+            summary.Text = "2 asset(s) in the mod · 1 package(s)";
             Capture(window, screenshotDirectory, "multi-selection.png");
+            summary.Text = originalSummary;
             search.IsExpanded = expanded;
         }
         Control<Button>(window, "AuthoringRemoveButton").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));

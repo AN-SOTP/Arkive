@@ -741,6 +741,9 @@ public partial class MainWindow : Window
         UpdateReleaseWorkingFilesItems(row, ModLibraryIdle, rows.Length);
 
         var single = several ? Visibility.Collapsed : Visibility.Visible;
+        ModLibraryRowEditItem.Visibility = ModLibraryRowShareItem.Visibility = single;
+        ModLibraryRowEditItem.IsEnabled = enabled && ModLibraryEditButton.IsEnabled;
+        ModLibraryRowShareItem.IsEnabled = enabled && ModLibraryExportButton.IsEnabled;
         ModLibraryRowRenameItem.Visibility = ModLibraryRowAuthorItem.Visibility = single;
         ModLibraryRowUpdateItem.Header = several ? $"Update {rows.Length:N0} mods for this game version" : "Update for this game version";
         ModLibraryRowUpdateItem.IsEnabled = enabled && rows.All(item => !item.Status.FileMissing);

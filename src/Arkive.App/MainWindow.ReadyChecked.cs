@@ -82,6 +82,7 @@ public partial class MainWindow
         if (selectModId is not null && rows.FirstOrDefault(row => row.Entry.ModId.Equals(
                 selectModId, StringComparison.OrdinalIgnoreCase)) is { } wanted)
             RevealMod(wanted);
+        UpdateFilterCounts();
         ShowModOverlapWarning();
         ShowModSearchCount(view.Count);
         // Only mods the search box shows can be chosen.

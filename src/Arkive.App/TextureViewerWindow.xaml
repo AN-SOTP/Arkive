@@ -54,7 +54,7 @@
                         </Grid>
                         <Border x:Name="RangePreview" Height="14" CornerRadius="3" Margin="0,4,0,0" BorderThickness="1"
                                 BorderBrush="{DynamicResource BorderBrush}" />
-                        <ToggleButton x:Name="PickHueButton" Content="Pick the colour from the picture" Margin="0,6,0,0" HorizontalAlignment="Left"
+                        <ToggleButton x:Name="PickHueButton" Style="{StaticResource FilterToggleButtonStyle}" Content="Pick the colour from the picture" Margin="0,6,0,0" HorizontalAlignment="Left"
                                       ToolTip="Then click the picture: the hue under the pointer becomes the middle of the range." />
                     </StackPanel>
                     <TextBlock Text="Style" FontWeight="SemiBold" Margin="0,10,0,0" />

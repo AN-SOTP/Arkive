@@ -28,7 +28,8 @@ internal static class ModLibraryRowChecks
         window.UpdateLayout();
 
         var menu = grid.ContextMenu!.Items.OfType<MenuItem>().Select(item => item.Header?.ToString()).ToArray();
-        Program.Check(menu.Contains("Increase priority") && menu.Contains("Decrease priority") && menu.Contains("Rename") &&
+        Program.Check(menu.Contains("Edit mod") && menu.Contains("Share…") &&
+                      menu.Contains("Increase priority") && menu.Contains("Decrease priority") && menu.Contains("Rename") &&
                       (menu.Contains("Disable") || menu.Contains("Enable")),
             "Right-clicking a mod does not offer enable/disable, priority and rename: " + string.Join(", ", menu));
 

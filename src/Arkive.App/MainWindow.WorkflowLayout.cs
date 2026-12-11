@@ -49,15 +49,24 @@ public partial class MainWindow : Window
     private void WorkflowPaneSplitter_DragCompleted(object sender, DragCompletedEventArgs e) => CaptureWorkflowLayout();
 
     private void WorkshopSearch_SizeChanged(object sender, SizeChangedEventArgs e) =>
-        WorkshopSearchTools.MaxHeight = Math.Max(42, e.NewSize.Height - 82);
+        WorkshopSearchTools.MaxHeight = Math.Max(42, e.NewSize.Height - 79);
 
-    private void WorkingAssets_SizeChanged(object sender, SizeChangedEventArgs e) =>
-        AuthoringAssetTools.MaxHeight = Math.Max(42, e.NewSize.Height - 62);
+    private void WorkshopBody_SizeChanged(object sender, SizeChangedEventArgs e)
+    {
+        var wide = e.NewSize.Width >= 1000;
+        DockPanel.SetDock(AuthoringAssetTools, wide ? Dock.Right : Dock.Bottom);
+        AuthoringAssetTools.Width = wide ? Math.Clamp(e.NewSize.Width * 0.26, 270, 365) : double.NaN;
+        AuthoringAssetTools.MaxHeight = wide ? double.PositiveInfinity : 66;
+        WorkingDetails.Visibility = wide ? Visibility.Visible : Visibility.Collapsed;
+        WorkingActions.Margin = wide ? new Thickness(16, 18, 11, 12) : new Thickness(0);
+        WorkingPrimaryActions.ItemWidth = wide ? AuthoringAssetTools.Width - 44 : double.NaN;
+        WorkingPrimaryActions.Orientation = WorkingExtraActions.Orientation = wide ? Orientation.Vertical : Orientation.Horizontal;
+    }
 
     private void WorkflowPaneGrid_SizeChanged(object sender, SizeChangedEventArgs e)
     {
         if (sender == AuthoringPaneGrid && AuthoringSearchExpander.IsExpanded)
-            ScaleWorkflowPaneMinimums(AuthoringPaneGrid, AuthoringAssetsRow, AuthoringSearchRow, 125, 190);
+            ScaleWorkflowPaneMinimums(AuthoringPaneGrid, AuthoringAssetsRow, AuthoringSearchRow, 85, 162);
         else if (sender == ModLibraryPaneGrid)
         {
             var wide = e.NewSize.Width >= 1050 && e.NewSize.Height >= 370;
@@ -103,11 +112,11 @@ public partial class MainWindow : Window
     private void AuthoringSearchExpander_Expanded(object sender, RoutedEventArgs e)
     {
         if (!ReferenceEquals(e.Source, AuthoringSearchExpander) || AuthoringPaneSplitter is null) return;
-        AuthoringSearchRow.MinHeight = 190;
+        AuthoringSearchRow.MinHeight = 162;
         AuthoringSplitterRow.Height = new GridLength(8);
         AuthoringPaneSplitter.Visibility = Visibility.Visible;
         SetWorkflowPaneRatio(AuthoringAssetsRow, AuthoringSearchRow, _authoringSearchPaneRatio);
-        ScaleWorkflowPaneMinimums(AuthoringPaneGrid, AuthoringAssetsRow, AuthoringSearchRow, 125, 190);
+        ScaleWorkflowPaneMinimums(AuthoringPaneGrid, AuthoringAssetsRow, AuthoringSearchRow, 85, 162);
     }
 
     private void AuthoringSearchExpander_Collapsed(object sender, RoutedEventArgs e)

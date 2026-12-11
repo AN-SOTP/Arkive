@@ -43,18 +43,11 @@ public partial class MainWindow
             new("Tools", "Advanced", "Mesh recon", SkeletalMeshReconTab, "MeshRecon"),
             new("Tools", "Advanced", "Legacy mesh bundles", LegacyMeshBundlesTab, "LegacyBundles"),
         ]);
-        string[] icons = ["\uE8F1", "\uE70F", "\uE721", "\uE771", "\uE90F"];
         foreach (var destination in _destinations.DistinctBy(d => d.Workspace))
         {
             var name = destination.Workspace;
-            var label = new StackPanel { Orientation = Orientation.Horizontal };
-            label.Children.Add(new TextBlock
-            {
-                FontFamily = new("Segoe MDL2 Assets"), Text = icons[WorkspaceTabs.Children.Count],
-                Margin = new Thickness(0, 0, 9, 0), VerticalAlignment = VerticalAlignment.Center
-            });
-            label.Children.Add(new TextBlock { Text = name });
-            var button = new Button { Content = label, Style = (Style)FindResource("WorkspaceButton"), DataContext = destination };
+            var button = new Button { Content = name, Style = (Style)FindResource("WorkspaceButton"), DataContext = destination };
+            SetNavigationIcon(button, name);
             System.Windows.Automation.AutomationProperties.SetName(button, name);
             button.Click += (_, _) => Navigate(destination);
             WorkspaceTabs.Children.Add(button);
@@ -138,6 +131,7 @@ public partial class MainWindow
                 }
             }
             ModRailTools.Visibility = _workspace == "Mods" ? Visibility.Visible : Visibility.Collapsed;
+            UpdateFilterCounts();
             AddHeading("Shortcuts");
             switch (_workspace)
             {
@@ -174,9 +168,51 @@ public partial class MainWindow
         {
             Content = label, Style = (Style)FindResource("RailButton"), DataContext = destination, ToolTip = label
         };
+        SetNavigationIcon(button, label switch
+        {
+            "All mods" or "Game tables…" or "Index status" => "grid",
+            "Enabled" => "on",
+            "Disabled" => "off",
+            "Conflicts" or "Conflicts & dependencies" => "alert",
+            "Mod sets" or "Package projects" or "Open package…" => "folder",
+            "Edit mods" or "Recolour…" => "Workshop",
+            "Create mod" => "plus",
+            "Simple upscale" or "Login screen" or "Texture recon" => "image",
+            "Static meshes" or "Mesh recon" or "Package assets" => "Explore",
+            "Asset library" => "search",
+            "Boss attacks" => "play",
+            "Exports" => "down",
+            "Tweaks" or "Relationships" => "Customise",
+            "Sounds" => "sound",
+            "Fonts" or "Language" => "text",
+            "Game update safety" => "shield",
+            "Library setup" or "Index & game database" => "settings",
+            _ => "file"
+        });
         button.Click += (_, _) => action();
         WorkspacePages.Children.Add(button);
         return button;
+    }
+
+    private void SetNavigationIcon(Button button, string key) =>
+        Navigation.SetIcon(button, (System.Windows.Media.Geometry)FindResource($"Icon.{key}"));
+
+    private void UpdateFilterCounts()
+    {
+        if (_workspace != "Mods") return;
+        var enabled = _modLibraryRows.Count(row => row.Enabled);
+        foreach (var button in WorkspacePages.Children.OfType<Button>())
+        {
+            if (button.DataContext is not Destination destination || destination.Page != ModLibraryTab) continue;
+            var count = button.Content switch
+            {
+                "Enabled" => enabled,
+                "Disabled" => _modLibraryRows.Length - enabled,
+                "Conflicts" => _modLibraryRows.Count(HasConflict),
+                _ => _modLibraryRows.Length
+            };
+            Navigation.SetCount(button, count.ToString("N0"));
+        }
     }
 
     private void AddAction(Button source)

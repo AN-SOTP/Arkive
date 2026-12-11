@@ -348,6 +348,8 @@ public partial class MainWindow : Window
         var hasMod = _authoringDraft is not null;
         var selectionCount = AuthoringAssetsGrid.SelectedItems.OfType<AuthoringAssetRow>().Count();
         var selected = selectionCount == 1 ? AuthoringAssetsGrid.SelectedItem as AuthoringAssetRow : null;
+        WorkingSelection.Text = selected?.Name ?? (selectionCount > 1 ? $"{selectionCount:N0} assets selected" : "No asset selected");
+        WorkingMetadata.Text = selected is null ? string.Empty : $"{selected.Kind}  ·  {selected.Package}";
         CreateModButton.IsEnabled = idle;
         CreateModNameTextBox.IsEnabled = idle;
         CreateModVersionTextBox.IsEnabled = idle;
