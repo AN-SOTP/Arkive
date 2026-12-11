@@ -85,7 +85,7 @@ public partial class MainWindow
         }
         else if (audit?.Report.RequiresRestoreBeforeUpdateCheck == true)
         {
-            lines.Add("Some game files still hold Arkive mods from before the update. Choose Restore all game files, then check again.");
+            lines.Add("Some game files still hold Arkive mods from before the update. Choose Restore mod changes, then check again.");
             warn = true;
         }
         else if (audit is not null)

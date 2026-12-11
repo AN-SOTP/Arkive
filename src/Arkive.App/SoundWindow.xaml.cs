@@ -29,6 +29,17 @@ public partial class SoundWindow : Window
     private bool _dragging;
     private bool _updatingPosition;
     private bool _busy;
+    internal bool WritingSound { get; private set; }
+
+    protected override void OnClosing(System.ComponentModel.CancelEventArgs e)
+    {
+        if (WritingSound)
+        {
+            e.Cancel = true;
+            StatusText.Text = "Wait for the sound change to finish before closing.";
+        }
+        base.OnClosing(e);
+    }
 
     /// <summary>The volume every sound window opens with: the last one chosen while Arkive runs.</summary>
     internal static double Volume { get; private set; } = 0.8;
@@ -285,6 +296,7 @@ public partial class SoundWindow : Window
         var fileName = Path.GetFileName(dialog.FileName);
 
         StopPlayback(release: true);
+        WritingSound = true;
         SetBusy(true, $"Converting {fileName}…");
         try
         {
@@ -358,6 +370,7 @@ public partial class SoundWindow : Window
     {
         if (SelectedRow is not { } row || _busy) return;
         StopPlayback(release: true);
+        WritingSound = true;
         SetBusy(true, "Putting the original audio back…");
         try
         {
@@ -407,6 +420,7 @@ public partial class SoundWindow : Window
     private void SetBusy(bool busy, string? message = null)
     {
         _busy = busy;
+        if (!busy) WritingSound = false;
         if (message is not null) StatusText.Text = message;
         Cursor = busy ? Cursors.Wait : null;
         UpdateButtons();

@@ -40,7 +40,14 @@ public partial class MainWindow
     private CancellationTokenSource? _bossViewLoading;
     private string? _bossViewerModel;
     private string? _bossViewerSkillScene;
-    private readonly Dictionary<string, ModelViewerRequest?> _bossModels = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, ModelViewerRequest> _bossModels = new(StringComparer.OrdinalIgnoreCase);
+
+    private void ResetBossModels()
+    {
+        _bossViewLoading?.Cancel();
+        _bossModels.Clear();
+        _bossViewerModel = null;
+    }
 
     private async Task StartBossAttacksAsync()
     {
@@ -243,9 +250,11 @@ public partial class MainWindow
         {
             var look = await Task.Run(() => CharacterLooks.ForLook(root, model, token), token);
             var located = look?.DefaultMesh is { } mesh ? await ParticleAssets().FindObjectAsync(mesh.Object, "skeletalmesh", mesh.Package, token) : null;
-            viewerRequest = _bossModels[model] = located is null || look?.DefaultMesh is not { } found ? null
+            token.ThrowIfCancellationRequested();
+            viewerRequest = located is null || look?.DefaultMesh is not { } found ? null
                 : new ModelViewerRequest(located.PackagePath, found.Package, root, located.Entry.ExportIndex, located.Entry.SerialOffset,
                     located.Entry.SerialSize, located.Entry.ClassName, located.Entry.ObjectName);
+            if (viewerRequest is not null) _bossModels[model] = viewerRequest;
         }
         if (viewerRequest is null)
         {

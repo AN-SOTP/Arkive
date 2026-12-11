@@ -603,7 +603,8 @@ public sealed class ArkiveModAuthoringService
 
     internal static async Task<string?> PortableContentSha256Async(
         ArkiveModLocalEdit edit,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        bool verifyFile = false)
     {
         if (edit.Entry is ArkiveModIndexedEdit indexed) return indexed.PortableSha256;
         if (edit.Entry is Particles.ParticleEffectEditEntry particle) return particle.Document.ContentSha256;
@@ -618,9 +619,10 @@ public sealed class ArkiveModAuthoringService
                 InterfaceMovieEditEntry movie => movie.Manifest.EditedMoviePath,
                 _ => null,
             };
-            return path is not null && File.Exists(path)
-                ? await ArkiveModEditSnapshot.HashFileCachedAsync(path, cancellationToken).ConfigureAwait(false)
-                : null;
+            if (path is null || !File.Exists(path)) return null;
+            return verifyFile
+                ? await ArkiveModFileService.HashFileAsync(path, cancellationToken).ConfigureAwait(false)
+                : await ArkiveModEditSnapshot.HashFileCachedAsync(path, cancellationToken).ConfigureAwait(false);
         }
         try
         {
@@ -834,7 +836,7 @@ public sealed class ArkiveModAuthoringService
             cancellationToken.ThrowIfCancellationRequested();
             if (named.Contains(binding.EditId))
                 problems.Add($"{AssetName(binding)}: another mod or a draft uses its working file.");
-            var content = await PortableContentSha256Async(edit, cancellationToken).ConfigureAwait(false);
+            var content = await PortableContentSha256Async(edit, cancellationToken, verifyFile: true).ConfigureAwait(false);
             if (content is null)
                 problems.Add($"{AssetName(binding)}: its working file cannot be read.");
             else if (!content.Equals(binding.PackedContentSha256, StringComparison.OrdinalIgnoreCase))
@@ -955,9 +957,34 @@ public sealed class ArkiveModAuthoringService
         return ids;
     }
 
+    private async Task CheckReplacementAsync(ArkiveModLibraryEntry mod, IReadOnlyList<ArkiveModReleasedEdit> dropped,
+        CancellationToken cancellationToken)
+    {
+        var drafts = Drafts ?? new ArkiveModAuthoringWorkspace(Path.Combine(_library.StateDirectory, "authoring"));
+        var all = await drafts.LoadAsync(cancellationToken).ConfigureAwait(false);
+        var ids = dropped.Select(item => item.EditId).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        if (drafts.LoadIssues.Count > 0 || all.Any(draft =>
+                mod.ModId.Equals(draft.ModId, StringComparison.OrdinalIgnoreCase)
+                    ? Unsaved(draft, mod)
+                    : ids.Overlaps(draft.EditIds.Concat(draft.ReferenceEditIds).Concat(draft.SavedBindings.Values))))
+            throw new ArkiveModRefusalException("LIB013",
+                $"Cannot update {mod.Manifest.Name}. Save or discard draft changes and resolve unreadable drafts first.");
+
+        if (ids.Count == 0) return;
+        var snapshot = await ArkiveModEditSnapshot.LoadAsync(_edits, cancellationToken).ConfigureAwait(false);
+        foreach (var binding in mod.Bindings.Where(binding => ids.Contains(binding.EditId)))
+        {
+            if (snapshot.Find(binding.EditId) is not { } edit) continue;
+            var content = await PortableContentSha256Async(edit, cancellationToken, verifyFile: true).ConfigureAwait(false);
+            if (!binding.PackedContentSha256.Equals(content, StringComparison.OrdinalIgnoreCase))
+                throw new ArkiveModRefusalException("LIB013",
+                    $"Cannot update {mod.Manifest.Name}. {edit.DisplayName} has unsaved or unreadable changes. Save or discard them first.");
+        }
+    }
+
     public async Task<ArkiveModLibraryScanResult> ScanAsync(CancellationToken cancellationToken = default)
     {
-        var scan = await _library.ScanAsync(cancellationToken).ConfigureAwait(false);
+        var scan = await _library.ScanAsync(CheckReplacementAsync, cancellationToken).ConfigureAwait(false);
         await ArkiveModSelectionService.ReleaseAsync(_edits, scan.Released, cancellationToken).ConfigureAwait(false);
         return scan;
     }
@@ -967,7 +994,7 @@ public sealed class ArkiveModAuthoringService
         bool replace = false,
         CancellationToken cancellationToken = default)
     {
-        var import = await _library.ImportAsync(arkivePath, replace, cancellationToken).ConfigureAwait(false);
+        var import = await _library.ImportAsync(arkivePath, replace, CheckReplacementAsync, cancellationToken).ConfigureAwait(false);
         await ArkiveModSelectionService.ReleaseAsync(_edits, import.Released, cancellationToken).ConfigureAwait(false);
         return import;
     }

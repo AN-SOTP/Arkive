@@ -308,6 +308,10 @@ public partial class MainWindow : Window
                 var package = await PackageFor(source.Alias, source.Physical, source.Source);
                 packageEntries[Path.GetFullPath(package.Manifest.SourcePackagePath)] = package;
             }
+            var additional = await _arkiveModContext.AdditionalDeploymentsAsync(knownPackages.Values, packageEntries.Keys,
+                _arkiveModLibraryManifest.GamePackagesDirectory);
+            foreach (var project in additional)
+                packageEntries[Path.GetFullPath(project.Manifest.SourcePackagePath)] = project;
             _packageWorkspacePrepared = true;
             return new PackageWorkspaceFiles(entries, materialEntries, meshEntries, meshSourcesByExportId, staticMeshEntries,
                 staticMeshSources, modOwnedEditIds, packageEntries);

@@ -201,7 +201,8 @@ public static class AnimationExport
         var infoRelative = stem + ".json";
         var file = new FileInfo(packagePath);
         var skeletonMesh = request.Gltf ? request.Skeleton ?? DefaultSkeleton(game, package, info) : null;
-        var inputs = $"v{FormatVersion}|{file.Length}|{file.LastWriteTimeUtc.Ticks}|gltf={request.Gltf}|perSequence={request.GltfPerSequence}|skeleton={skeletonMesh}";
+        var stamp = $"{file.Name}|{file.Length}|{file.LastWriteTimeUtc.Ticks}";
+        var inputs = $"v{FormatVersion}|{stamp}|gltf={request.Gltf}|perSequence={request.GltfPerSequence}|skeleton={skeletonMesh}";
         var unit = "animation:" + stem.ToLowerInvariant();
         if (manifest.UnitDone(unit, inputs))
         {
@@ -209,7 +210,8 @@ public static class AnimationExport
             return Summary(manifest, key, files, skeletonMesh, reused: true, notWritten: null);
         }
 
-        if (game.Tool is null && !manifest.Has(psaRelative))
+        var reuse = manifest.Fact("input:" + psaRelative) == stamp && manifest.Has(psaRelative);
+        if (game.Tool is null && !reuse)
             throw new IOException("The external tool (UModel) is not installed beside Arkive, and only it can read the game's compressed animation keys.");
 
         var written = new List<string>();
@@ -217,7 +219,7 @@ public static class AnimationExport
         try
         {
             // A .psa already in the folder unchanged (from a run without glTF, say) is used again.
-            if (!manifest.Has(psaRelative))
+            if (!reuse)
             {
                 progress?.Report(new ExportProgress("animation sets", 0, 0, $"{key}: the external tool is exporting the keys"));
                 var exported = await game.Tool!.ExportAnimSetAsync(packagePath, setName, work, cancellationToken).ConfigureAwait(false);
@@ -227,6 +229,7 @@ public static class AnimationExport
                 // Check it reads before it is listed.
                 using (PsaFile.Open(target)) { }
                 manifest.Add(psaRelative, "animation-psa", key);
+                manifest.Fact("input:" + psaRelative, stamp);
             }
             written.Add(psaRelative);
 

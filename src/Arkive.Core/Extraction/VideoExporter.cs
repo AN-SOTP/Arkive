@@ -84,7 +84,7 @@ public static class VideoExporter
             progress?.Report(new ExportProgress("Videos", index, videos.Length, video.Name));
             var unit = "videos/" + ExportManifest.SafeName(video.Name);
             var info = new FileInfo(video.Path);
-            var inputs = $"video 1|{Path.GetFileName(video.Path)}|{info.Length}|{info.LastWriteTimeUtc.Ticks}";
+            var inputs = $"video 2|{Path.GetFileName(video.Path)}|{info.Length}|{info.LastWriteTimeUtc.Ticks}";
             if (manifest.UnitDone(unit, inputs) && manifest.UnitFiles(unit) is [var done])
             {
                 kept++;
@@ -102,27 +102,20 @@ public static class VideoExporter
                 }
                 var file = unit + key.Extension;
                 if (!taken.Add(file)) taken.Add(file = $"{unit}.{Path.GetFileNameWithoutExtension(video.Path)}{key.Extension}");
-                if (!manifest.Has(file))
+                var path = manifest.PathOf(file);
+                Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+                var partial = path + ".part";
+                try
                 {
-                    var path = manifest.PathOf(file);
-                    Directory.CreateDirectory(Path.GetDirectoryName(path)!);
-                    var partial = path + ".part";
-                    try
-                    {
-                        await Task.Run(() => LoginVideoCipher.Transcode(video.Path, key.Key, partial, null, cancellationToken), cancellationToken).ConfigureAwait(false);
-                        File.Move(partial, path, overwrite: true);
-                    }
-                    finally
-                    {
-                        File.Delete(partial);
-                    }
-                    manifest.Add(file, "video", $"Movies/{Path.GetFileName(video.Path)}");
-                    written++;
+                    await Task.Run(() => LoginVideoCipher.Transcode(video.Path, key.Key, partial, null, cancellationToken), cancellationToken).ConfigureAwait(false);
+                    File.Move(partial, path, overwrite: true);
                 }
-                else
+                finally
                 {
-                    kept++;
+                    File.Delete(partial);
                 }
+                manifest.Add(file, "video", $"Movies/{Path.GetFileName(video.Path)}");
+                written++;
                 manifest.FinishUnit(unit, inputs, [file]);
                 manifest.Fact("video:" + video.Name,
                     $"{key.Format} {key.Revision}, {key.Width}x{key.Height}, {key.Frames} frames at {key.FrameRate}/{key.FrameRateBase}, {key.AudioTracks} audio track(s)" +

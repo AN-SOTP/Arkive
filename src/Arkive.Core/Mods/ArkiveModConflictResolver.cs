@@ -73,10 +73,20 @@ public sealed record ArkiveModOverlap(
     bool Tied,
     IReadOnlyList<string> SharedAssets)
 {
+    internal IReadOnlyList<string> TargetKeys { get; init; } = SharedAssets;
+
     /// <summary>Identifies a set of overlaps and their outcomes, so a hidden warning shows again when either changes.</summary>
-    public static string Signature(IEnumerable<ArkiveModOverlap> overlaps) => string.Join("|", overlaps
-        .Select(overlap => $"{overlap.WinnerModId}>{overlap.OtherModId}:{overlap.Tied}:{overlap.SharedAssets.Count}")
-        .Order(StringComparer.OrdinalIgnoreCase));
+    public static string Signature(IEnumerable<ArkiveModOverlap> overlaps)
+    {
+        var keys = overlaps.Select(overlap => new
+        {
+            overlap.WinnerModId, overlap.OtherModId, overlap.Tied,
+            Assets = overlap.TargetKeys.Order(StringComparer.Ordinal),
+        }).OrderBy(item => item.WinnerModId, StringComparer.Ordinal)
+            .ThenBy(item => item.OtherModId, StringComparer.Ordinal).ThenBy(item => item.Tied);
+        return Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(
+            System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(keys)));
+    }
 }
 
 public sealed class ArkiveModResolution
@@ -137,7 +147,13 @@ public sealed class ArkiveModResolution
                 if (!mod.Enabled || !other.Enabled)
                     outcome = "Inactive — both mods must be enabled to compete";
                 else if (mod.Priority == other.Priority)
-                    outcome = "Tie — give one mod a higher priority";
+                    outcome = group.Any(item => item.target.Tied.Contains(item.other))
+                        ? "Tie — give one mod a higher priority"
+                        : group.Any(item => item.target.Winner?.ModId == modId)
+                            ? "This mod wins by save time"
+                            : group.Any(item => item.target.Winner == item.other)
+                                ? $"{other.ModName} wins by save time"
+                                : "Overridden by a higher priority mod";
                 else if (mod.Priority > other.Priority)
                     outcome = "This mod has the higher priority";
                 else
@@ -160,7 +176,7 @@ public sealed class ArkiveModResolution
     /// </summary>
     public IReadOnlyList<ArkiveModOverlap> EnabledOverlaps()
     {
-        var pairs = new Dictionary<(string, string), (ArkiveModAssetContender Winner, ArkiveModAssetContender Other, List<ArkiveModTargetResolution> Targets)>();
+        var pairs = new Dictionary<(string, string, bool), (ArkiveModAssetContender Winner, ArkiveModAssetContender Other, List<ArkiveModTargetResolution> Targets)>();
         foreach (var target in Targets)
         {
             var enabled = target.EnabledContenders.ToArray();
@@ -168,7 +184,7 @@ public sealed class ArkiveModResolution
             var lead = target.Winner ?? target.Tied[0];
             foreach (var other in enabled.Where(item => !ReferenceEquals(item, lead)))
             {
-                var key = (lead.ModId.ToUpperInvariant(), other.ModId.ToUpperInvariant());
+                var key = (lead.ModId.ToUpperInvariant(), other.ModId.ToUpperInvariant(), target.Tied.Contains(other));
                 if (!pairs.TryGetValue(key, out var pair)) pairs[key] = pair = (lead, other, []);
                 pair.Targets.Add(target);
             }
@@ -177,9 +193,12 @@ public sealed class ArkiveModResolution
             .Select(pair => new ArkiveModOverlap(
                 pair.Winner.ModId, pair.Winner.ModName, pair.Winner.Priority,
                 pair.Other.ModId, pair.Other.ModName, pair.Other.Priority,
-                pair.Winner.Priority == pair.Other.Priority,
+                pair.Targets[0].Tied.Contains(pair.Other),
                 pair.Targets.Select(target => $"{target.ObjectName} ({target.PackageAlias})")
-                    .OrderBy(value => value, StringComparer.OrdinalIgnoreCase).ToArray()))
+                    .OrderBy(value => value, StringComparer.OrdinalIgnoreCase).ToArray())
+            {
+                TargetKeys = pair.Targets.Select(target => target.Key.ToString()).ToArray(),
+            })
             .OrderByDescending(overlap => overlap.Tied)
             .ThenByDescending(overlap => overlap.SharedAssets.Count)
             .ThenBy(overlap => overlap.WinnerName, StringComparer.OrdinalIgnoreCase)

@@ -145,7 +145,11 @@ internal static class PhysicsSmokeTests
         }
         var older = Mod("upscale 226a", 0, DateTimeOffset.UnixEpoch, UnifiedPackageAssetKind.PhysicsAsset);
         var newer = Mod("upscale 142c", 0, DateTimeOffset.UnixEpoch.AddDays(1), UnifiedPackageAssetKind.PhysicsAsset);
-        var target = ArkiveModConflictResolver.Resolve([older, newer]).Targets.Single();
+        var resolution = ArkiveModConflictResolver.Resolve([older, newer]);
+        var target = resolution.Targets.Single();
+        Assert(resolution.EnabledOverlaps() is [{ Tied: false }] &&
+               resolution.ConflictsFor(older.ModId).Single().Outcome.Contains("save time", StringComparison.Ordinal),
+            "the overlap warning disagrees with the physics winner");
         Assert(!target.IsBlockingTie && target.Winner?.ModId == newer.ModId, "two upscale mods' physics at one priority block each other");
         var higher = ArkiveModConflictResolver.Resolve([older with { Priority = 2 }, newer]).Targets.Single();
         Assert(higher.Winner?.ModId == older.ModId, "a higher priority no longer wins over a newer upscale's physics");

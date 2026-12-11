@@ -15,6 +15,7 @@ internal static class CloseGuardChecks
         [
             "_authoringBusy", "_modLibraryBusy", "_modSetBusy", "_skeletalMeshDeploymentBusy",
             "_skeletalMeshEditableWorkspaceBusy", "_staticMeshWorkspaceBusy", "_proportionBusy", "_loginScreenBusy",
+            "_languageBusy", "_fontsBusy", "_restoringSounds",
         ];
         foreach (var name in flags)
         {

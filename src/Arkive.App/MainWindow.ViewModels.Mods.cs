@@ -197,11 +197,13 @@ public partial class MainWindow : Window
         public string Text => Tied
             ? $"{Winner.SentenceLabel} and {Other.Label} both change {AssetCount} and have the same priority " +
               $"({Winner.Priority:N0}). Choose which one wins before applying."
-            : Winner.Pack is null && Other.Pack is null
-                ? $"{Winner.SentenceLabel} and {Other.Label} both change {AssetCount}. {Winner.SentenceLabel} wins them " +
-                  $"because its priority is higher ({Winner.Priority:N0} over {Other.Priority:N0})."
-                : $"{Winner.SentenceLabel} and {Other.Label} both change {AssetCount}. {Winner.SentenceLabel} wins them " +
-                  "because it has the higher priority.";
+            : Winner.Priority == Other.Priority
+                ? $"{Winner.SentenceLabel} and {Other.Label} both change {AssetCount}. {Winner.SentenceLabel} wins by save time."
+                : Winner.Pack is null && Other.Pack is null
+                    ? $"{Winner.SentenceLabel} and {Other.Label} both change {AssetCount}. {Winner.SentenceLabel} wins them " +
+                      $"because its priority is higher ({Winner.Priority:N0} over {Other.Priority:N0})."
+                    : $"{Winner.SentenceLabel} and {Other.Label} both change {AssetCount}. {Winner.SentenceLabel} wins them " +
+                      "because it has the higher priority.";
 
         public string MakeOtherWinLabel => $"Make {Other.Label} win";
 

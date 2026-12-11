@@ -281,6 +281,7 @@ public partial class MainWindow : Window
 
     private void ConfigureLibraryRoot(string path, bool logSelection)
     {
+        if (!string.Equals(_libraryRootPath, Path.GetFullPath(path), StringComparison.OrdinalIgnoreCase)) ResetBossModels();
         _libraryRootPath = Path.GetFullPath(path);
         if (!string.IsNullOrEmpty(_libraryScratchPath) &&
             !IsSameVolume(_libraryRootPath, _libraryScratchPath))

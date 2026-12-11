@@ -281,6 +281,13 @@ internal static class ArkiveModSmokeTests
             "enabled overlaps did not pair Red over Holy on two assets and the tied sky, ignoring the disabled mod: " +
             string.Join(" | ", overlaps.Select(item => $"{item.WinnerName}>{item.OtherName}:{item.Tied}:{item.SharedAssets.Count}")));
         var signature = ArkiveModOverlap.Signature(overlaps);
+        var renamed = stone with { Target = stone.Target with { ObjectName = "rock_d" } };
+        ArkiveModLibraryEntry Rename(ArkiveModLibraryEntry mod) => mod with
+        {
+            Manifest = mod.Manifest with { Assets = [renamed, .. mod.Manifest.Assets.Skip(1)] },
+        };
+        Assert(signature != ArkiveModOverlap.Signature(ArkiveModConflictResolver.Resolve([Rename(red), Rename(holy), golden]).EnabledOverlaps()),
+            "a different shared asset did not reset the hidden warning");
         Assert(signature == ArkiveModOverlap.Signature(overlaps.Reverse()) &&
                signature != ArkiveModOverlap.Signature(ArkiveModConflictResolver.Resolve([red with { Priority = -1 }, holy, golden]).EnabledOverlaps()),
             "the overlap signature did not ignore order or notice a changed winner");
@@ -836,6 +843,9 @@ internal static class ArkiveModSmokeTests
     {
         var root = Path.Combine(fixtureDirectory, "arkive-version-update");
         var packagePath = CreateMaterialClient(root, out _);
+        var other = Path.Combine(Path.GetDirectoryName(packagePath)!, "material-two.upk");
+        File.Copy(packagePath, other);
+        var clean = File.ReadAllBytes(packagePath);
         var first = AuthorMaterialMod(root, packagePath, "Versioned gloss", roughness: 0.75f, blue: null);
         var player = CreateEnvironment(Path.Combine(root, "player"));
         var authoring = new ArkiveModAuthoringService(player.Library, player.Edits);
@@ -856,6 +866,28 @@ internal static class ArkiveModSmokeTests
                     Scalars = asset.Material.Scalars.Select(item => item with { Value = 0.4f }).ToArray(),
                 },
             }, [])]).GetAwaiter().GetResult();
+        var local = player.Edits.MaterialEdits.LoadAsync().GetAwaiter().GetResult().Single();
+        player.Edits.MaterialEdits.SaveAsync(local with
+        {
+            Document = local.Document with { Scalars = local.Document.Scalars.Select(item => item with { Value = 0.9f }).ToArray() },
+        }).GetAwaiter().GetResult();
+        try
+        {
+            authoring.ImportAsync(second, replace: true).GetAwaiter().GetResult();
+            throw new InvalidOperationException("import discarded a local edit");
+        }
+        catch (ArkiveModRefusalException exception) when (exception.Code == "LIB013")
+        {
+        }
+        var destination = player.Library.GetModFilePath(mod);
+        Assert(File.ReadAllBytes(destination).SequenceEqual(File.ReadAllBytes(first)), "the refused import overwrote the mod");
+        File.Copy(second, destination, overwrite: true);
+        File.SetLastWriteTimeUtc(destination, DateTime.UtcNow.AddMinutes(1));
+        var scan = authoring.ScanAsync().GetAwaiter().GetResult();
+        Assert(scan.Issues.Count == 1 && scan.Released.Count == 0 &&
+               player.Edits.MaterialEdits.LoadAsync().GetAwaiter().GetResult().Single().Document.Scalars.Single().Value == 0.9f,
+            "a folder scan discarded a local edit");
+        player.Edits.MaterialEdits.SaveAsync(local).GetAwaiter().GetResult();
         var update = authoring.ImportAsync(second).GetAwaiter().GetResult();
         var plan = service.PlanAsync().GetAwaiter().GetResult();
         Assert(update.UpdatedExistingMod && update.Released is [{ Delete: true }] &&
@@ -873,6 +905,17 @@ internal static class ArkiveModSmokeTests
         catch (ArkiveModRefusalException exception) when (exception.Code == "LIB012")
         {
         }
+
+        var third = Path.Combine(root, "Versioned gloss 3.arkive");
+        ArkiveModFileService.WriteAsync(third, v1 with { Version = "3.0.0", UpdatedAt = v1.UpdatedAt.AddMinutes(2) },
+            [new ArkiveModPackAsset(asset with { Target = asset.Target with { PhysicalPackageName = Path.GetFileName(other) } }, [])])
+            .GetAwaiter().GetResult();
+        authoring.ImportAsync(third).GetAwaiter().GetResult();
+        var retarget = service.PlanAsync().GetAwaiter().GetResult();
+        Assert(retarget.Packages.Any(item => item.Action == ArkiveModPackageAction.Restore) &&
+               service.ApplyAsync(retarget.Fingerprint).GetAwaiter().GetResult().Succeeded &&
+               File.ReadAllBytes(packagePath).SequenceEqual(clean) && !File.ReadAllBytes(other).SequenceEqual(clean),
+            "changing mod targets left the old package installed: " + retarget.Summary);
     }
 
     private static void TestArkiveFailedSetupKeepsPreviousBuild()

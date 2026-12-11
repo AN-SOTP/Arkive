@@ -15,11 +15,11 @@ internal static class GameUpdateChecks
         tabs.SelectedItem = Program.Control<TabItem>(window, "ModifiedUpksTab");
         window.UpdateLayout();
         Program.Check(inner.SelectedItem == library &&
-                      Program.Control<Button>(window, "ModLibraryRestoreAllButton").IsVisible &&
+                      Program.Control<Button>(window, "ModLibraryRestoreAllButton") is { IsVisible: true, Content: "Restore mod changes" } &&
                       Program.Control<Button>(window, "ModLibraryCheckUpdateButton").IsVisible &&
                       !Program.Control<Button>(window, "ModLibraryRebaseButton").IsVisible,
-            "Restore all game files and Check after game update are not on the Mod Library page, or Rebase mods shows with nothing to rebase.");
-        Console.WriteLine("PASS: Restore all game files and Check after game update are on the Mod Library page; Rebase mods waits for mods to rebase");
+            "Restore mod changes and Check after game update are not on the Mod Library page, or Rebase mods shows with nothing to rebase.");
+        Console.WriteLine("PASS: Restore mod changes and Check after game update are on the Mod Library page; Rebase mods waits for mods to rebase");
 
         typeof(MainWindow).GetMethod("AdvancedNavigationMenuItem_Click", BindingFlags.Instance | BindingFlags.NonPublic)!
             .Invoke(window, [new MenuItem { Tag = "GameSafety" }, new RoutedEventArgs()]);

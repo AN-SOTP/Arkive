@@ -494,7 +494,7 @@ public sealed class ArkiveModDeploymentService
                 inspection.TargetPath,
                 inspection.Bundle.PayloadBytes,
                 inspection.Bundle.PayloadSha256,
-                cancellationToken).ConfigureAwait(false);
+                CancellationToken.None).ConfigureAwait(false);
 
             now = DateTimeOffset.UtcNow;
             receipt = receipt with
@@ -509,10 +509,10 @@ public sealed class ArkiveModDeploymentService
                     "DEP_INSTALL_COMMITTED",
                     "The verified payload atomically replaced the supported package and was re-read successfully."),
             };
-            await SaveReceiptAsync(inspection.ReceiptPath, receipt, cancellationToken)
+            await SaveReceiptAsync(inspection.ReceiptPath, receipt, CancellationToken.None)
                 .ConfigureAwait(false);
             watch.Stop();
-            var finalInspection = await InspectAsync(request, cancellationToken).ConfigureAwait(false);
+            var finalInspection = await InspectAsync(request, CancellationToken.None).ConfigureAwait(false);
             return new ModDeploymentOperationResult(
                 finalInspection, receipt, ChangedTarget: true,
                 RecoveredInterruptedOperation: false, watch.Elapsed);
@@ -530,7 +530,7 @@ public sealed class ArkiveModDeploymentService
                         inspection.TargetPath,
                         inspection.Bundle.RequiredSourcePackageBytes,
                         inspection.Bundle.RequiredSourcePackageSha256,
-                        cancellationToken).ConfigureAwait(false);
+                        CancellationToken.None).ConfigureAwait(false);
                     File.SetLastWriteTimeUtc(inspection.TargetPath, originalTimestamp.UtcDateTime);
                     receipt = receipt with
                     {
@@ -544,7 +544,7 @@ public sealed class ArkiveModDeploymentService
                             "DEP_INSTALL_ROLLED_BACK",
                             "Installation verification failed; Arkive atomically restored and reverified the original package."),
                     };
-                    await SaveReceiptAsync(inspection.ReceiptPath, receipt, cancellationToken)
+                    await SaveReceiptAsync(inspection.ReceiptPath, receipt, CancellationToken.None)
                         .ConfigureAwait(false);
                     Refuse("DEP008", $"Installation failed and the original package was restored: {exception.Message}");
                 }
@@ -651,7 +651,7 @@ public sealed class ArkiveModDeploymentService
                 inspection.TargetPath,
                 inspection.Bundle.RequiredSourcePackageBytes,
                 inspection.Bundle.RequiredSourcePackageSha256,
-                cancellationToken).ConfigureAwait(false);
+                CancellationToken.None).ConfigureAwait(false);
 
             var now = DateTimeOffset.UtcNow;
             var restored = inspection.Receipt with
@@ -666,10 +666,10 @@ public sealed class ArkiveModDeploymentService
                     "DEP_RESTORE_COMMITTED",
                     "The verified original backup atomically replaced the mod payload and was re-read successfully."),
             };
-            await SaveReceiptAsync(inspection.ReceiptPath, restored, cancellationToken)
+            await SaveReceiptAsync(inspection.ReceiptPath, restored, CancellationToken.None)
                 .ConfigureAwait(false);
             watch.Stop();
-            var finalInspection = await InspectForRecoveryAsync(request, cancellationToken).ConfigureAwait(false);
+            var finalInspection = await InspectForRecoveryAsync(request, CancellationToken.None).ConfigureAwait(false);
             return new ModDeploymentOperationResult(
                 finalInspection, restored, ChangedTarget: true,
                 RecoveredInterruptedOperation: inspection.State == ModInstallationState.Prepared,
@@ -688,7 +688,7 @@ public sealed class ArkiveModDeploymentService
                         inspection.TargetPath,
                         inspection.Bundle.PayloadBytes,
                         inspection.Bundle.PayloadSha256,
-                        cancellationToken).ConfigureAwait(false);
+                        CancellationToken.None).ConfigureAwait(false);
                     Refuse("DEP012", $"Restore verification failed; Arkive put the verified mod payload back: {exception.Message}");
                 }
                 catch (ArkiveModDeploymentRefusalException)

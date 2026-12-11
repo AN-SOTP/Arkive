@@ -439,9 +439,9 @@ public partial class MainWindow : Window
                    : "\n\nResolve the listed package state before trying again.");
     }
 
-    private async Task RunGuidedQuickDeploymentAsync(bool restoreAll)
+    private async Task<bool> RunGuidedQuickDeploymentAsync(bool restoreAll, string additionalRestores = "")
     {
-        if (_guidedTextureModInProgress || _modSetBusy) return;
+        if (_guidedTextureModInProgress || _modSetBusy) return false;
         var packages = restoreAll
             ? _guidedPackageRows.Where(HasActiveGuidedDeployment).ToArray()
             : GuidedPackagesGrid.SelectedItems.OfType<GuidedTexturePackageRow>()
@@ -458,7 +458,7 @@ public partial class MainWindow : Window
                 restoreAll ? "Restore all active" : "Install selected",
                 MessageBoxButton.OK,
                 MessageBoxImage.Information);
-            return;
+            return false;
         }
 
         if (!restoreAll)
@@ -478,7 +478,7 @@ public partial class MainWindow : Window
                     "Install selected",
                     MessageBoxButton.OK,
                     MessageBoxImage.Warning);
-                return;
+                return false;
             }
         }
 
@@ -512,7 +512,7 @@ public partial class MainWindow : Window
                     restoreAll ? "Restore all active — attention required" : "Package Project conflict",
                     MessageBoxButton.OK,
                     MessageBoxImage.Warning);
-                return;
+                return false;
             }
             if (restoreAll ? !inspection.CanRestore : !inspection.CanInstall)
             {
@@ -520,7 +520,7 @@ public partial class MainWindow : Window
                 MessageBox.Show(this, inspection.Summary,
                     restoreAll ? "Restore all active" : "Install selected",
                     MessageBoxButton.OK, MessageBoxImage.Warning);
-                return;
+                return false;
             }
 
             var packageLines = string.Join("\n", packages.Take(16).Select(package =>
@@ -532,10 +532,10 @@ public partial class MainWindow : Window
                   "Arkive will preflight all targets and restore them as one transaction. Close Lost Ark before continuing."
                 : $"Install {packages.Length:N0} selected Package Projects?\n\n{packageLines}\n\n" +
                   "Arkive will install them as one transaction. If any package fails, packages changed by this operation are rolled back. Close Lost Ark before continuing.";
-            if (MessageBox.Show(this, prompt,
+            if (MessageBox.Show(this, prompt + additionalRestores,
                     restoreAll ? "Restore all active" : "Install selected",
                     MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.No) !=
-                MessageBoxResult.Yes) return;
+                MessageBoxResult.Yes) return false;
 
             StatusText.Text = restoreAll
                 ? "Restoring and verifying all active package mods..."
@@ -555,9 +555,10 @@ public partial class MainWindow : Window
             MessageBox.Show(this, StatusText.Text,
                 restoreAll ? "Originals restored" : "Package Projects installed",
                 MessageBoxButton.OK, MessageBoxImage.Information);
+            return true;
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or
-                                           NotSupportedException or ArgumentException or JsonException)
+                                           InvalidDataException or NotSupportedException or ArgumentException or JsonException)
         {
             Log($"Guided quick deployment failed: action={verb}, packages={packages.Length}, error={exception}");
             MessageBox.Show(this, exception.Message,
@@ -565,6 +566,7 @@ public partial class MainWindow : Window
                 MessageBoxButton.OK, MessageBoxImage.Error);
             await RefreshGuidedTextureModsAsync($"quick {verb} failed");
             await RefreshModSetsAsync($"quick {verb} failed");
+            return false;
         }
         finally
         {

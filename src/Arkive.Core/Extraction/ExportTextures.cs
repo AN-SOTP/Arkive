@@ -120,7 +120,9 @@ public sealed class ExportTextures
     private async Task<string?> WriteOnceAsync(string relative, string packagePath, string packageAlias, AssetCatalogEntry texture,
         ExportTextureFormat format, CancellationToken cancellationToken)
     {
-        if (_manifest.Has(relative)) return relative;
+        var package = new FileInfo(packagePath);
+        var stamp = $"{package.Name}|{package.Length}|{package.LastWriteTimeUtc.Ticks}|{texture.ExportIndex}";
+        if (_manifest.Fact("input:" + relative) == stamp && _manifest.Has(relative)) return relative;
         var source = $"{packageAlias.ToLowerInvariant()}.{texture.ObjectName}";
         var path = _manifest.PathOf(relative);
         Directory.CreateDirectory(Path.GetDirectoryName(path)!);
@@ -139,6 +141,7 @@ public sealed class ExportTextures
                 else await File.WriteAllBytesAsync(path, TgaImage.Encode(image), cancellationToken).ConfigureAwait(false);
             }
             _manifest.Add(relative, "texture", source);
+            _manifest.Fact("input:" + relative, stamp);
             return relative;
         }
         catch (Exception exception) when (IsReadFailure(exception))
@@ -146,6 +149,7 @@ public sealed class ExportTextures
             if (await WithToolAsync(packagePath, texture, format, path, cancellationToken).ConfigureAwait(false))
             {
                 _manifest.Add(relative, "texture", source);
+                _manifest.Fact("input:" + relative, stamp);
                 return relative;
             }
             _manifest.Skip(source, $"The texture could not be read: {exception.Message}");

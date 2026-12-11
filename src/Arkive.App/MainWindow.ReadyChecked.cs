@@ -51,7 +51,7 @@ public partial class MainWindow
     /// Leave the list as it is (selection, scrolling, open groups) when every row and summary would read the same.
     /// </param>
     private ModLibraryRow[] ShowModList(ArkiveModLibraryManifest library, IReadOnlyList<ArkiveModStatus> statuses,
-        IReadOnlySet<string> authoringPending, int outsideCount, int issueCount, string? selectModId, bool onlyIfChanged = false)
+        IReadOnlySet<string> authoringPending, int outsideCount, int issueCount, string? selectModId, bool onlyIfChanged = false, int unlisted = 0)
     {
         // The Tweaks tab installs and removes its own mod; it isn't one to manage here.
         var rows = statuses
@@ -65,7 +65,7 @@ public partial class MainWindow
             .ThenByDescending(row => row.Priority)
             .ThenBy(row => row.DisplayName, StringComparer.OrdinalIgnoreCase)
             .ToArray();
-        var signature = ModListSignature(rows, outsideCount, issueCount);
+        var signature = $"{unlisted}|" + ModListSignature(rows, outsideCount, issueCount);
         if (onlyIfChanged && signature == _shownModListSignature && selectModId is null)
         {
             Log("Mod library refresh changed no row; the list is left as it is.");
@@ -102,7 +102,9 @@ public partial class MainWindow
                                         row.Status.WinningCount > 0 && row.Status.TiedCount == 0);
         var disabledActive = rows.Count(row => !row.Enabled && row.HasActiveAssets);
         var unsaved = rows.Count(row => row.Enabled && (row.Status.ModifiedLocally || row.AuthoringPending));
-        ModLibraryPendingText.Text = rows.Length == 0 ? string.Empty : outsideCount > 0
+        ModLibraryPendingText.Text = unlisted > 0
+            ? $"{unlisted:N0} installed package(s) are no longer targeted by library mods. Preview changes to review them."
+            : rows.Length == 0 ? string.Empty : outsideCount > 0
             ? $"{outsideCount:N0} game file(s) were changed outside this Arkive (another Arkive data folder, another tool or a game patch). " +
               "Restore them with More actions → Restore from another Arkive folder… or Steam's Verify integrity before applying."
             : ties > 0
@@ -114,8 +116,8 @@ public partial class MainWindow
             ? "No mods yet. Choose New mod to create one, or Import to add a shared .arkive file."
             : $"{rows.Length:N0} mod(s), {enabled:N0} enabled, {inGame:N0} fully in game. " +
               (ties > 0 ? $"{ties:N0} mod(s) have tied priorities. " : string.Empty) +
-              (pending + disabledActive > 0 ? "Apply changes to update the game. " : "The game matches the enabled mods. ") +
-              (issueCount > 0 ? $"{issueCount:N0} file(s) in the mods folder are not valid .arkive mods (see Diagnostics)." : string.Empty);
+              (pending + disabledActive + unsaved + unlisted + outsideCount + ties > 0 ? "Apply changes to update the game. " : "The game matches the enabled mods. ") +
+              (issueCount > 0 ? $"{issueCount:N0} mod file(s) could not be loaded or updated (see Diagnostics)." : string.Empty);
         return rows;
     }
 

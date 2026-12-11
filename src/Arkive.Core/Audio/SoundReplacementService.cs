@@ -270,6 +270,17 @@ public sealed class SoundReplacementService
         var record = state.Replacements.FirstOrDefault(item => item.SourceId == sourceId);
         if (record is null) return;
 
+        foreach (var patch in record.LooseFiles)
+        {
+            var live = Sha256(patch.Path);
+            if (live.Equals(patch.OriginalSha256, StringComparison.OrdinalIgnoreCase)) continue;
+            if (!live.Equals(patch.ReplacementSha256, StringComparison.OrdinalIgnoreCase))
+                throw new InvalidDataException($"The sound changed outside Arkive. Restore record kept for {patch.Path}.");
+            if (!File.Exists(patch.BackupPath) ||
+                !Sha256(patch.BackupPath).Equals(patch.OriginalSha256, StringComparison.OrdinalIgnoreCase))
+                throw new InvalidDataException($"The original sound backup is missing or damaged: {patch.BackupPath}. Restore record kept.");
+        }
+
         foreach (var patch in record.Packages.Where(patch => File.Exists(patch.PackagePath)))
         {
             using var package = WwiseAudioFile.Open(patch.PackagePath, writable: true);
@@ -311,6 +322,8 @@ public sealed class SoundReplacementService
             {
                 WriteAtomically(patch.Path, File.ReadAllBytes(patch.BackupPath));
             }
+            if (!Sha256(patch.Path).Equals(patch.OriginalSha256, StringComparison.OrdinalIgnoreCase))
+                throw new InvalidDataException($"The restored sound did not verify. Restore record kept for {patch.Path}.");
         }
 
         var remaining = state.Replacements.Where(item => item.SourceId != sourceId).ToArray();

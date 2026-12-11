@@ -570,10 +570,9 @@ public sealed class ArkiveModSetService
                 try
                 {
                     await _deployment.RestoreAsync(
-                        member.DeploymentRequest, cancellationToken).ConfigureAwait(false);
+                        member.DeploymentRequest, CancellationToken.None).ConfigureAwait(false);
                 }
-                catch (Exception rollback) when (
-                    rollback is IOException or UnauthorizedAccessException or NotSupportedException or ArgumentException)
+                catch (Exception rollback)
                 {
                     rollbackErrors.Add($"{member.Member.PackageAlias}: {rollback.Message}");
                 }
@@ -636,10 +635,9 @@ public sealed class ArkiveModSetService
                 try
                 {
                     await _deployment.InstallAsync(
-                        member.DeploymentRequest, cancellationToken).ConfigureAwait(false);
+                        member.DeploymentRequest, CancellationToken.None).ConfigureAwait(false);
                 }
-                catch (Exception recovery) when (
-                    recovery is IOException or UnauthorizedAccessException or NotSupportedException or ArgumentException)
+                catch (Exception recovery)
                 {
                     recoveryErrors.Add($"{member.Member.PackageAlias}: {recovery.Message}");
                 }

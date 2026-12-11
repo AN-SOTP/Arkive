@@ -1,0 +1,12 @@
+Arkive 0.8.1 focuses on safer mod updates, restoration and recovery.
+
+- Updating an imported mod no longer silently discards unsaved edits. Apply also restores packages that a new version no longer changes.
+- Fixed false physics tie warnings and hidden warnings that stayed hidden when the shared assets changed.
+- Fixed restores after a timestamp-only change to data2.lpk or data4.lpk. Interrupted writes now keep a recoverable record.
+- A missing or damaged loose sound backup stops restoration without discarding the restore record.
+- Package rollback continues after cancellation or a failure to recover an individual package.
+- Restore mod changes covers packages, item looks and table edits. Declining the confirmation stops the operation. Apply now explains which steps can succeed separately.
+- Arkive waits for font, language and sound changes before closing.
+- Fixed whole-number precision in game tables and a freeze when reading a mesh with circular node links. Reading a skeletal mesh also uses less memory.
+- Resumed exports check for changed inputs. Boss Attacks retries missing models and refreshes its model cache after indexing or changing game folders.
+- Fixed missing Tweaks sources, the embedded movie and documentation images in source exports.

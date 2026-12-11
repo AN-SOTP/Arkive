@@ -154,6 +154,7 @@ public partial class MainWindow : Window
             LibraryBuildButton.IsEnabled = _umodelBridge is not null;
             LibraryCancelButton.IsEnabled = false;
             LibraryWorkersComboBox.IsEnabled = true;
+            ResetBossModels();
             await LoadLibraryDocumentsAsync("index build/update completion");
             await RefreshIndexHealthIfShownAsync();
             TrySaveSettings("index build/update finished");

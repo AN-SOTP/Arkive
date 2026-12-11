@@ -65,7 +65,7 @@ public static partial class GameDataValues
         JsonValueKind.String => value.GetString(),
         JsonValueKind.True => 1L,
         JsonValueKind.False => 0L,
-        JsonValueKind.Number => value.TryGetInt64(out var whole) ? whole : value.GetDouble(),
+        JsonValueKind.Number => value.TryGetInt64(out var whole) ? (object)whole : value.GetDouble(),
         _ => throw new NotSupportedException("Only text, numbers and empty values can be stored in a game table."),
     };
 
@@ -96,11 +96,15 @@ public static partial class GameDataValues
             (null, null) => true,
             (string x, string y) => string.Equals(x, y, StringComparison.Ordinal),
             (long x, long y) => x == y,
-            (long or double, long or double) => Convert.ToDouble(a, CultureInfo.InvariantCulture) ==
-                                                Convert.ToDouble(b, CultureInfo.InvariantCulture),
+            (double x, double y) => x == y,
+            (long x, double y) => SameNumber(x, y),
+            (double x, long y) => SameNumber(y, x),
             _ => false,
         };
     }
+
+    private static bool SameNumber(long whole, double number) =>
+        number >= long.MinValue && number < 9223372036854775808d && number == Math.Truncate(number) && (long)number == whole;
 
     /// <summary>The value as a person reads it: text as it is, numbers without exponents, (empty) for null.</summary>
     public static string Describe(JsonElement value) => ToSql(value) switch

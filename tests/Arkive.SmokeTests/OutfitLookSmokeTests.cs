@@ -154,6 +154,10 @@ internal static class OutfitLookSmokeTests
             Assert(LostArkDataArchive.Read(other, LostArkDataArchive.ReadEntries(other).Single(entry => entry.Path.EndsWith("Other.xml")))
                 .SequenceEqual(Encoding.UTF8.GetBytes("<other/>")), "the other files in the archive are copied as they are");
 
+        var record = Path.Combine(data, "outfit-looks", "state.json");
+        File.Move(record, record + ".pending");
+        File.SetLastWriteTimeUtc(path, DateTime.UtcNow.AddDays(-1));
+        Assert(archive.Current().Count == 2, "a pending commit or timestamp change hid the item looks");
         archive.WriteAsync([]).GetAwaiter().GetResult();
         Assert(File.ReadAllBytes(path).SequenceEqual(original) &&
                File.GetLastWriteTimeUtc(path) == new DateTime(2026, 10, 1, 12, 0, 0, DateTimeKind.Utc) && archive.LoadState() is null,

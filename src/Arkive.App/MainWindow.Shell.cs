@@ -482,7 +482,8 @@ public partial class MainWindow : Window
         _applicationUpdateDownloading || _authoringBusy || _modLibraryBusy || _guidedTextureModInProgress || _modSetBusy ||
         _databaseBuildCancellation is not null ||
         _skeletalMeshDeploymentBusy || _skeletalMeshDeploymentWrites > 0 || _skeletalMeshEditableWorkspaceBusy ||
-        _staticMeshWorkspaceBusy || _proportionBusy || _loginScreenBusy;
+        _staticMeshWorkspaceBusy || _proportionBusy || _loginScreenBusy || _fontsBusy || _languageBusy ||
+        _restoringSounds || OwnedWindows.OfType<SoundWindow>().Any(window => window.WritingSound);
 
     protected override async void OnClosing(System.ComponentModel.CancelEventArgs e)
     {

@@ -98,7 +98,7 @@ public partial class MainWindow : Window
                     : Side(overlap.WinnerModId, overlap.WinnerName, overlap.WinnerPriority, overlap.OtherModId),
                 Other: overlap.Tied ? new ModOverlapSide(overlap.OtherModId, overlap.OtherName, overlap.OtherPriority, null)
                     : Side(overlap.OtherModId, overlap.OtherName, overlap.OtherPriority, overlap.WinnerModId)))
-            .GroupBy(item => (item.Overlap.Tied,
+            .GroupBy(item => (item.Overlap.Tied, BySaveTime: item.Winner.Priority == item.Other.Priority,
                 Winner: item.Winner.Pack?.PackId ?? item.Winner.ModId, Other: item.Other.Pack?.PackId ?? item.Other.ModId,
                 Single: item.Overlap.Tied ? item.Overlap.WinnerModId + ">" + item.Overlap.OtherModId : string.Empty))
             .Select(group => new ModOverlapRow(group.First().Winner, group.First().Other, group.Key.Tied,

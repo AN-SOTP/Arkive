@@ -181,6 +181,14 @@ internal static class SoundExportSmokeTests
         File.WriteAllBytes(Path.Combine(efGame, "Movies", "noise.ipk"), Enumerable.Range(0, 4096).Select(value => (byte)(value * 7)).ToArray());
         var again = VideoExporter.ExportAsync(efGame, new ExportManifest(manifest.Root), []).GetAwaiter().GetResult();
         Assert(again.Kept == 1 && again.Written == 0 && again.NoKey == 1, $"the second run wrote {again.Written}, kept {again.Kept}, found {again.NoKey} without a key");
+
+        scrambled[^1] ^= 1;
+        plain[^1] ^= 1;
+        File.WriteAllBytes(source, scrambled);
+        File.SetLastWriteTimeUtc(source, DateTime.UtcNow.AddMinutes(1));
+        var changed = VideoExporter.ExportAsync(efGame, new ExportManifest(manifest.Root), ["test_movie"]).GetAwaiter().GetResult();
+        Assert(changed.Written == 1 && File.ReadAllBytes(manifest.PathOf("videos/test_movie.bk2")).SequenceEqual(plain),
+            "resume kept an old video after its input changed");
     }
 
     private static SoundClip Clip(uint source, params string[] languages) =>

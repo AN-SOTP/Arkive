@@ -184,14 +184,14 @@ public sealed class GameDataArchive
             if (!GameDataValues.IsDatabaseName(edit.Database))
                 throw new InvalidDataException($"'{edit.Database}' is not a game table database.");
 
-        var state = ReadState();
-        if (state is not null && Replaced(state))
+        var state = ReadState(writing: true);
+        var current = await HashAsync(ArchivePath, cancellationToken).ConfigureAwait(false);
+        if (state is not null && Replaced(state, current))
         {
             // The game wrote a new data2.lpk over Arkive's: that file is the game's own now.
             File.Delete(_statePath);
             state = null;
         }
-        var current = await HashAsync(ArchivePath, cancellationToken).ConfigureAwait(false);
         if (state is not null && !current.Equals(state.AppliedSha256, StringComparison.OrdinalIgnoreCase))
             throw new InvalidDataException("data2.lpk was changed outside Arkive since Arkive last wrote it. Verify the game files in Steam, then try again.");
 
@@ -272,20 +272,20 @@ public sealed class GameDataArchive
                 }
             }
             RefuseWhileRunning();
-            File.Move(staged, ArchivePath, overwrite: true);
             if (target.IsGameOwn)
             {
+                File.Move(staged, ArchivePath, overwrite: true);
                 // The game's own date too, so the file is just as it was.
                 File.SetLastWriteTimeUtc(ArchivePath, originalWritten);
                 File.Delete(_statePath);
             }
             else
             {
-                var (length, written) = Stamp(ArchivePath);
-                WriteJson(_statePath, JsonSerializer.SerializeToNode(new GameDataArchiveState(
+                var (length, written) = Stamp(staged);
+                ArchiveCommit.Replace(staged, ArchivePath, _statePath, JsonSerializer.Serialize(new GameDataArchiveState(
                     StateVersion, ArchivePath, originalSha, originalLength, originalWritten, applied, length, written,
                     backups.Values.OrderBy(item => item.Entry, StringComparer.OrdinalIgnoreCase).ToArray(), target.Language,
-                    target.Language is null ? 0 : languageLines, target.Edits, DateTimeOffset.UtcNow), JsonOptions)!);
+                    target.Language is null ? 0 : languageLines, target.Edits, DateTimeOffset.UtcNow), JsonOptions));
             }
         }
         finally
@@ -314,19 +314,11 @@ public sealed class GameDataArchive
         return wanted;
     }
 
-    private GameDataArchiveState? ReadState()
+    private GameDataArchiveState? ReadState(bool writing = false)
     {
         MigrateLanguageState();
-        if (!File.Exists(_statePath)) return null;
-        try
-        {
-            var node = JsonNode.Parse(File.ReadAllText(_statePath));
-            return node?["Version"]?.GetValue<int>() == StateVersion ? node.Deserialize<GameDataArchiveState>(JsonOptions) : null;
-        }
-        catch (Exception exception) when (exception is JsonException or InvalidOperationException or IOException)
-        {
-            return null;
-        }
+        var state = ArchiveCommit.Read<GameDataArchiveState>(ArchivePath, _statePath, writing, JsonOptions, item => item.AppliedSha256);
+        return state is null || state.Version == StateVersion ? state : throw new InvalidDataException("Unrecognized data2.lpk restore record.");
     }
 
     // Arkive 0.5.0 to 0.5.5 kept the Language tab's change in languages\state.json; it becomes this file's record.
@@ -358,11 +350,13 @@ public sealed class GameDataArchive
         }
     }
 
-    private bool Replaced(GameDataArchiveState state)
+    private bool Replaced(GameDataArchiveState state, string? current = null)
     {
         if (!File.Exists(ArchivePath)) return true;
         var (length, written) = Stamp(ArchivePath);
-        return length != state.AppliedLength || written != state.AppliedWriteTimeUtc;
+        return length != state.AppliedLength || written != state.AppliedWriteTimeUtc &&
+            !(current is null ? ArchiveCommit.Matches(ArchivePath, state.AppliedSha256) :
+                current.Equals(state.AppliedSha256, StringComparison.OrdinalIgnoreCase));
     }
 
     public void RefuseWhileRunning()

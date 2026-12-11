@@ -131,6 +131,18 @@ internal static class SoundSmokeTests
                SoundCatalog.ReadFormat(musicClip) is { IsPcm: true, SampleCount: 44100 }, "loose music was not replaced at its length");
 
         service.RestoreAsync(SourceId).GetAwaiter().GetResult();
+        var backup = service.LoadState().Replacements.Single(item => item.SourceId == MusicSourceId).LooseFiles.Single().BackupPath;
+        File.Move(backup, backup + ".held");
+        try
+        {
+            service.RestoreAsync(MusicSourceId).GetAwaiter().GetResult();
+            throw new InvalidOperationException("the missing loose audio backup was ignored");
+        }
+        catch (InvalidDataException)
+        {
+            Assert(service.LoadState().Replacements.Single().SourceId == MusicSourceId, "the failed restore lost its record");
+        }
+        File.Move(backup + ".held", backup);
         service.RestoreAsync(MusicSourceId).GetAwaiter().GetResult();
         Assert(File.ReadAllBytes(packagePath).AsSpan().SequenceEqual(originalPackage), "the package is not byte-identical after restore");
         Assert(File.ReadAllBytes(loosePath).AsSpan().SequenceEqual(originalLoose), "the loose music is not byte-identical after restore");

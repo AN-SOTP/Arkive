@@ -3050,8 +3050,8 @@
                                         <Button x:Name="ModLibraryPreviewButton" Content="Preview changes" Click="ModLibraryPreviewButton_Click" />
                                         <Button x:Name="ModLibraryApplyButton" Content="Apply changes" Click="ModLibraryApplyButton_Click"
                                                 ToolTip="Save pending edits, review the plan, then rebuild and apply the enabled mods." />
-                                        <Button x:Name="ModLibraryRestoreAllButton" Content="Restore all game files" Click="ModLibraryRestoreAllButton_Click"
-                                                ToolTip="Put the game's original files back while keeping your enabled mod selection. Do this before a game update." />
+                                        <Button x:Name="ModLibraryRestoreAllButton" Content="Restore mod changes" Click="ModLibraryRestoreAllButton_Click"
+                                                ToolTip="Restore packages, item looks and table edits. Your enabled mod selection stays. Restore sounds, fonts, language, login and launch settings separately." />
                                         <Button x:Name="ModLibraryCheckUpdateButton" Content="Check after game update" Click="ModLibraryCheckUpdateButton_Click"
                                                 ToolTip="After a game update, find out which mods are ready to apply and which need rebasing. No game file is changed." />
                                         <Button x:Name="ModLibraryRebaseButton" Content="Rebase mods" Visibility="Collapsed" Click="ModLibraryRebaseButton_Click"

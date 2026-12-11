@@ -131,11 +131,9 @@ public partial class MainWindow
             MessageBox.Show(this, $"Automatic updates work only in Arkive installed with Arkive-Setup. Source and portable builds are never overwritten; download the installer from {ArkiveUpdateFailure.ReleasesPage}.", "Application updates");
             return;
         }
-        if (_authoringBusy || _modLibraryBusy || _workshopBusy || _guidedTextureModInProgress ||
-            _modSetBusy || _staticMeshWorkspaceBusy || _skeletalMeshEditableWorkspaceBusy ||
-            _skeletalMeshDeploymentBusy || _exportInProgress || _baselineOperationInProgress ||
+        if (FileWritingWorkInProgress || _workshopBusy || _exportInProgress || _baselineOperationInProgress ||
             _clientUpdateAuditBusy || _textureReplacementInProgress || _libraryIndexCancellation is not null ||
-            _databaseBuildCancellation is not null || _assetLinkCancellation is not null)
+            _assetLinkCancellation is not null)
         {
             StatusText.Text = UpdateNoticeText.Text = "Update not started: finish the current Arkive operation, then choose Install update and restart again.";
             return;

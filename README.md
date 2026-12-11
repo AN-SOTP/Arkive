@@ -280,25 +280,27 @@ The game names attacks only in Korean for its developers; Arkive shows those nam
 
 ### Game tables
 
-**Mods → Game tables…** makes a Game Data mod: changes to cells of the game's own tables in `data2.lpk`, such as which model an item shows, which NPCs show a name tag, or camera blur and zoom. Pick a table, find rows by any value and double-click a cell to change it. **Import .sql patch…** reads a LostArkPatcher-style patch of `UPDATE` statements and refuses anything else. Game Data mods follow priorities, Apply, **Restore all game files** and the game-update check like other mods, and share one write of `data2.lpk` with the Language tab. **More actions → Edit table changes…** adds table changes to any mod.
+**Mods → Game tables…** makes a Game Data mod: changes to cells of the game's own tables in `data2.lpk`, such as which model an item shows, which NPCs show a name tag, or camera blur and zoom. Pick a table, find rows by any value and double-click a cell to change it. **Import .sql patch…** reads a LostArkPatcher-style patch of `UPDATE` statements and refuses anything else. Game Data mods follow priorities, Apply, **Restore mod changes** and the game-update check like other mods, and share one write of `data2.lpk` with the Language tab. **More actions → Edit table changes…** adds table changes to any mod.
 
 ### Import, priorities and deployment
 
 Use **Mods → Import**, drag `.arkive` files onto Arkive, or open one with Arkive. Arkive asks before importing, and new mods are turned on, but nothing reaches the game until you apply. Review, set priority, preview the plan, then confirm **Apply changes**.
 
-- Higher priority wins for the **same asset**. Edits to different assets in one package are combined into one package. Equal-priority competing edits block Apply: change priority or use **Make this mod win**.
+- Higher priority wins for the **same asset**. Edits to different assets in one package are combined into one package. Shared physics assets at equal priority use the most recently saved mod. Other equal-priority competing edits block Apply: change priority or use **Make this mod win**.
 - **Search Mods** filters the list by name, author or pack.
 - Ctrl- or Shift-click several mods to enable, disable, update or pack them together. Right-click a mod to rename it, change its author, update it or delete it.
 - When enabled mods change the same assets, a warning above the list names each pair and which mod wins. **Hide** keeps it out of the way until the overlaps change; ties cannot be hidden.
 - **New pack…** (or right-click → **Add to pack**) groups mods under one heading whose box turns them all on or off. Each mod keeps its own priority.
 - Enable and priority changes take effect in the game only when you apply.
+- Updating a mod also schedules packages it no longer uses for restoration on the next Apply. If an update would replace unsaved working files, Arkive stops the import or skips the file during a scan. Save or discard your edits before trying again.
 
 #### Restoring the original game files
 
 There is no separate restore button for a mod: the **On** ticks say which mods should be in the game, and **Apply changes** makes the game match them.
 
 - **Restore one or more mods:** untick **On** and choose **Apply changes**. A package no enabled mod changes any more is put back from its verified backup; a package another mod still changes is rebuilt without the unticked ones. Until you apply, a disabled mod shows **Disabled · still in game until Apply**.
-- **Restore everything:** **Restore all game files** puts back every package Arkive installed and keeps your ticks, so a later **Apply changes** reinstalls them.
+- **Restore mod changes** puts back modded packages, item looks and table cells. Your ticks stay in place for the next **Apply changes**. Restore sounds, fonts, language, login screen and Faster Launch separately in their tabs.
+- **Apply changes** handles packages, tables and item looks in separate steps. If a step fails, earlier changes can remain in the game. Choose **Preview changes** to see what remains, then retry or use **Restore mod changes**.
 - **Delete mod** (a Mods button, or on right-click) deletes the chosen mods from the library. It refuses mods whose files are still in the game and names them: disable them, choose **Apply changes**, then delete.
 - **Game file changed outside Arkive** in the Status column means a file your mods target was changed by something else: another Arkive data folder, another tool or a game patch. Apply is held back so the changed bytes are never built on. If an older Arkive installed mods, choose **More actions → Restore from another Arkive folder…** and pick its data folder (the one holding its `backups` folder); each original is checked by its SHA-256, the replaced file is kept under `backups\replaced-outside-arkive`, and Lost Ark must be closed. Otherwise use Steam's Verify integrity of game files, or after a game patch see [Game updates and recovery](#game-updates-and-recovery).
 
@@ -483,14 +485,14 @@ Enabled winners targeting one UPK are composed from a verified clean package, va
 
 ## Game updates and recovery
 
-1. **Before updating/reinstalling Lost Ark**, choose **Restore all game files** in the Mods tab while backups and receipts match. Your enabled mods stay ticked.
+1. **Before updating/reinstalling Lost Ark**, choose **Restore mod changes** in the Mods tab while backups and receipts match. Your enabled mods stay ticked. Restore changes made in the other tabs separately.
 2. Update the client, close its processes and choose **Check after game update** in the Mods tab. When Arkive starts after Steam has updated Lost Ark it offers this check itself, and names any fonts, language or login screen the update put back. The check changes no game file: it shows in the Apply Plan which mods are ready, and checks that Arkive can still read and change the updated game files.
 3. If the check finds mods whose assets the update changed, **Rebase mods** appears next to it. Rebasing sets those mods up against the updated game files, keeping each change only if it passes every native check, and moves working files the check proved unchanged onto the new files. Changed skeleton/layout/material contracts that fail need reauthoring. **Advanced → Game update safety** keeps the per-package evidence.
 4. Choose **Apply changes**. The in-game names and the Asset Library index bring themselves up to date with the updated game the next time the Asset Library is opened. A newer Arkive is offered when Arkive starts, before anything loads; install it first if the game update needs it.
 
 Steam reinstall changes game bytes but does not clear Arkive's library. If a mod remains marked installed/outdated, inspect current hashes and receipts; do not delete recovery evidence to silence a warning. Unknown bytes require verified restore or client repair. Keep backups until clean state is confirmed. Steam repair restores stock files, not edit contracts.
 
-**Mods → Restore all game files** restores every verified active deployment (see [Restoring the original game files](#restoring-the-original-game-files)); **Restore all active** in advanced Package projects does the same for package projects. Deleting a library archive is not restoring the game.
+**Mods → Restore mod changes** restores mod packages, item looks and table edits (see [Restoring the original game files](#restoring-the-original-game-files)); **Restore all active** in advanced Package projects only restores packages. Deleting a library archive is not restoring the game.
 
 ## Reporting a problem
 

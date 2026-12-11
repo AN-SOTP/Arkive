@@ -251,6 +251,26 @@ public sealed record ArkiveModApplyContext(
     public ArkiveModDeploymentRequest DeploymentRequest(string bundleManifestPath) => new(
         bundleManifestPath, Path.GetFullPath(BackupRootDirectory), Path.GetFullPath(InstallationStateRoot));
 
+    public async Task<IReadOnlyList<GuidedTexturePackageEntry>> AdditionalDeploymentsAsync(
+        IEnumerable<GuidedTexturePackageEntry> projects, IEnumerable<string> listed, string? gameDirectory,
+        CancellationToken cancellationToken = default)
+    {
+        if (gameDirectory is null) return [];
+        var names = listed.Select(Path.GetFileName).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var active = new List<GuidedTexturePackageEntry>();
+        foreach (var project in projects)
+        {
+            var path = project.Manifest.SourcePackagePath;
+            var name = Path.GetFileName(path);
+            if (names.Contains(name) || !ArkiveModEditSnapshot.SamePath(path, Path.Combine(gameDirectory, name))) continue;
+            if (await FindActiveDeploymentAsync(project, cancellationToken, reuseKnownHashes: true).ConfigureAwait(false) is null)
+                continue;
+            names.Add(name);
+            active.Add(project);
+        }
+        return active;
+    }
+
     public async Task<(GuidedTexturePackageRevision Revision, ModDeploymentInspection Inspection)?> FindActiveDeploymentAsync(
         GuidedTexturePackageEntry package,
         CancellationToken cancellationToken = default,
@@ -442,11 +462,13 @@ public sealed class ArkiveModApplyService
             .SelectMany(mod => mod.Manifest.Assets.Select(asset => asset.Target.PhysicalPackageName))
             .Concat(alsoPackages ?? [])
             .Select(name => ArkiveModFileService.NormalizePhysicalPackageName(name))
-            .Distinct(StringComparer.OrdinalIgnoreCase)
-            .OrderBy(name => name, StringComparer.OrdinalIgnoreCase)
-            .ToArray();
-        var plans = new List<ArkiveModPackagePlan>(physicalNames.Length);
-        foreach (var physical in physicalNames)
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+        // A newer mod version can drop the last reference to an installed package.
+        foreach (var package in await _context.AdditionalDeploymentsAsync(packages, physicalNames, gameDirectory, cancellationToken)
+                     .ConfigureAwait(false))
+            physicalNames.Add(Path.GetFileName(package.Manifest.SourcePackagePath));
+        var plans = new List<ArkiveModPackagePlan>(physicalNames.Count);
+        foreach (var physical in physicalNames.Order(StringComparer.OrdinalIgnoreCase))
         {
             cancellationToken.ThrowIfCancellationRequested();
             var key = ArkiveModFileService.PhysicalPackageKey(physical);
@@ -993,7 +1015,7 @@ public sealed class ArkiveModApplyService
             }
             catch (Exception exception) when (IsOperational(exception))
             {
-                RecordInstallOutcomes(false, $"Installation was rolled back: {exception.Message}");
+                RecordInstallOutcomes(false, $"Package installation failed. Check the deployment status before retrying: {exception.Message}");
             }
         }
         foreach (var package in restoredForRebuild)
@@ -1002,7 +1024,7 @@ public sealed class ArkiveModApplyService
             try
             {
                 await _context.Deployment.InstallAsync(
-                        _context.DeploymentRequest(package.ActiveBundleManifestPath!), cancellationToken)
+                        _context.DeploymentRequest(package.ActiveBundleManifestPath!), CancellationToken.None)
                     .ConfigureAwait(false);
                 restored--;
                 outcomes[package.PhysicalPackageName] = failed with
@@ -1039,7 +1061,7 @@ public sealed class ArkiveModApplyService
             catch (Exception exception) when (IsOperational(exception))
             {
                 outcomes[GameDataPackageName] = new ArkiveModPackageOutcome(GameDataPackageName, tables.Action, false,
-                    $"data2.lpk was left as it was: {exception.Message}");
+                    $"Could not finish data2.lpk. Review the plan before retrying: {exception.Message}");
             }
         }
         if (looks is not null)
@@ -1068,7 +1090,7 @@ public sealed class ArkiveModApplyService
             catch (Exception exception) when (IsOperational(exception))
             {
                 outcomes[LooksPackageName] = new ArkiveModPackageOutcome(LooksPackageName, looks.Action, false,
-                    $"data4.lpk was left as it was: {exception.Message}");
+                    $"Could not finish data4.lpk. Review the plan before retrying: {exception.Message}");
             }
         }
         // Priorities, install and finish are the three fixed steps; install is skipped when nothing was rebuilt.

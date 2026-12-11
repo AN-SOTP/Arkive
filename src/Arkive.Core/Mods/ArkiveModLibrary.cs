@@ -64,7 +64,10 @@ public sealed record ArkiveModLibraryManifest(
 
 public sealed record ArkiveModLibraryIssue(string Path, string Message);
 
-public sealed record ArkiveModReleasedEdit(string EditId, bool Delete);
+public sealed record ArkiveModReleasedEdit(string EditId, bool Delete)
+{
+    internal string? ExpectedContentSha256 { get; init; }
+}
 
 public sealed record ArkiveModLibraryScanResult(
     ArkiveModLibraryManifest Library,
@@ -175,6 +178,12 @@ public sealed class ArkiveModLibrary
         ArgumentNullException.ThrowIfNull(mutate);
         await using var libraryLock = await AcquireLockAsync(cancellationToken).ConfigureAwait(false);
         var current = await LoadAsync(cancellationToken).ConfigureAwait(false);
+        return await UpdateLockedAsync(current, mutate, cancellationToken).ConfigureAwait(false);
+    }
+
+    private async Task<ArkiveModLibraryManifest> UpdateLockedAsync(ArkiveModLibraryManifest current,
+        Func<ArkiveModLibraryManifest, ArkiveModLibraryManifest> mutate, CancellationToken cancellationToken)
+    {
         var mutated = mutate(current);
         if (ReferenceEquals(mutated, current)) return current;
         var updated = mutated with { SchemaVersion = CurrentSchemaVersion, UpdatedAt = DateTimeOffset.UtcNow };
@@ -197,7 +206,13 @@ public sealed class ArkiveModLibrary
         return updated;
     }
 
-    public async Task<ArkiveModLibraryScanResult> ScanAsync(CancellationToken cancellationToken = default)
+    internal delegate Task CheckReplacement(ArkiveModLibraryEntry entry, IReadOnlyList<ArkiveModReleasedEdit> dropped,
+        CancellationToken cancellationToken);
+
+    public Task<ArkiveModLibraryScanResult> ScanAsync(CancellationToken cancellationToken = default) =>
+        ScanAsync(null, cancellationToken);
+
+    internal async Task<ArkiveModLibraryScanResult> ScanAsync(CheckReplacement? check, CancellationToken cancellationToken)
     {
         Directory.CreateDirectory(ModsDirectory);
         var library = await LoadAsync(cancellationToken).ConfigureAwait(false);
@@ -222,15 +237,29 @@ public sealed class ArkiveModLibrary
                 issues.Add(new ArkiveModLibraryIssue(path, failed.Message));
                 continue;
             }
+            ArkiveModFileReadResult read;
             try
             {
-                reads[fileName] = await ArkiveModFileService.ReadAsync(path, true, cancellationToken)
-                    .ConfigureAwait(false);
+                read = await ArkiveModFileService.ReadAsync(path, true, cancellationToken).ConfigureAwait(false);
             }
-            catch (Exception exception) when (
-                exception is ArkiveModRefusalException or IOException or UnauthorizedAccessException)
+            catch (Exception exception) when (exception is ArkiveModRefusalException or IOException or UnauthorizedAccessException)
             {
                 _unreadable[path] = (info.Length, info.LastWriteTimeUtc, exception.Message);
+                issues.Add(new ArkiveModLibraryIssue(path, exception.Message));
+                continue;
+            }
+            try
+            {
+                if (check is not null && existing is not null &&
+                    existing.ModId.Equals(read.Manifest.ModId, StringComparison.OrdinalIgnoreCase))
+                {
+                    Refresh(existing, read, out var dropped);
+                    await check(existing, dropped, cancellationToken).ConfigureAwait(false);
+                }
+                reads[fileName] = read;
+            }
+            catch (Exception exception) when (ArkiveModApplyService.IsOperational(exception))
+            {
                 issues.Add(new ArkiveModLibraryIssue(path, exception.Message));
             }
         }
@@ -242,6 +271,11 @@ public sealed class ArkiveModLibrary
             var mods = current.Mods.ToList();
             foreach (var (fileName, read) in reads)
             {
+                if (current.UpdatedAt != library.UpdatedAt && (current.Mods.Count > 0 || library.Mods.Count > 0))
+                {
+                    issues.Add(new ArkiveModLibraryIssue(read.Path, "The library changed during scanning. Refresh to retry."));
+                    continue;
+                }
                 var byFile = mods.FindIndex(mod => mod.FileName.Equals(fileName, StringComparison.OrdinalIgnoreCase));
                 var byId = mods.FindIndex(mod => mod.ModId.Equals(read.Manifest.ModId, StringComparison.OrdinalIgnoreCase));
                 if (byFile >= 0 && !mods[byFile].ModId.Equals(read.Manifest.ModId, StringComparison.OrdinalIgnoreCase))
@@ -273,13 +307,18 @@ public sealed class ArkiveModLibrary
         return new ArkiveModLibraryScanResult(library, registered, refreshed, issues, released);
     }
 
-    public async Task<ArkiveModImportResult> ImportAsync(
+    public Task<ArkiveModImportResult> ImportAsync(
         string arkivePath,
         bool replace = false,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default) =>
+        ImportAsync(arkivePath, replace, null, cancellationToken);
+
+    internal async Task<ArkiveModImportResult> ImportAsync(
+        string arkivePath, bool replace, CheckReplacement? check, CancellationToken cancellationToken)
     {
         var read = await ArkiveModFileService.ReadAsync(arkivePath, true, cancellationToken).ConfigureAwait(false);
         Directory.CreateDirectory(ModsDirectory);
+        await using var libraryLock = await AcquireLockAsync(cancellationToken).ConfigureAwait(false);
         var library = await LoadAsync(cancellationToken).ConfigureAwait(false);
         var existing = library.Find(read.Manifest.ModId);
         if (existing is not null && !replace && !Path.GetFullPath(read.Path).Equals(
@@ -289,6 +328,11 @@ public sealed class ArkiveModLibrary
                 Refuse("LIB012", $"{existing.Manifest.Name} was made on this computer. Importing would replace your copy.");
             if (read.Manifest.UpdatedAt < existing.Manifest.UpdatedAt)
                 Refuse("LIB012", $"The library already has a newer {existing.Manifest.Name} ({existing.Manifest.Version}).");
+        }
+        if (existing is not null && check is not null)
+        {
+            Refresh(existing, read, out var dropped);
+            await check(existing, dropped, cancellationToken).ConfigureAwait(false);
         }
         var sourceInMods = Path.GetDirectoryName(read.Path)!.TrimEnd(Path.DirectorySeparatorChar)
             .Equals(ModsDirectory.TrimEnd(Path.DirectorySeparatorChar), StringComparison.OrdinalIgnoreCase);
@@ -324,7 +368,7 @@ public sealed class ArkiveModLibrary
 
         IReadOnlyList<ArkiveModReleasedEdit> released = [];
         ArkiveModLibraryEntry? result = null;
-        library = await UpdateAsync(current =>
+        library = await UpdateLockedAsync(library, current =>
         {
             var mods = current.Mods.ToList();
             var index = mods.FindIndex(mod => mod.ModId.Equals(read.Manifest.ModId, StringComparison.OrdinalIgnoreCase));
@@ -340,7 +384,7 @@ public sealed class ArkiveModLibrary
                 mods.Add(result);
             }
             return current with { Mods = mods };
-        }, cancellationToken).ConfigureAwait(false);
+        }, CancellationToken.None).ConfigureAwait(false);
         return new ArkiveModImportResult(result!, existing is not null, released, library);
     }
 
@@ -561,7 +605,10 @@ public sealed class ArkiveModLibrary
                     binding.AssetId, StringComparison.OrdinalIgnoreCase)) is { } previousAsset &&
                 ArkiveModTargetKey.From(previousAsset) == ArkiveModTargetKey.From(asset))
                 retained.Add(binding);
-            else dropped.Add(new ArkiveModReleasedEdit(binding.EditId, entry.Origin == ArkiveModOrigin.Imported));
+            else dropped.Add(new ArkiveModReleasedEdit(binding.EditId, entry.Origin == ArkiveModOrigin.Imported)
+            {
+                ExpectedContentSha256 = binding.PackedContentSha256,
+            });
         }
         released = dropped;
         return Describe(entry with { Bindings = retained }, read);

@@ -1626,6 +1626,28 @@ internal static class TextureSmokeTests
                Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(secondPackagePath))) == secondPackageHash,
             "failed Mod Set installation did not roll back every package changed by that transaction");
 
+        using var cancellation = new CancellationTokenSource();
+        guardChecks = 0;
+        var cancelService = new ArkiveModSetService(modSetWorkspace, packageWorkspace,
+            new ArkiveModDeploymentService(processGuard: new SyntheticModDeploymentProcessGuard(() =>
+            {
+                if (++guardChecks == 2) cancellation.Cancel();
+            })));
+        try
+        {
+            cancelService.InstallAsync(modSetRequest, cancellation.Token).GetAwaiter().GetResult();
+            throw new InvalidOperationException("a cancelled second package completed");
+        }
+        catch (OperationCanceledException) when (cancellation.IsCancellationRequested)
+        {
+        }
+        var cancelled = ArkiveModSetService.LoadReceiptAsync(modSetRequest.StateRootDirectory, modSet.Manifest.ModSetId)
+            .GetAwaiter().GetResult();
+        Assert(cancelled?.State == ModSetInstallationState.Restored &&
+               Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(packagePath))) == unifiedTextureBuild.Manifest.CleanSourcePackageSha256 &&
+               Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(secondPackagePath))) == secondPackageHash,
+            "cancelling the second package interrupted rollback");
+
         var compatibilityService = new ClientUpdateCompatibilityService();
         var exactCompatibility = compatibilityService.InspectAsync(
                 packageProject, [guidedProject], [])

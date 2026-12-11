@@ -418,6 +418,15 @@ internal static class ModAuthoringSmokeTests
         var jsonLength = BinaryPrimitives.ReadInt32LittleEndian(bytes.AsSpan(12));
         var json = JsonNode.Parse(Encoding.UTF8.GetString(bytes, 20, jsonLength))!.AsObject();
         var joints = json["skins"]!.AsArray()[0]!["joints"]!.AsArray();
+        var cyclic = json.DeepClone().AsObject();
+        var nodes = cyclic["nodes"]!.AsArray();
+        var helper = nodes.Count;
+        nodes.Add(new JsonObject { ["children"] = new JsonArray(helper + 1, joints[0]!.GetValue<int>()) });
+        nodes.Add(new JsonObject { ["children"] = new JsonArray(helper) });
+        var loop = Path.Combine(root, "loop.glb");
+        File.WriteAllBytes(loop, RebuildGlb(cyclic, bytes.AsSpan(20 + jsonLength)));
+        var check = new SkeletalMeshEditPreflightService().InspectAsync(source, loop).GetAwaiter().GetResult();
+        Assert(check.Issues.Any(issue => issue.Code == "SMI181"), "a cycle between helper nodes was not rejected");
         var node = json["nodes"]!.AsArray()[joints[^1]!.GetValue<int>()]!.AsObject();
         node["name"] = "neutral_bone";
         node.Remove("extras");

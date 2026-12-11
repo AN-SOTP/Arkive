@@ -82,7 +82,7 @@ internal sealed partial class SkeletalMeshGlbSemanticReader
     private const float StableIdSentinel = 0.375f;
     private const float StableIdAlternateSentinel = 0.625f;
 
-    private readonly byte[] _binary;
+    private readonly ReadOnlyMemory<byte> _binary;
     private readonly JsonElement _root;
     private readonly JsonElement _accessors;
     private readonly JsonElement _views;
@@ -94,7 +94,7 @@ internal sealed partial class SkeletalMeshGlbSemanticReader
     private readonly SkeletalMeshGlbReadProfile _profile;
 
     private SkeletalMeshGlbSemanticReader(
-        byte[] binary,
+        ReadOnlyMemory<byte> binary,
         JsonElement root,
         IReadOnlyDictionary<int, SkeletalMeshEditableLodManifest> sourceLods,
         SkeletalMeshGlbReadProfile profile)
@@ -125,6 +125,19 @@ internal sealed partial class SkeletalMeshGlbSemanticReader
                     throw Error("SMI111", $"Node {childIndex} has more than one parent.");
                 _parents[childIndex] = index;
             }
+        }
+
+        var visited = new bool[_parents.Length];
+        var complete = new bool[_parents.Length];
+        for (var start = 0; start < _parents.Length; start++)
+        {
+            for (var node = start; node >= 0 && !complete[node]; node = _parents[node])
+            {
+                if (visited[node]) throw Error("SMI181", $"Node {node} is part of a cycle in the node hierarchy.");
+                visited[node] = true;
+            }
+            for (var node = start; node >= 0 && !complete[node]; node = _parents[node])
+                complete[node] = true;
         }
     }
 
@@ -158,7 +171,7 @@ internal sealed partial class SkeletalMeshGlbSemanticReader
             BinaryPrimitives.ReadUInt32LittleEndian(bytes.AsSpan(8)) != bytes.Length)
             throw Error("SMI100", "The file is not a complete glTF 2.0 GLB.");
         JsonElement? root = null;
-        byte[]? binary = null;
+        ReadOnlyMemory<byte>? binary = null;
         var offset = 12;
         while (offset <= bytes.Length - 8)
         {
@@ -174,7 +187,7 @@ internal sealed partial class SkeletalMeshGlbSemanticReader
             }
             else if (kind == BinChunk)
             {
-                binary = bytes.AsSpan(offset, length).ToArray();
+                binary = bytes.AsMemory(offset, length);
             }
             offset += length;
         }
@@ -185,7 +198,7 @@ internal sealed partial class SkeletalMeshGlbSemanticReader
             buffers[0].TryGetProperty("uri", out _))
             throw Error("SMI103", "Only a single embedded Arkive GLB buffer is supported.");
         var sourceLods = sourceManifest.Lods.ToDictionary(lod => lod.LodIndex);
-        return new SkeletalMeshGlbSemanticReader(binary, root.Value, sourceLods, profile).ReadDocument();
+        return new SkeletalMeshGlbSemanticReader(binary.Value, root.Value, sourceLods, profile).ReadDocument();
     }
 
     private SkeletalMeshGlbSemanticDocument ReadDocument()
@@ -834,7 +847,7 @@ internal sealed partial class SkeletalMeshGlbSemanticReader
             (view.TryGetProperty("byteOffset", out var viewOffset) ? viewOffset.GetInt32() : 0) +
             (accessor.TryGetProperty("byteOffset", out var accessorOffset) ? accessorOffset.GetInt32() : 0));
         if (count < 0 || offset < 0 ||
-            (count > 0 && (long)offset + (long)(count - 1) * stride + packed > _binary.LongLength))
+            (count > 0 && (long)offset + (long)(count - 1) * stride + packed > _binary.Length))
             throw Error("SMI168", $"Accessor {accessorIndex} exceeds the embedded buffer.");
         return new AccessorView(offset, stride, count, componentType, components,
             accessor.TryGetProperty("normalized", out var normalized) &&
@@ -852,7 +865,7 @@ internal sealed partial class SkeletalMeshGlbSemanticReader
         var start = checked(accessor.Offset + element * accessor.Stride);
         for (var component = 0; component < components; component++)
         {
-            var span = _binary.AsSpan(start + component * size);
+            var span = _binary.Span[(start + component * size)..];
             values[component] = accessor.ComponentType switch
             {
                 5120 => accessor.Normalized ? Math.Max(-1d, unchecked((sbyte)span[0]) / 127d) : unchecked((sbyte)span[0]),

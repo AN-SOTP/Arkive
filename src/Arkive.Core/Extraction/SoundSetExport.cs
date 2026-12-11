@@ -133,18 +133,15 @@ public static partial class SoundSetExporter
                $"{info.Length}|{info.LastWriteTimeUtc.Ticks}|{audioStamp}";
     }
 
-    /// <summary>The number and newest change time of the game's audio packages: it changes when a patch changes the sounds.</summary>
     private static string AudioStamp(string audioRoot)
     {
         if (!Directory.Exists(audioRoot)) return "none";
-        var count = 0;
-        var newest = 0L;
-        foreach (var file in new DirectoryInfo(audioRoot).EnumerateFiles("*.pck", SearchOption.AllDirectories))
-        {
-            count++;
-            newest = Math.Max(newest, file.LastWriteTimeUtc.Ticks);
-        }
-        return $"{count}:{newest}";
+        var files = new DirectoryInfo(audioRoot).EnumerateFiles("*", SearchOption.AllDirectories)
+            .Where(file => file.Extension.Equals(".pck", StringComparison.OrdinalIgnoreCase) ||
+                           file.Extension.Equals(".wem", StringComparison.OrdinalIgnoreCase))
+            .Select(file => $"{Path.GetRelativePath(audioRoot, file.FullName)}|{file.Length}|{file.LastWriteTimeUtc.Ticks}")
+            .Order(StringComparer.Ordinal);
+        return Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(string.Join('\n', files))));
     }
 
     /// <summary>One copy of a clip to write: where it comes from, the name it gets, and what writing it found.</summary>
@@ -372,6 +369,7 @@ public static partial class SoundSetExporter
         private async Task WriteClipAsync(string folder, string set, ClipWork work, CancellationToken cancellationToken)
         {
             var wem = ReadAudio(work.File);
+            var fingerprint = Convert.ToHexString(SHA256.HashData(wem));
             work.WemBytes = wem.Length;
             work.Info = SoundWemInfo.Read(wem);
             var source = $"{set}.{work.FirstEvent}";
@@ -379,7 +377,7 @@ public static partial class SoundSetExporter
             var wemPath = manifest.PathOf(wemFile);
             if (WantsWem)
             {
-                if (manifest.Has(wemFile))
+                if (manifest.Fact("input:" + wemFile) == fingerprint && manifest.Has(wemFile))
                 {
                     Interlocked.Increment(ref _kept);
                 }
@@ -387,6 +385,7 @@ public static partial class SoundSetExporter
                 {
                     await WriteAsync(wemPath, wem, cancellationToken).ConfigureAwait(false);
                     manifest.Add(wemFile, "sound-source", source);
+                    manifest.Fact("input:" + wemFile, fingerprint);
                     Interlocked.Increment(ref _written);
                 }
                 work.WemFile = wemFile;
@@ -395,7 +394,7 @@ public static partial class SoundSetExporter
 
             var wavFile = $"{folder}/{work.BaseName}.wav";
             var wavPath = manifest.PathOf(wavFile);
-            if (manifest.Has(wavFile))
+            if (manifest.Fact("input:" + wavFile) == fingerprint && manifest.Has(wavFile))
             {
                 Interlocked.Increment(ref _kept);
                 work.WavFile = wavFile;
@@ -432,6 +431,7 @@ public static partial class SoundSetExporter
                 }
             }
             manifest.Add(wavFile, "sound", source);
+            manifest.Fact("input:" + wavFile, fingerprint);
             Interlocked.Increment(ref _written);
             work.WavFile = wavFile;
         }

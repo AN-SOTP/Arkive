@@ -200,8 +200,11 @@ public partial class MainWindow : Window
                 .Where(status => drafts.TryGetValue(status.Mod.ModId, out var draft) && DraftHasChanges(draft, status.Mod))
                 .Select(status => status.Mod.ModId).ToHashSet(StringComparer.OrdinalIgnoreCase);
             _rowsShowRememberedInstallStates = installFromMemo || _launchInstallStates is not null;
+            var targeted = library.Mods.SelectMany(mod => mod.Manifest.PhysicalPackageNames)
+                .Select(ArkiveModFileService.PhysicalPackageKey).ToHashSet(StringComparer.OrdinalIgnoreCase);
+            var unlisted = activeRevisions.Count(pair => pair.Value is not null && !targeted.Contains(pair.Key));
             var rows = ShowModList(library, statuses, authoringPending, outside.Count, scan.Issues.Count, selectModId,
-                onlyIfRowsChange);
+                onlyIfRowsChange, unlisted);
             _modListPendingSelection = null;
             foreach (var issue in scan.Issues)
                 Log($"Mod library file ignored: path={issue.Path}, reason={issue.Message}");
@@ -212,7 +215,7 @@ public partial class MainWindow : Window
                 $"workingFiles={(snapshot.FromIndex ? "index" : "read")}.");
             // What every row shows is kept for the next launch to show at once, when it was verified in full (not with
             // install states remembered from the last launch).
-            if (!snapshot.FromIndex && scan.Released.Count == 0 && !installFromMemo && _launchInstallStates is null)
+            if (unlisted == 0 && !snapshot.FromIndex && scan.Released.Count == 0 && !installFromMemo && _launchInstallStates is null)
                 RememberModList(library, statuses, authoringPending, outside.Count);
             // Bug reports carry the session log, so record which mods and packages are in game whenever that changes.
             var state = string.Join(Environment.NewLine, rows.Select(row =>
@@ -329,8 +332,10 @@ public partial class MainWindow : Window
             // Edits made from the working-file index cannot create a project (that needs their records); a package
             // without one is created by the next full read.
             var records = await PackageInstallStateService.EnsureProjectsAsync(_guidedTexturePackageWorkspace, read, snapshot);
+            var sources = snapshot.Edits.Select(edit => edit.SourcePackagePath).ToArray();
+            var additional = await _arkiveModContext.AdditionalDeploymentsAsync(records, sources, gameDirectory);
             var projects = PackageInstallStateService.ProjectsForWorkingFiles(records,
-                snapshot.Edits.Select(edit => edit.SourcePackagePath));
+                sources.Concat(additional.Select(project => project.Manifest.SourcePackagePath)));
             var summaries = new Dictionary<GuidedTexturePackageEntry, PackageInstallSummary?>(ReferenceEqualityComparer.Instance);
             PackageInstallChecks? checks = null;
             if (how == InstallStateRead.Usual)
@@ -1301,17 +1306,34 @@ public partial class MainWindow : Window
 
     private async void ModLibraryRestoreAllButton_Click(object sender, RoutedEventArgs e)
     {
-        // Restoring every active package works from the package view's rows, which launch no longer reads.
-        await EnsurePackageWorkspaceAsync("restore all requested");
-        var tables = _arkiveModContext.GameDataFor(_arkiveModLibraryManifest);
-        var tableCells = tables is null ? 0 : await Task.Run(() => tables.Archive.Current().Edits.Count);
-        var looks = _arkiveModContext.LooksFor(_arkiveModLibraryManifest);
-        var lookSlots = looks is null ? 0 : await Task.Run(() => looks.Archive.Current().Count);
-        if (tableCells == 0 && lookSlots == 0 || _guidedPackageRows.Any(HasActiveGuidedDeployment))
-            await RunGuidedQuickDeploymentAsync(restoreAll: true);
-        if (lookSlots > 0) await RestoreItemLooksAsync(looks!, lookSlots);
-        if (tableCells > 0) await RestoreGameTablesAsync(tables!, tableCells);
-        await RefreshArkiveModsAsync("restore all requested");
+        if (!ModLibraryIdle) return;
+        try
+        {
+            await EnsurePackageWorkspaceAsync("restore all requested");
+            var tables = _arkiveModContext.GameDataFor(_arkiveModLibraryManifest);
+            var tableCells = tables is null ? 0 : await Task.Run(() => tables.Archive.Current().Edits.Count);
+            var looks = _arkiveModContext.LooksFor(_arkiveModLibraryManifest);
+            var lookSlots = looks is null ? 0 : await Task.Run(() => looks.Archive.Current().Count);
+            var details = tableCells + lookSlots == 0 ? string.Empty :
+                $"\n\nRestore {lookSlots:N0} item look(s) and {tableCells:N0} table change(s) in separate steps. " +
+                "Language, fonts, sounds, login and launch settings stay unchanged.";
+            if (details.Length == 0 || _guidedPackageRows.Any(HasActiveGuidedDeployment))
+            {
+                if (!await RunGuidedQuickDeploymentAsync(restoreAll: true, details)) return;
+            }
+            else if (MessageBox.Show(this, "Restore mod changes? Close Lost Ark first." + details,
+                         "Restore mod changes", MessageBoxButton.YesNo, MessageBoxImage.Warning,
+                         MessageBoxResult.No) != MessageBoxResult.Yes) return;
+
+            if (lookSlots > 0) await RestoreItemLooksAsync(looks!, lookSlots);
+            if (tableCells > 0) await RestoreGameTablesAsync(tables!, tableCells);
+            await RefreshArkiveModsAsync("restore all requested");
+        }
+        catch (Exception exception) when (ArkiveModApplyService.IsOperational(exception))
+        {
+            Log($"Restore preflight failed: {exception}");
+            MessageBox.Show(this, exception.Message, "Restore mod changes", MessageBoxButton.OK, MessageBoxImage.Error);
+        }
     }
 
     // Takes the outfit mods' item look changes out of data4.lpk, so the game's own outfits get their own materials again.
@@ -1343,11 +1365,6 @@ public partial class MainWindow : Window
     private async Task RestoreGameTablesAsync(GameDataModService tables, int cells)
     {
         if (_guidedTextureModInProgress || _modSetBusy) return;
-        if (MessageBox.Show(this,
-                $"Put back the game's own tables in data2.lpk? This removes {cells:N0} table cell change(s) made by Game Data mods. " +
-                "A language chosen in the Language tab stays.\n\nClose Lost Ark before continuing.",
-                "Restore game tables", MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.No) != MessageBoxResult.Yes)
-            return;
         _guidedTextureModInProgress = true;
         UpdateGuidedTextureModActionState();
         try
@@ -1444,7 +1461,7 @@ public partial class MainWindow : Window
                 (overlaps.Length > 5 ? $"\n  • and {overlaps.Length - 5:N0} more" : string.Empty);
             if (MessageBox.Show(this,
                     $"Apply mod changes?\n\n{string.Join("\n", lines)}{overlapLines}\n\n{plan.Summary}\n\n" +
-                    "Installed packages are restored first, every rebuilt package passes Arkive's native validation, and all installs happen in one transaction that rolls back on failure. " +
+                    "Package installs are verified together. Tables and item looks are separate steps. If one step fails, other changes may already be in the game. " +
                     "Close Lost Ark, its launcher, and Easy Anti-Cheat before continuing.",
                     "Apply mod changes", MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.No) !=
                 MessageBoxResult.Yes)
@@ -1482,7 +1499,7 @@ public partial class MainWindow : Window
                           $"in {result.Duration.TotalSeconds:N1}s.";
             ModLibraryStatusText.Text = result.Succeeded ? $"Mods applied. {summary}" : $"Apply finished with errors. {summary}";
             if (!result.Succeeded) MessageBox.Show(this,
-                $"Some packages could not be updated; packages that failed were left restored or unchanged.\n\n" +
+                $"Some changes failed. Successful steps may still be in the game. Review Preview changes before retrying.\n\n" +
                       string.Join("\n", result.Packages.Where(package => !package.Succeeded)
                           .Select(package => $"  • {package.PhysicalPackageName}: {package.Message}")) +
                       $"\n\n{summary}",

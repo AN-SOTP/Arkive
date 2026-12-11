@@ -24,6 +24,7 @@ public partial class MainWindow
     private SoundReplacementService? _soundReplacements;
     private SoundPreviewService? _soundPreview;
     private bool _soundBusy;
+    private bool _restoringSounds;
     private HashSet<string>? _soundFavourites;
 
     /// <summary>Favourite sounds by name, saved with Arkive's settings.</summary>
@@ -323,6 +324,7 @@ public partial class MainWindow
                 $"Put the game's original audio back for all {records.Count:N0} clip(s) you replaced?",
                 "Restore all sounds", MessageBoxButton.YesNo, MessageBoxImage.Question) != MessageBoxResult.Yes)
             return;
+        _restoringSounds = true;
         SoundRestoreAllButton.IsEnabled = false;
         try
         {
@@ -342,6 +344,7 @@ public partial class MainWindow
         }
         finally
         {
+            _restoringSounds = false;
             SoundRestoreAllButton.IsEnabled = true;
         }
     }

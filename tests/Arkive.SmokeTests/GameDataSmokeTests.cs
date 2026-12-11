@@ -47,6 +47,11 @@ internal static class GameDataSmokeTests
         var archive = Path.Combine(efGame, "data2.lpk");
         CreateArchive(archive, data, Items());
         var original = File.ReadAllBytes(archive);
+        const long wide = 9007199254740993L;
+        Assert(GameDataValues.ToSql(GameDataValues.From(wide)) is long number && number == wide &&
+               !GameDataValues.Same(GameDataValues.From(wide), GameDataValues.From(wide - 1)) &&
+               !GameDataValues.Same(GameDataValues.From(wide), GameDataValues.From((double)wide)),
+            "whole numbers lost precision in a game table");
         var originalWritten = File.GetLastWriteTimeUtc(archive);
         var tables = new GameDataArchive(efGame, data, new Game());
         var languages = new GameLanguageService(efGame, data, new Game());
@@ -58,6 +63,23 @@ internal static class GameDataSmokeTests
         };
 
         tables.WriteAsync(new GameDataTarget(null, edits)).GetAwaiter().GetResult();
+        var stateFile = Path.Combine(data, "game-data", "state.json");
+        var before = File.ReadAllBytes(archive);
+        Directory.CreateDirectory(stateFile + ".tmp");
+        try
+        {
+            tables.WriteAsync(new GameDataTarget(null, edits[..1])).GetAwaiter().GetResult();
+            throw new InvalidOperationException("an unwritable restore record was ignored");
+        }
+        catch (Exception exception) when (exception is UnauthorizedAccessException or IOException)
+        {
+            Assert(File.ReadAllBytes(archive).SequenceEqual(before) && tables.Current().Edits.Count == edits.Length,
+                "failure preparing the restore record changed the archive");
+        }
+        finally
+        {
+            Directory.Delete(stateFile + ".tmp");
+        }
         var npc = Payload(archive, "EFTable_Npc.db");
         Assert(Cell(archive, "Item", "Model", 325600323) == "EFDLItem_PC_B_Upper.PC_B_Upper" &&
                Cell(archive, "Item", "Scale", 100) == "1.75" && Cell(archive, "Item", "Grade", 100) == "6",
@@ -80,6 +102,9 @@ internal static class GameDataSmokeTests
                Cell(archive, "Item", "Model", 325600323) == "EFDLItem_PC_B_Upper.PC_B_Upper",
             "putting back the game's text dropped the table edits");
 
+        File.Move(stateFile, stateFile + ".pending");
+        File.SetLastWriteTimeUtc(archive, DateTime.UtcNow.AddDays(-1));
+        Assert(!tables.Current().IsGameOwn && !tables.GameUpdated(), "a pending commit or timestamp change hid the table edits");
         tables.WriteAsync(GameDataTarget.GameOwn).GetAwaiter().GetResult();
         Assert(File.ReadAllBytes(archive).SequenceEqual(original) && File.GetLastWriteTimeUtc(archive) == originalWritten,
             "the game's data2.lpk was not put back exactly");

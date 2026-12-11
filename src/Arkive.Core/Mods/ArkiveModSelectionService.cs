@@ -185,6 +185,12 @@ public static class ArkiveModSelectionService
             if (snapshot.Find(item.EditId) is not { } local) continue;
             await SetIncludedAsync(edits, local, false, cancellationToken).ConfigureAwait(false);
             if (!item.Delete) continue;
+            if (item.ExpectedContentSha256 is { } expected)
+            {
+                var content = await ArkiveModAuthoringService.PortableContentSha256Async(local, cancellationToken, verifyFile: true)
+                    .ConfigureAwait(false);
+                if (!expected.Equals(content, StringComparison.OrdinalIgnoreCase)) continue;
+            }
             try
             {
                 await DeleteEditAsync(edits, local, cancellationToken).ConfigureAwait(false);

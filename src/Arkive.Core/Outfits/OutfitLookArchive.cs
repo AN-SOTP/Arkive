@@ -1,5 +1,6 @@
 using System.Security.Cryptography;
 using System.Text.Json;
+using Arkive.Core.GameData;
 using Arkive.Core.Mods;
 using Arkive.Core.Skills;
 
@@ -165,9 +166,9 @@ public sealed class OutfitLookArchive
         if (!File.Exists(ArchivePath)) throw new FileNotFoundException("The game's data4.lpk was not found.", ArchivePath);
         if (edits.GroupBy(edit => edit.Key, StringComparer.Ordinal).Any(group => group.Count() > 1))
             throw new InvalidDataException("A look slot was given more than one material.");
-        var state = ReadState();
+        var state = ReadState(writing: true);
         var current = await HashAsync(ArchivePath, cancellationToken).ConfigureAwait(false);
-        if (state is not null && Replaced(state) && !current.Equals(state.AppliedSha256, StringComparison.OrdinalIgnoreCase))
+        if (state is not null && Replaced(state, current))
         {
             // The game wrote a new data4.lpk over Arkive's (an update, or Steam's file check): that file is the game's
             // own now, and the copy of the old one is stale. Only the date changing leaves Arkive's file as it is.
@@ -175,6 +176,8 @@ public sealed class OutfitLookArchive
             if (File.Exists(state.BackupPath)) File.Delete(state.BackupPath);
             state = null;
         }
+        if (state is not null && !current.Equals(state.AppliedSha256, StringComparison.OrdinalIgnoreCase))
+            throw new InvalidDataException("data4.lpk was changed outside Arkive. Verify the game files in Steam, then try again.");
         if (state is null && edits.Count == 0) return;
 
         var (originalLength, originalWritten) = state is null ? Stamp(ArchivePath) : (state.OriginalLength, state.OriginalWriteTimeUtc);
@@ -221,21 +224,18 @@ public sealed class OutfitLookArchive
             if (edits.Count == 0 && !applied.Equals(originalSha, StringComparison.OrdinalIgnoreCase))
                 throw new InvalidDataException("Arkive could not put back the game's own data4.lpk exactly. Verify the game files in Steam.");
             RefuseWhileRunning();
-            File.Move(staged, ArchivePath, overwrite: true);
             if (edits.Count == 0)
             {
+                File.Move(staged, ArchivePath, overwrite: true);
                 // The game's own date too, so the file is just as it was.
                 File.SetLastWriteTimeUtc(ArchivePath, originalWritten);
                 File.Delete(_statePath);
                 return;
             }
-            var (length, writtenAt) = Stamp(ArchivePath);
-            Directory.CreateDirectory(Path.GetDirectoryName(_statePath)!);
-            await File.WriteAllTextAsync(_statePath + ".tmp", JsonSerializer.Serialize(new OutfitLookArchiveState(
+            var (length, writtenAt) = Stamp(staged);
+            ArchiveCommit.Replace(staged, ArchivePath, _statePath, JsonSerializer.Serialize(new OutfitLookArchiveState(
                 StateVersion, ArchivePath, originalSha, originalLength, originalWritten, backup, applied, length, writtenAt,
-                edits.OrderBy(edit => edit.Key, StringComparer.Ordinal).ToArray(), DateTimeOffset.UtcNow), JsonOptions), cancellationToken)
-                .ConfigureAwait(false);
-            File.Move(_statePath + ".tmp", _statePath, overwrite: true);
+                edits.OrderBy(edit => edit.Key, StringComparer.Ordinal).ToArray(), DateTimeOffset.UtcNow), JsonOptions));
         }
         finally
         {
@@ -250,25 +250,19 @@ public sealed class OutfitLookArchive
             throw new InvalidOperationException($"Close Lost Ark first: {string.Join(", ", running)} is running.");
     }
 
-    private OutfitLookArchiveState? ReadState()
+    private OutfitLookArchiveState? ReadState(bool writing = false)
     {
-        if (!File.Exists(_statePath)) return null;
-        try
-        {
-            var state = JsonSerializer.Deserialize<OutfitLookArchiveState>(File.ReadAllText(_statePath), JsonOptions);
-            return state?.Version == StateVersion ? state : null;
-        }
-        catch (Exception exception) when (exception is JsonException or IOException)
-        {
-            return null;
-        }
+        var state = ArchiveCommit.Read<OutfitLookArchiveState>(ArchivePath, _statePath, writing, JsonOptions, item => item.AppliedSha256);
+        return state is null || state.Version == StateVersion ? state : throw new InvalidDataException("Unrecognized data4.lpk restore record.");
     }
 
-    private bool Replaced(OutfitLookArchiveState state)
+    private bool Replaced(OutfitLookArchiveState state, string? current = null)
     {
         if (!File.Exists(ArchivePath)) return true;
         var (length, written) = Stamp(ArchivePath);
-        return length != state.AppliedLength || written != state.AppliedWriteTimeUtc;
+        return length != state.AppliedLength || written != state.AppliedWriteTimeUtc &&
+            !(current is null ? ArchiveCommit.Matches(ArchivePath, state.AppliedSha256) :
+                current.Equals(state.AppliedSha256, StringComparison.OrdinalIgnoreCase));
     }
 
     private static (long Length, DateTime WrittenUtc) Stamp(string path)
