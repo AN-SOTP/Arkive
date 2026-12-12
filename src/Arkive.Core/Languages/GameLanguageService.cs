@@ -129,7 +129,9 @@ public sealed class GameLanguageService
             Execute(connection, $"ATTACH DATABASE {Quote(game)} AS game");
             var gameTables = Tables(connection, "game");
             if (!gameTables.Contains(English)) throw new InvalidDataException("The game's text has no English table.");
-            lines = Count(connection, $"SELECT COUNT(*) FROM game.{TablePrefix}{English} WHERE MSG <> ''");
+            // Coverage only needs the nonempty English keys; avoid rescanning the full text for each language.
+            Execute(connection, "CREATE TEMP TABLE EnglishKeys (KEY TEXT PRIMARY KEY) WITHOUT ROWID");
+            lines = Execute(connection, $"INSERT INTO temp.EnglishKeys SELECT KEY FROM game.{TablePrefix}{English} WHERE MSG <> ''");
             using (var transaction = connection.BeginTransaction())
             {
                 foreach (var language in gameTables.Where(name => name != English))
@@ -143,7 +145,7 @@ public sealed class GameLanguageService
             }
             foreach (var language in Tables(connection, "main", prefix: string.Empty))
             {
-                var translated = Count(connection, $"SELECT COUNT(*) FROM game.{TablePrefix}{English} e JOIN main.[{language}] t ON t.KEY = e.KEY WHERE e.MSG <> ''");
+                var translated = Count(connection, $"SELECT COUNT(*) FROM temp.EnglishKeys e JOIN main.[{language}] t ON t.KEY = e.KEY");
                 var inGame = gameTables.Contains(language) &&
                              Count(connection, $"SELECT COUNT(*) FROM (SELECT 1 FROM game.[{TablePrefix}{language}] WHERE MSG <> '' LIMIT 1)") > 0;
                 catalog.Add(new JsonObject { ["Name"] = language, ["Translated"] = translated, ["InGame"] = inGame });

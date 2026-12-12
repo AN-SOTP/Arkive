@@ -204,7 +204,7 @@ public sealed partial class PackageIndexStore
             }
 
             var watch = System.Diagnostics.Stopwatch.StartNew();
-            var cacheFiles = EnumerateCacheFiles().ToArray();
+            var cacheFiles = EnumerateCacheFileInfos().ToArray();
             var manifest = await LoadManifestAsync(cancellationToken).ConfigureAwait(false);
             var indexIdentity = CreateRoutingIndexIdentity(manifest, cacheFiles);
             var loaded = await TryLoadSearchRoutingAsync(cancellationToken).ConfigureAwait(false);
@@ -225,7 +225,7 @@ public sealed partial class PackageIndexStore
             var built = await BuildSearchRoutingAsync(
                 fullRoot,
                 indexIdentity,
-                cacheFiles,
+                cacheFiles.Select(file => file.FullName).ToArray(),
                 metadata,
                 progress,
                 cancellationToken).ConfigureAwait(false);
@@ -446,13 +446,12 @@ public sealed partial class PackageIndexStore
 
     private static string CreateRoutingIndexIdentity(
         PackageIndexManifest? manifest,
-        IReadOnlyList<string> cacheFiles)
+        IReadOnlyList<FileInfo> cacheFiles)
     {
         long bytes = 0;
         long newestTicks = 0;
-        foreach (var path in cacheFiles)
+        foreach (var file in cacheFiles)
         {
-            var file = new FileInfo(path);
             bytes += file.Length;
             newestTicks = Math.Max(newestTicks, file.LastWriteTimeUtc.Ticks);
         }

@@ -86,6 +86,8 @@ internal static class ModPackChecks
         if (screenshotDirectory is not null) Capture(window, screenshotDirectory, "mod-pack.png");
         Console.WriteLine("PASS: a mod pack is one heading with one switch that turns all its mods on");
 
+        var details = Control<Expander>(window, "ModOverlapDetails");
+        Check(details.IsExpanded, "A tied priority was hidden in a closed disclosure.");
         var makeWin = FindVisual<Button>(Control<ItemsControl>(window, "ModOverlapList"),
             button => button.Content as string == $"Make {OtherName(overlap)} win")!;
         makeWin.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
@@ -94,6 +96,7 @@ internal static class ModPackChecks
                                Control<Button>(window, "ModOverlapHideButton").IsVisible,
             () => "Making one mod win did not turn the tie into a named winner.");
         await UntilAsync(() => Control<Panel>(window, "BusyOverlay").Visibility != Visibility.Visible);
+        Check(!details.IsExpanded, "A resolved overlap still occupies the expanded banner.");
         Control<Button>(window, "ModOverlapHideButton").RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
         Check(!banner.IsVisible && store.Load().HiddenOverlapWarning is { Length: > 0 },
             "Hide did not hide the overlap warning and remember it.");

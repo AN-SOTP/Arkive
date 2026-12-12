@@ -232,6 +232,8 @@ public sealed partial class PackageIndexStore
             : searchScope is PackageIndexSearchScope.ObjectName
                 ? string.Empty
                 : query;
+        await Task.CompletedTask.ConfigureAwait(ConfigureAwaitOptions.ForceYielding);
+        cancellationToken.ThrowIfCancellationRequested();
         var metadataSearchPlan = gameMetadata?.CreateSearchPlan(
             metadataPlanQuery,
             displayNamesOnly: searchScope is PackageIndexSearchScope.InGameName,
@@ -923,7 +925,7 @@ public sealed partial class PackageIndexStore
         CancellationToken cancellationToken = default)
     {
         var files = Directory.Exists(_cacheDirectory)
-            ? EnumerateCacheFiles().ToArray()
+            ? EnumerateCacheFileInfos().ToArray()
             : [];
         var successful = 0;
         var failed = 0;
@@ -936,10 +938,10 @@ public sealed partial class PackageIndexStore
             : Path.GetFullPath(rootPath).TrimEnd(Path.DirectorySeparatorChar) +
               Path.DirectorySeparatorChar;
 
-        foreach (var path in files)
+        foreach (var info in files)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            var info = new FileInfo(path);
+            var path = info.FullName;
             // An index build running at the same time can replace a cache document after it was listed.
             if (!info.Exists) continue;
             bytes += info.Length;
@@ -999,7 +1001,7 @@ public sealed partial class PackageIndexStore
                 failures.Add(new PackageIndexFailure(
                     path,
                     Path.GetFileName(path),
-                    new FileInfo(path).Length,
+                    info.Length,
                     $"Unreadable cache document: {exception.Message}"));
             }
         }

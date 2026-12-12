@@ -60,7 +60,6 @@ public partial class MainWindow
 
     private async Task SearchProportionAssetsAsync()
     {
-        await EnsureGameDatabaseAsync("Simple upscale search");
         if (_proportionBusy) return;
         if (string.IsNullOrWhiteSpace(_libraryRootPath))
         {
@@ -74,10 +73,12 @@ public partial class MainWindow
             return;
         }
         _proportionBusy = true;
+        var watch = System.Diagnostics.Stopwatch.StartNew();
         UpdateProportionActions();
         ProportionStatusText.Text = $"Searching player outfits and supported NPCs for {query}…";
         try
         {
+            await EnsureGameDatabaseAsync("Simple upscale search");
             var technical = query.Contains('_') || query.Any(char.IsDigit);
             var scope = technical || _gameMetadataIndex is null ? PackageIndexSearchScope.ObjectAndInGameName : PackageIndexSearchScope.InGameName;
             var result = await _packageIndexStore.SearchAsync(_libraryRootPath, query, "SkeletalMesh", _gameMetadataIndex, scope, null,
@@ -100,7 +101,7 @@ public partial class MainWindow
                 .ToArray();
             _proportionSearched = true;
             ShowProportionResults();
-            Log($"Body proportion search: query={query}, scope={scope}, matches={result.TotalMatches}, player pieces={_proportionResults.Length}.");
+            Log($"Body proportion search: query={query}, scope={scope}, matches={result.TotalMatches}, player pieces={_proportionResults.Length}, elapsed={watch.Elapsed.TotalSeconds:N2}s.");
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or JsonException)
         {

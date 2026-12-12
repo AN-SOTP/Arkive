@@ -69,10 +69,14 @@ internal static class WorkspaceChecks
         var bottom = results.TranslatePoint(new Point(0, results.ActualHeight), preview).Y;
         Check(bottom <= 1 && results.TranslatePoint(new Point(0, results.ActualHeight), panes).Y <= panes.ActualHeight + 1,
             $"The Workshop footer clips the results by {bottom}px at minimum size.");
+        var search = Control<TextBox>(window, "WorkshopSearchTextBox");
+        var narrowWidth = search.ActualWidth;
         if (screenshots is not null) Capture(window, screenshots, "workshop-small.png");
         window.Width = width;
         window.Height = height;
         window.UpdateLayout();
+        Check(search.ActualWidth > narrowWidth && search.ActualWidth > 220, "Workshop search did not grow with the window.");
+        Check(Control<FrameworkElement>(window, "WorkspaceBanner").ActualHeight == 116, "Unexpected full-size header height.");
         if (screenshots is not null) Capture(window, screenshots, "workshop.png");
         Console.WriteLine("PASS: opening an exact asset in Workshop and retaining both tables at minimum size");
     }

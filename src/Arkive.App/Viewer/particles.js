@@ -215,7 +215,7 @@ function buildEmitterList() {
 }
 
 function load(message) {
-  if (message.theme) document.documentElement.dataset.theme = message.theme;
+  if (!window.arkivePalette && message.theme) document.documentElement.dataset.theme = message.theme;
   if (message.theme === 'light') { scene.background = new THREE.Color(backgrounds.light); $('backgroundSelect').value = 'light'; }
   state.effect?.dispose();
   state.model = message.model;

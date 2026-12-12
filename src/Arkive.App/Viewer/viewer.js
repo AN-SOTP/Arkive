@@ -934,7 +934,7 @@ async function load(message) {
   $('loading').textContent = `Loading ${message.scene.object.objectName}…`;
   if (message.remember === false) preferences.remember = false;
   if (!preferences.restored) restorePreferences();
-  if (message.theme) document.documentElement.dataset.theme = message.theme;
+  if (!window.arkivePalette && message.theme) document.documentElement.dataset.theme = message.theme;
   for (const t of state.textures.values()) t.dispose();
   for (const m of state.materialCache.values()) m.dispose();
   if (state.model) {
@@ -979,12 +979,14 @@ async function load(message) {
   } catch (error) {
     $('statusbar').textContent = `Could not load the model: ${error.message}`;
   }
-  renderMaterials();
-  renderTextures();
-  try {
-    propertyLines = (await (await fetch(state.base + scene.propertiesUrl)).text()).split(/\r?\n/);
-  } catch { propertyLines = ['UModel properties are unavailable.']; }
-  renderProperties();
+  if (!embeddedHost) {
+    renderMaterials();
+    renderTextures();
+    try {
+      propertyLines = (await (await fetch(state.base + scene.propertiesUrl)).text()).split(/\r?\n/);
+    } catch { propertyLines = ['UModel properties are unavailable.']; }
+    renderProperties();
+  }
   const counts = scene.materials.reduce((a, m) => (a[m.recipe.status] = (a[m.recipe.status] ?? 0) + 1, a), {});
   const games = scene.materials.filter((m) => m.gameShader).length;
   $('statusbar').textContent = (scene.edits ? `With your edits (${scene.edits.applied.length}) · ` : '') +
@@ -1001,7 +1003,6 @@ async function load(message) {
 host?.addEventListener('message', (event) => {
   const message = event.data;
   if (message?.type === 'load') load(message);
-  if (message?.type === 'theme') document.documentElement.dataset.theme = message.theme;
   if (message?.type === 'progress') { $('loading').hidden = false; $('loading').textContent = message.text; }
   if (message?.type === 'error') { $('loading').hidden = false; $('loading').textContent = message.text; }
 });

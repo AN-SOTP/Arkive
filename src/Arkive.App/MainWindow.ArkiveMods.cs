@@ -79,15 +79,16 @@ public partial class MainWindow : Window
         }
     }
 
-    private async Task EnsureGamePackagesDirectoryAsync()
+    private async Task<string?> EnsureGamePackagesDirectoryAsync()
     {
         // The package view's projects when it has been read, otherwise the same projects as the Mods list last read them.
         var projects = _guidedPackageRows.Count > 0 ? _guidedPackageRows.Select(row => row.Entry) : _installStateProjects;
         var candidates = projects
             .Select(package => (string?)package.Manifest.SourcePackagePath)
             .Prepend(_libraryRootPath);
-        if (await _arkiveModLibrary.InferGamePackagesDirectoryAsync(candidates) is { } directory)
-            Log($"Mod library game package folder: {directory}");
+        var directory = await _arkiveModLibrary.InferGamePackagesDirectoryAsync(candidates);
+        if (directory is not null) Log($"Mod library game package folder: {directory}");
+        return directory;
     }
 
     /// <summary>

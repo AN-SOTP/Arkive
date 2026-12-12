@@ -426,6 +426,7 @@ public partial class OutfitSwapWindow : Window
                 Path.Combine(AppContext.BaseDirectory, "Viewer"), CoreWebView2HostResourceAccessKind.DenyCors);
             Directory.CreateDirectory(SceneCacheRoot);
             core.SetVirtualHostNameToFolderMapping(SceneHost, SceneCacheRoot, CoreWebView2HostResourceAccessKind.Allow);
+            ViewerTheme.Connect(this, core);
             core.WebMessageReceived += OnWebMessage;
             core.NewWindowRequested += (_, args) => args.Handled = true;
             core.Navigate($"https://{ViewerHost}/index.html");

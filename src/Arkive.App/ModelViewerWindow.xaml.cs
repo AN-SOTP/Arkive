@@ -367,6 +367,7 @@ public partial class ModelViewerWindow : Window
                 Directory.CreateDirectory(ParticleAssetRoot);
                 core.SetVirtualHostNameToFolderMapping("particles.arkive.local", ParticleAssetRoot, CoreWebView2HostResourceAccessKind.Allow);
             }
+            ViewerTheme.Connect(this, core);
             core.WebMessageReceived += OnWebMessage;
             core.NewWindowRequested += (_, args) => args.Handled = true;
             core.Navigate($"https://{ViewerHost}/index.html");

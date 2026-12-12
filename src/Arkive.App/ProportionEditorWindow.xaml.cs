@@ -477,6 +477,7 @@ public partial class ProportionEditorWindow : Window
                 Path.Combine(AppContext.BaseDirectory, "Viewer"), CoreWebView2HostResourceAccessKind.DenyCors);
             Directory.CreateDirectory(_scenes.Cache.RootDirectory);
             core.SetVirtualHostNameToFolderMapping(SceneHost, _scenes.Cache.RootDirectory, CoreWebView2HostResourceAccessKind.Allow);
+            ViewerTheme.Connect(this, core);
             core.WebMessageReceived += OnWebMessage;
             core.NewWindowRequested += (_, args) => args.Handled = true;
             core.Navigate($"https://{ViewerHost}/index.html");

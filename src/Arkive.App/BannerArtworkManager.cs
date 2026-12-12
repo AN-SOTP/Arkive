@@ -259,6 +259,7 @@ internal static class BannerArtworkManager
             resources["HeaderButtonPressedBrush"] = FrozenBrush(Mix(canvas, accent, 0.28));
         }
         AppearanceManager.RefreshSystemSelectionBrushes();
+        ViewerTheme.Update(effectiveTheme);
     }
 
     private static readonly string[] LightHeaderKeys =

@@ -287,10 +287,11 @@ internal static class LaunchSmokeTests
     private static string? AppExecutable()
     {
         var output = new DirectoryInfo(AppContext.BaseDirectory.TrimEnd(Path.DirectorySeparatorChar));
-        var configuration = output.Parent?.Name;
-        var repository = output.Parent?.Parent?.Parent?.Parent?.Parent?.FullName;
-        if (configuration is null || repository is null) return null;
-        var path = Path.Combine(repository, "src", "Arkive.App", "bin", configuration, "net10.0-windows", "Arkive.App.exe");
+        var bin = output.Parent;
+        while (bin is not null && bin.Name != "bin") bin = bin.Parent;
+        if (bin?.Parent?.Parent?.Parent is not { } repository || output.Parent is null) return null;
+        var configuration = Path.GetRelativePath(bin.FullName, output.Parent.FullName);
+        var path = Path.Combine(repository.FullName, "src", "Arkive.App", "bin", configuration, "net10.0-windows", "Arkive.App.exe");
         return File.Exists(path) ? path : null;
     }
 

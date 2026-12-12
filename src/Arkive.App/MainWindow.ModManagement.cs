@@ -179,17 +179,20 @@ public partial class MainWindow : Window
         selectSetId ??= _modSetPendingSelection;
         _modSetPendingSelection = null;
         var priorId = selectSetId ?? (ModSetsGrid.SelectedItem as ModSetRow)?.Entry.Manifest.ModSetId;
-        var rows = new List<ModSetRow>();
-        foreach (var entry in await _modSetWorkspace.LoadAsync())
+        var entries = await _modSetWorkspace.LoadAsync();
+        var rows = new ModSetRow[entries.Count];
+        await Parallel.ForEachAsync(Enumerable.Range(0, entries.Count), new ParallelOptions { MaxDegreeOfParallelism = 2 },
+            async (index, token) =>
         {
+            var entry = entries[index];
             ModSetInspection? inspection = null;
             string? error = null;
-            try { inspection = await _modSetService.InspectAsync(CreateModSetDeploymentRequest(entry.ManifestPath)); }
+            try { inspection = await _modSetService.InspectAsync(CreateModSetDeploymentRequest(entry.ManifestPath), token); }
             catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or
                                                NotSupportedException or ArgumentException)
             { error = exception.Message; }
-            rows.Add(new ModSetRow(entry, inspection, error));
-        }
+            rows[index] = new ModSetRow(entry, inspection, error);
+        });
         _modSetRows = rows.OrderByDescending(row => row.Entry.Manifest.IsFavorite)
             .ThenByDescending(row => row.Entry.Manifest.UpdatedAt).ToArray();
         ModSetsGrid.ItemsSource = _modSetRows;
@@ -198,7 +201,7 @@ public partial class MainWindow : Window
         ModSetsGrid.SelectedItem = selected;
         if (selected is not null) ModSetsGrid.ScrollIntoView(selected);
         ApplySelectedModSet(selected);
-        Log($"Mod Set workspace refreshed: trigger={trigger}, sets={rows.Count}, " +
+        Log($"Mod Set workspace refreshed: trigger={trigger}, sets={rows.Length}, " +
             $"packages={rows.Sum(row => row.Entry.Manifest.Members.Count)}, root={_modSetWorkspace.RootDirectory}.");
     }
 

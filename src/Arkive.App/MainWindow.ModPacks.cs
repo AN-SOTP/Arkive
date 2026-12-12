@@ -15,6 +15,7 @@ public partial class MainWindow : Window
     private ArkiveModPackStore? _modPackStore;
     private ArkiveModPackManifest _modPackManifest = new(ArkiveModPackStore.CurrentSchemaVersion, []);
     private IReadOnlyList<ArkiveModOverlap> _modOverlaps = [];
+    private string? _visibleOverlapSignature;
 
     private ArkiveModPackStore ModPacks => _modPackStore ??= new ArkiveModPackStore(_arkiveModLibrary.StateDirectory);
 
@@ -25,23 +26,26 @@ public partial class MainWindow : Window
     private ListCollectionView GroupModRows(IReadOnlyList<ModLibraryRow> ordered, ArkiveModResolution resolution)
     {
         _modPackManifest = ModPacks.Load(_arkiveModLibraryManifest.Mods.Select(mod => mod.ModId));
-        var packGroups = new Dictionary<string, ModListGroup>(StringComparer.OrdinalIgnoreCase);
-        foreach (var pack in _modPackManifest.Packs) packGroups[pack.PackId] = new ModListGroup(pack);
+        var packGroups = _modPackManifest.Packs.Select(pack => new ModListGroup(pack)).ToArray();
+        var byMod = new Dictionary<string, ModListGroup>(StringComparer.OrdinalIgnoreCase);
+        foreach (var group in packGroups)
+            foreach (var id in group.Pack!.ModIds)
+                byMod.TryAdd(id, group);
+        foreach (var row in ordered)
+            if (byMod.TryGetValue(row.Entry.ModId, out var group))
+            {
+                row.Group = group;
+                group.Rows.Add(row);
+            }
+
         var listed = new List<ModLibraryRow>(ordered.Count);
         ModListGroup? loose = null;
         foreach (var row in ordered)
         {
-            if (_modPackManifest.PackOf(row.Entry.ModId) is { } pack)
+            if (byMod.TryGetValue(row.Entry.ModId, out var group))
             {
                 loose = null;
-                var group = packGroups[pack.PackId];
-                if (group.Rows.Count > 0) continue;
-                foreach (var member in ordered.Where(item => pack.Contains(item.Entry.ModId)))
-                {
-                    member.Group = group;
-                    group.Rows.Add(member);
-                    listed.Add(member);
-                }
+                if (ReferenceEquals(group.Rows[0], row)) listed.AddRange(group.Rows);
                 continue;
             }
             loose ??= new ModListGroup(null);
@@ -51,7 +55,7 @@ public partial class MainWindow : Window
         }
 
         _modOverlaps = resolution.EnabledOverlaps();
-        foreach (var group in packGroups.Values)
+        foreach (var group in packGroups)
         {
             var outside = _modOverlaps
                 .Select(overlap => (Pack: group.Pack!, Overlap: overlap))
@@ -71,12 +75,20 @@ public partial class MainWindow : Window
     {
         var rows = OverlapRows();
         var tied = _modOverlaps.Any(overlap => overlap.Tied);
-        var hidden = !tied && _modPackManifest.HiddenOverlapWarning == ArkiveModOverlap.Signature(_modOverlaps);
+        var signature = ArkiveModOverlap.Signature(_modOverlaps);
+        var hidden = !tied && _modPackManifest.HiddenOverlapWarning == signature;
         ModOverlapBanner.Visibility = rows.Length == 0 || hidden ? Visibility.Collapsed : Visibility.Visible;
-        if (ModOverlapBanner.Visibility != Visibility.Visible) return;
-        ModOverlapTitleText.Text = rows.Length == 1
-            ? "Enabled mods change the same assets."
-            : $"Enabled mods change the same assets in {rows.Length:N0} places.";
+        if (ModOverlapBanner.Visibility != Visibility.Visible)
+        {
+            _visibleOverlapSignature = null;
+            return;
+        }
+        var ties = rows.Count(row => row.Tied);
+        ModOverlapTitleText.Text = tied
+            ? $"{ties:N0} priority {(ties == 1 ? "tie needs" : "ties need")} a choice"
+            : $"{rows.Length:N0} {(rows.Length == 1 ? "overlap" : "overlaps")} resolved";
+        if (_visibleOverlapSignature != signature) ModOverlapDetails.IsExpanded = tied;
+        _visibleOverlapSignature = signature;
         ModOverlapList.ItemsSource = rows.Take(3).ToArray();
         ModOverlapMoreText.Text = rows.Length > 3
             ? $"{rows.Length - 3:N0} more overlap(s). Each mod's Conflicts tab lists the assets it shares."

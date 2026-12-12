@@ -38,9 +38,8 @@ public partial class MainWindow
     private async Task<GameLanguageService?> LanguagesAsync()
     {
         if (_languages is not null) return _languages;
-        await EnsureGamePackagesDirectoryAsync();
-        var library = await _arkiveModLibrary.LoadAsync();
-        var efGame = LoginScreenService.EfGameFromPackages(library.GamePackagesDirectory ?? _libraryRootPath);
+        var packages = await EnsureGamePackagesDirectoryAsync();
+        var efGame = LoginScreenService.EfGameFromPackages(packages ?? _libraryRootPath);
         if (efGame is null || !File.Exists(Path.Combine(efGame, "data2.lpk"))) return null;
         return _languages = new GameLanguageService(efGame, _projectRoot, new LostArkProcessGuard());
     }
@@ -48,6 +47,10 @@ public partial class MainWindow
     private async Task RefreshLanguagesAsync(string? status = null)
     {
         if (_languageBusy) return;
+        _languageBusy = true;
+        UpdateLanguageActions();
+        LanguageRestoreButton.IsEnabled = false;
+        var watch = System.Diagnostics.Stopwatch.StartNew();
         try
         {
             if (await LanguagesAsync() is not { } service)
@@ -60,18 +63,10 @@ public partial class MainWindow
             // The first time, and after each game update, the game's translations are copied so they outlive the game's.
             if (await Task.Run(service.NeedsSaving))
             {
-                _languageBusy = true;
-                try
-                {
-                    using var busy = ShowBusy("Reading the game's text…",
-                        "Arkive is saving a copy of the game's translations. This takes a few seconds the first time and after game updates.");
-                    await Task.Run(() => service.SaveAsync());
-                    Log("Saved the game's translations.");
-                }
-                finally
-                {
-                    _languageBusy = false;
-                }
+                using var busy = ShowBusy("Reading the game's text…",
+                    "Arkive is saving a copy of the game's translations. This takes a few seconds the first time and after game updates.");
+                await Task.Run(() => service.SaveAsync());
+                Log("Saved the game's translations.");
             }
             var (languages, current, updated, savedAt, state) = await Task.Run(() =>
                 (service.Languages(), service.CurrentLanguage(), service.GameUpdated(), service.SavedAt(), service.LoadState()));
@@ -95,7 +90,12 @@ public partial class MainWindow
             LanguageStatusText.Text = "The game's text could not be read: " + exception.Message;
             Log($"Languages failed to load: {exception}");
         }
-        UpdateLanguageActions();
+        finally
+        {
+            _languageBusy = false;
+            UpdateLanguageActions();
+            Log($"Language tab read in {watch.Elapsed.TotalSeconds:N2}s.");
+        }
     }
 
     private void UpdateLanguageActions() =>

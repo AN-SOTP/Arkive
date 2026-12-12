@@ -528,7 +528,9 @@ public sealed class SkillPreviewService(
         {
             try
             {
-                var sockets = await Task.Run(() => scenes.PrepareAsync(skeletonRequest, null, cancellationToken), cancellationToken);
+                var sockets = edits is null && skeletonRequest == request
+                    ? pieces[0]
+                    : await Task.Run(() => scenes.PrepareAsync(skeletonRequest, null, cancellationToken), cancellationToken);
                 weapons.Add(new { part = (string?)null, socket = (string?)null, sockets = sockets.Scene.Sockets });
             }
             catch (Exception exception) when (exception is IOException or InvalidDataException or Arkive.Core.External.UmodelBridgeException)

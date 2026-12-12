@@ -150,7 +150,7 @@
                 <TextBlock x:Name="UpdateNoticeText" VerticalAlignment="Center" TextWrapping="Wrap" />
             </DockPanel>
         </Border>
-        <Border DockPanel.Dock="Top" Height="86"
+        <Border x:Name="WorkspaceBanner" DockPanel.Dock="Top" Height="116"
                 Background="{DynamicResource HeaderBrush}"
                 BorderBrush="{DynamicResource AccentBrush}"
                 BorderThickness="0,0,0,2"
@@ -956,16 +956,24 @@
                                 <DockPanel Margin="0,3,0,0" SizeChanged="WorkshopSearch_SizeChanged">
                                     <ScrollViewer x:Name="WorkshopSearchTools" DockPanel.Dock="Top" VerticalScrollBarVisibility="Auto">
                                     <StackPanel>
-                                        <WrapPanel>
-                                            <TextBox x:Name="WorkshopSearchTextBox" Style="{StaticResource SearchField}" Tag="Search assets" Width="220" KeyDown="AuthoringSearchTextBox_KeyDown"
+                                        <Grid>
+                                            <Grid.ColumnDefinitions>
+                                                <ColumnDefinition Width="2.5*" MinWidth="110"/>
+                                                <ColumnDefinition Width="Auto"/>
+                                                <ColumnDefinition Width="Auto"/>
+                                                <ColumnDefinition Width="Auto"/>
+                                                <ColumnDefinition Width="1.1*" MinWidth="182"/>
+                                                <ColumnDefinition Width="*" MinWidth="122"/>
+                                            </Grid.ColumnDefinitions>
+                                            <TextBox x:Name="WorkshopSearchTextBox" Style="{StaticResource SearchField}" Tag="Search assets" Margin="0,0,6,0" KeyDown="AuthoringSearchTextBox_KeyDown"
                                                      ToolTip="Search by an in-game name or object name." />
-                                            <Button Content="Search" Click="WorkshopSearchButton_Click" />
-                                            <Button Content="Suggest names" Click="WorkshopSuggestButton_Click" />
-                                            <Grid x:Name="WorkshopSuggestionsPanel" Width="160" Visibility="Collapsed" Margin="0,0,8,0">
+                                            <Button Grid.Column="1" Content="Search" Click="WorkshopSearchButton_Click" />
+                                            <Button Grid.Column="2" Content="Suggest names" Click="WorkshopSuggestButton_Click" />
+                                            <Grid x:Name="WorkshopSuggestionsPanel" Grid.Column="3" Width="109" Visibility="Collapsed" Margin="0,0,8,0">
                                                 <ComboBox x:Name="WorkshopSuggestionComboBox" DisplayMemberPath="QualifiedDisplayName"
                                                           Margin="0" ToolTip="Choose a suggested in-game name"
                                                           SelectionChanged="WorkshopSuggestionComboBox_SelectionChanged" />
-                                                <TextBlock Text="Suggested names…" Margin="8,0,26,0" VerticalAlignment="Center"
+                                                <TextBlock Text="Suggestions" Margin="8,0,26,0" VerticalAlignment="Center"
                                                            Foreground="{DynamicResource TextSecondaryBrush}" IsHitTestVisible="False" TextTrimming="CharacterEllipsis">
                                                     <TextBlock.Style>
                                                         <Style TargetType="TextBlock">
@@ -980,22 +988,28 @@
                                                 </TextBlock>
                                             </Grid>
                                             <!-- Filled from AssetTypes.Moddable by InitializeWorkshopKinds. -->
-                                            <ComboBox x:Name="WorkshopKindComboBox" Width="170" />
-                                            <ComboBox x:Name="WorkshopArchetypeComboBox" Width="145" SelectedIndex="0">
+                                            <ComboBox x:Name="WorkshopKindComboBox" Grid.Column="4" />
+                                            <ComboBox x:Name="WorkshopArchetypeComboBox" Grid.Column="5" Margin="0" SelectedIndex="0">
                                                 <ComboBoxItem Content="All class types" Tag="" />
                                             </ComboBox>
-                                        </WrapPanel>
-                                        <WrapPanel Margin="0,3,0,3">
+                                        </Grid>
+                                        <Grid Margin="0,3,0,3">
+                                            <Grid.ColumnDefinitions>
+                                                <ColumnDefinition Width="*"/>
+                                                <ColumnDefinition Width="1.55*"/>
+                                                <ColumnDefinition Width="*"/>
+                                                <ColumnDefinition Width="*"/>
+                                            </Grid.ColumnDefinitions>
                                             <Button x:Name="WorkshopBeginButton" Content="Add asset only" Click="WorkshopBeginButton_Click"
                                                     ToolTip="Create one editable working copy in this mod: GLB for a mesh, PNG/DDS for a texture, or a material parameter project. Dependencies are not added." />
-                                            <Button x:Name="WorkshopExtractAssetKitButton" Content="Add mesh + textures/materials"
+                                            <Button Grid.Column="1" x:Name="WorkshopExtractAssetKitButton" Content="Add mesh + textures/materials"
                                                     Click="WorkshopExtractAssetKitButton_Click"
                                                     ToolTip="Add the editable skeletal mesh, export its exact dependency kit, and prepare linked texture/material working copies as optional references. References are excluded until you tick Include; the game is not changed." />
-                                            <Button x:Name="WorkshopPreviewButton" Content="Preview original" Click="WorkshopPreviewButton_Click"
+                                            <Button Grid.Column="2" x:Name="WorkshopPreviewButton" Content="Preview original" Click="WorkshopPreviewButton_Click"
                                                     ToolTip="Open the selected mesh in Arkive's Asset Viewer. Textures and materials open in UModel." />
-                                            <Button x:Name="WorkshopUmodelButton" Content="Open in UModel" Click="WorkshopUmodelButton_Click"
+                                            <Button Grid.Column="3" Margin="0" x:Name="WorkshopUmodelButton" Content="Open in UModel" Click="WorkshopUmodelButton_Click"
                                                     ToolTip="Ask UModel to open the selected asset instead." />
-                                        </WrapPanel>
+                                        </Grid>
                                         <TextBlock x:Name="WorkshopAddHelpText" Text="Asset only creates one working copy. Full kit also prepares the mesh's linked textures and materials."
                                                    Foreground="{DynamicResource TextSecondaryBrush}" TextWrapping="Wrap" Margin="0,0,0,4" />
                                         <TextBlock x:Name="WorkshopStatusText" Text="" TextWrapping="Wrap" Margin="0,0,0,5">
@@ -3306,45 +3320,49 @@
                                     </WrapPanel>
                                     <TextBlock Style="{StaticResource PageTitle}" Text="Mod library" />
                                     </DockPanel>
-                                    <Border x:Name="ModOverlapBanner" Visibility="Collapsed" Padding="9,7" Margin="0,0,0,7"
-                                            Background="{DynamicResource WarningSurfaceBrush}" BorderBrush="{DynamicResource WarningBorderBrush}"
-                                            BorderThickness="1">
+                                    <Border x:Name="ModOverlapBanner" Visibility="Collapsed" Padding="9,4" Margin="0,0,0,7"
+                                            Background="{DynamicResource SurfaceBrush}" BorderBrush="{DynamicResource AccentBrush}"
+                                            BorderThickness="2,0,0,0">
                                         <DockPanel>
                                             <Button x:Name="ModOverlapHideButton" DockPanel.Dock="Right" VerticalAlignment="Top" Margin="8,0,0,0"
                                                     Padding="9,2" MinHeight="24" Content="Hide" Click="ModOverlapHideButton_Click"
                                                     ToolTip="Hide this warning until the overlapping mods or their winners change." />
-                                            <StackPanel>
-                                                <TextBlock x:Name="ModOverlapTitleText" FontWeight="SemiBold" TextWrapping="Wrap"
-                                                           Foreground="{DynamicResource WarningTextBrush}" />
-                                                <TextBlock TextWrapping="Wrap" Foreground="{DynamicResource WarningTextBrush}" Margin="0,2,0,0"
-                                                           Text="Only the winning mod's version of a shared asset goes into the game. The mod with the higher priority wins." />
-                                                <Expander x:Name="ModOverlapDetails" Header="Review shared assets and priorities" IsExpanded="True">
-                                                <ScrollViewer MaxHeight="130" VerticalScrollBarVisibility="Auto">
-                                                <ItemsControl x:Name="ModOverlapList" Focusable="False">
-                                                    <ItemsControl.ItemTemplate>
-                                                        <DataTemplate>
-                                                            <DockPanel Margin="0,5,0,0">
-                                                                <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
-                                                                    <Button Content="{Binding MakeWinnerWinLabel}" Visibility="{Binding TiedVisibility}"
-                                                                            Padding="9,2" MinHeight="24" Margin="8,0,0,0"
-                                                                            Click="ModOverlapMakeWinnerWin_Click" />
-                                                                    <Button Content="{Binding MakeOtherWinLabel}" Padding="9,2" MinHeight="24" Margin="8,0,0,0"
-                                                                            Click="ModOverlapMakeOtherWin_Click"
-                                                                            ToolTip="Give this mod a priority above every enabled mod it overlaps." />
-                                                                    <Button Content="Show shared assets" Padding="9,2" MinHeight="24" Margin="8,0,0,0"
-                                                                            Click="ModOverlapShow_Click" ToolTip="{Binding ToolTip}" />
-                                                                </StackPanel>
-                                                                <TextBlock Text="{Binding Text}" TextWrapping="Wrap" VerticalAlignment="Center"
-                                                                           Foreground="{DynamicResource WarningTextBrush}" ToolTip="{Binding ToolTip}" />
-                                                            </DockPanel>
-                                                        </DataTemplate>
-                                                    </ItemsControl.ItemTemplate>
-                                                </ItemsControl>
-                                                </ScrollViewer>
-                                                </Expander>
-                                                <TextBlock x:Name="ModOverlapMoreText" Visibility="Collapsed" TextWrapping="Wrap" Margin="0,5,0,0"
-                                                           Foreground="{DynamicResource WarningTextBrush}" />
-                                            </StackPanel>
+                                            <Expander x:Name="ModOverlapDetails" VerticalAlignment="Center">
+                                                <Expander.Header>
+                                                    <StackPanel Orientation="Horizontal">
+                                                        <TextBlock x:Name="ModOverlapTitleText" FontWeight="SemiBold" />
+                                                        <TextBlock Margin="12,0,0,0" Foreground="{DynamicResource TextSecondaryBrush}" Text="Review shared assets and priorities" />
+                                                    </StackPanel>
+                                                </Expander.Header>
+                                                <StackPanel>
+                                                    <TextBlock Margin="0,5,0,0" Foreground="{DynamicResource TextSecondaryBrush}" TextWrapping="Wrap"
+                                                               Text="The higher priority wins. Choose a winner when priorities are tied." />
+                                                    <ScrollViewer MaxHeight="150" VerticalScrollBarVisibility="Auto">
+                                                        <ItemsControl x:Name="ModOverlapList" Focusable="False">
+                                                            <ItemsControl.ItemTemplate>
+                                                                <DataTemplate>
+                                                                    <DockPanel Margin="0,5,0,0">
+                                                                        <WrapPanel DockPanel.Dock="Bottom" Margin="0,3,0,0">
+                                                                            <Button Content="{Binding MakeWinnerWinLabel}" Visibility="{Binding TiedVisibility}"
+                                                                                    Padding="9,2" MinHeight="24" Margin="0,0,8,0" MaxWidth="360" ToolTip="{Binding MakeWinnerWinLabel}"
+                                                                                    Click="ModOverlapMakeWinnerWin_Click" />
+                                                                            <Button Content="{Binding MakeOtherWinLabel}" Padding="9,2" MinHeight="24" Margin="0,0,8,0" MaxWidth="360"
+                                                                                    Click="ModOverlapMakeOtherWin_Click"
+                                                                                    ToolTip="{Binding MakeOtherWinLabel}" />
+                                                                            <Button Content="Show shared assets" Padding="9,2" MinHeight="24" Margin="0,0,8,0"
+                                                                                    Click="ModOverlapShow_Click" ToolTip="{Binding ToolTip}" />
+                                                                        </WrapPanel>
+                                                                        <TextBlock Text="{Binding Text}" TextWrapping="Wrap" VerticalAlignment="Center"
+                                                                                   Foreground="{DynamicResource TextSecondaryBrush}" ToolTip="{Binding ToolTip}" />
+                                                                    </DockPanel>
+                                                                </DataTemplate>
+                                                            </ItemsControl.ItemTemplate>
+                                                        </ItemsControl>
+                                                    </ScrollViewer>
+                                                    <TextBlock x:Name="ModOverlapMoreText" Visibility="Collapsed" TextWrapping="Wrap" Margin="0,5,0,0"
+                                                               Foreground="{DynamicResource TextSecondaryBrush}" />
+                                                </StackPanel>
+                                            </Expander>
                                         </DockPanel>
                                     </Border>
                                     <DockPanel>

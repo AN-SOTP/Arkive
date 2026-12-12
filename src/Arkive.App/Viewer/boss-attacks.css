@@ -24,7 +24,7 @@ body.resizing #view3d iframe { pointer-events: none; }
 body.resizing { user-select: none; }
 .muted { color: var(--muted); }
 #side { display: flex; flex-direction: column; gap: 6px; padding: 8px; background: var(--panel); min-height: 0; min-width: 0; }
-input[type="search"], select, button { font: inherit; color: var(--text); background: var(--control); border: 1px solid var(--line-strong); border-radius: 4px; padding: 4px 8px; }
+input[type="search"], select, button { font: inherit; color: var(--text); background: var(--control); border: 1px solid var(--line-strong); padding: 4px 8px; }
 button { cursor: pointer; }
 button:hover:not(:disabled) { background: var(--control-hover); border-color: var(--accent); }
 button:active:not(:disabled) { background: var(--control-pressed); }
@@ -34,24 +34,24 @@ select:hover, input[type="search"]:hover { border-color: var(--accent); }
 button:focus-visible, select:focus-visible, input:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 input[type="checkbox"], input[type="range"], progress { accent-color: var(--accent); }
 ::selection { background: var(--sel); color: var(--sel-text); }
-.list { overflow-y: auto; border: 1px solid var(--line); border-radius: 4px; background: var(--bg); }
+.list { overflow-y: auto; border: 1px solid var(--line); background: var(--bg); }
 #bossList { flex: 0 0 var(--boss-height, 36%); min-height: 60px; }
 #attackList { flex: 1 1 0; min-height: 60px; }
-.row { padding: 5px 8px; border-bottom: 1px solid var(--line); cursor: pointer; }
+.row { padding: 7px 10px; border-bottom: 1px solid var(--line); cursor: pointer; }
 .row:hover { background: var(--control-hover); }
-.row.selected { background: var(--sel); color: var(--sel-text); }
+.row.selected { box-shadow: inset 2px 0 var(--accent); background: var(--sel); color: var(--sel-text); }
 .row .sub { font-size: 11px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .row .count { float: right; font-size: 11px; color: var(--muted); }
 .row.selected .sub, .row.selected .count { color: color-mix(in srgb, var(--sel-text) 72%, transparent); }
 /* Whether an attack's own hits have a ground warning. */
-.tag { display: inline-block; padding: 0 5px; border-radius: 7px; border: 1px solid currentColor; font-size: 10px; line-height: 14px; }
+.tag { display: inline-block; padding: 0 5px; border: 1px solid currentColor; font-size: 10px; line-height: 14px; }
 .tag.none { color: #e5484d; } .tag.part { color: #ff8f3d; } .tag.modes { color: #c9a400; } .tag.full { color: var(--muted); }
 #warningFilter { width: 100%; }
-.badge { font-size: 11px; padding: 1px 6px; border-radius: 8px; background: rgba(150, 90, 20, .8); color: #fff4e0; vertical-align: middle; }
+.badge { font-size: 11px; padding: 1px 6px; background: var(--sel); color: var(--sel-text); border-left: 2px solid var(--accent); vertical-align: middle; }
 main { display: grid; grid-template-rows: auto auto minmax(120px, 1fr) 5px var(--lower-height, 34%); min-width: 0; min-height: 0; }
 #lower { display: flex; flex-direction: column; min-height: 0; }
 #bar { display: flex; gap: 12px; align-items: center; justify-content: space-between; padding: 8px 10px; border-bottom: 1px solid var(--line); background: var(--panel); flex-wrap: wrap; }
-#attackTitle { font-size: 16px; font-weight: 600; }
+#attackTitle { font-size: 18px; font-weight: 600; }
 #attackName { font-size: 12px; }
 .controls { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
 .controls label { display: flex; gap: 4px; align-items: center; }
@@ -59,10 +59,10 @@ main { display: grid; grid-template-rows: auto auto minmax(120px, 1fr) 5px var(-
 #paths select { padding: 1px 4px; }
 #stage { position: relative; min-height: 0; }
 #map { position: absolute; inset: 0; width: 100%; height: 100%; display: block; cursor: grab; }
-#mapNote { position: absolute; left: 10px; top: 8px; padding: 3px 8px; border-radius: 4px; background: rgba(0, 0, 0, .45); color: #e6e8eb; font-size: 12px; pointer-events: none; }
+#mapNote { position: absolute; left: 10px; top: 8px; padding: 3px 8px; background: color-mix(in srgb, var(--panel) 94%, transparent); color: var(--text); border-left: 2px solid var(--accent); font-size: 12px; pointer-events: none; }
 #mapNote:empty { display: none; }
-#legend { position: absolute; right: 10px; top: 8px; display: flex; gap: 10px; padding: 3px 8px; border-radius: 4px; background: rgba(0, 0, 0, .45); color: #e6e8eb; font-size: 12px; pointer-events: none; }
-.sw { display: inline-block; width: 10px; height: 10px; margin-right: 4px; border-radius: 2px; vertical-align: -1px; }
+#legend { position: absolute; right: 10px; top: 8px; display: flex; gap: 10px; padding: 3px 8px; background: color-mix(in srgb, var(--panel) 94%, transparent); color: var(--text); border-left: 2px solid var(--accent); font-size: 12px; pointer-events: none; }
+.sw { display: inline-block; width: 10px; height: 10px; margin-right: 4px; vertical-align: -1px; }
 .sw.hit { background: #e5484d; } .sw.warn { border: 2px dashed #ff8f3d; } .sw.guard { border: 2px dashed #ffd60a; } .sw.counter { background: #3b9dff; border-radius: 50%; } .sw.proj { background: #4c9aff; } .sw.other { background: #8e8ef0; } .sw.target { border: 2px dotted #e6e8eb; }
 #empty { position: absolute; inset: 0; display: grid; place-items: center; color: var(--muted); pointer-events: none; }
 #timelineBox { background: var(--panel); padding: 4px 10px 6px; }
@@ -72,7 +72,7 @@ main { display: grid; grid-template-rows: auto auto minmax(120px, 1fr) 5px var(-
 #timeline { width: 100%; height: 86px; display: block; cursor: pointer; }
 #eventsBox { overflow-y: auto; border-top: 1px solid var(--line); min-height: 0; flex: 1 1 0; }
 #events { width: 100%; border-collapse: collapse; font-size: 12px; }
-#events th { position: sticky; top: 0; background: var(--panel2); text-align: left; font-weight: 600; padding: 4px 8px; border-bottom: 1px solid var(--line); }
+#events th { text-transform: uppercase; letter-spacing: .04em; font-size: 11px; color: var(--muted); position: sticky; top: 0; background: var(--panel2); text-align: left; font-weight: 600; padding: 4px 8px; border-bottom: 1px solid var(--line); }
 #events td { padding: 3px 8px; border-bottom: 1px solid var(--line); vertical-align: top; }
 #events td:first-child { font-variant-numeric: tabular-nums; white-space: nowrap; }
 #events tr { cursor: pointer; }
@@ -80,17 +80,16 @@ main { display: grid; grid-template-rows: auto auto minmax(120px, 1fr) 5px var(-
 #events tr.selected td { background: var(--sel); color: var(--sel-text); }
 #events tr.past td { color: var(--muted); }
 .kind { display: inline-block; min-width: 8px; height: 8px; border-radius: 50%; margin-right: 6px; }
-#tip { position: fixed; z-index: 10; max-width: 360px; padding: 5px 8px; border-radius: 4px; background: rgba(20, 22, 26, .95); color: #e6e8eb; font-size: 12px; pointer-events: none; white-space: pre-line; }
+#tip { position: fixed; z-index: 10; max-width: 360px; padding: 5px 8px; background: var(--panel2); border: 1px solid var(--line-strong); color: var(--text); font-size: 12px; pointer-events: none; white-space: pre-line; }
 .segmented { display: inline-flex; }
 .segmented button { border-radius: 0; margin-left: -1px; }
-.segmented button:first-child { border-radius: 4px 0 0 4px; margin-left: 0; }
-.segmented button:last-child { border-radius: 0 4px 4px 0; }
+.segmented button:first-child { margin-left: 0; }
 .segmented button.active { background: var(--accent); border-color: var(--accent); color: var(--accent-text); }
 .segmented button.active:hover { background: var(--accent-hover); border-color: var(--accent-hover); }
 .segmented button.active:active { background: var(--accent-pressed); border-color: var(--accent-pressed); }
 #view3d { position: absolute; inset: 0; }
 #view3d iframe { width: 100%; height: 100%; border: 0; display: block; }
 #viewStatus { position: absolute; left: 50%; bottom: 14px; transform: translateX(-50%); display: flex; gap: 10px; align-items: center; max-width: 80%;
-  padding: 6px 12px; border-radius: 4px; background: rgba(0, 0, 0, .6); color: #e6e8eb; font-size: 12px; pointer-events: none; }
+  padding: 6px 12px; background: rgba(0, 0, 0, .6); color: #e6e8eb; font-size: 12px; pointer-events: none; }
 #viewStatus progress { width: 140px; }
 #status { font-size: 12px; }

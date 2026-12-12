@@ -619,13 +619,18 @@ public sealed class GameAssetMetadataIndex
         var packages = new Dictionary<string, HashSet<string>>(StringComparer.Ordinal);
         var objects = new HashSet<string>(StringComparer.Ordinal);
 
+        bool MatchesName(string name)
+        {
+            foreach (var term in terms)
+                if (term.Excluded == (!string.IsNullOrEmpty(name) && AssetSearch.ContainsAtTokenStart(name, term.Value)))
+                    return false;
+            return true;
+        }
+
         // Whether a reference with these searchable values passes every term of the query.
         bool Passes(GameAssociationText text) =>
-            terms.All(term => term.Excluded != text.Any(displayNamesOnly, field =>
-                !string.IsNullOrEmpty(field) &&
-                (displayNamesOnly
-                    ? AssetSearch.ContainsAtTokenStart(field, term.Value)
-                    : field.Contains(term.Value, StringComparison.OrdinalIgnoreCase))));
+            terms.All(term => term.Excluded != text.Any(field =>
+                !string.IsNullOrEmpty(field) && field.Contains(term.Value, StringComparison.OrdinalIgnoreCase)));
 
         void AddPackageObject(string packageName, string objectName)
         {
@@ -645,6 +650,7 @@ public sealed class GameAssetMetadataIndex
                 continue;
             }
 
+            if (displayNamesOnly && !MatchesName(association.DisplayName)) continue;
             var id = displayNamesOnly
                 ? string.Empty
                 : association.EntityId.ToString(System.Globalization.CultureInfo.InvariantCulture);
@@ -652,11 +658,9 @@ public sealed class GameAssetMetadataIndex
             var drawn = _looks.TargetsOf(association);
             if (drawn.Count > 0)
             {
-                // A name search passes or fails all of them at once: they share the display name.
-                var named = displayNamesOnly && Passes(new GameAssociationText(association, id, association.Field, association.AssetReference));
                 foreach (var target in drawn)
                 {
-                    if (displayNamesOnly ? named : Passes(new GameAssociationText(
+                    if (displayNamesOnly || Passes(new GameAssociationText(
                             association, id, _looks.FieldName(association, target), target.Reference)))
                     {
                         AddPackageObject(target.Package, target.Family);
@@ -664,7 +668,7 @@ public sealed class GameAssetMetadataIndex
                 }
             }
 
-            if (!Passes(new GameAssociationText(association, id, association.Field, association.AssetReference)))
+            if (!displayNamesOnly && !Passes(new GameAssociationText(association, id, association.Field, association.AssetReference)))
             {
                 continue;
             }
@@ -698,11 +702,9 @@ public sealed class GameAssetMetadataIndex
     // The values of a reference a query is matched against, without making the reference.
     private readonly record struct GameAssociationText(GameAssetAssociation Association, string EntityId, string Field, string AssetReference)
     {
-        public bool Any(bool displayNamesOnly, Func<string, bool> matches) =>
-            matches(Association.DisplayName) ||
-            (!displayNamesOnly &&
-             (matches(Association.NameKey) || matches(Association.EntityType) || matches(EntityId) ||
-              matches(Field) || matches(AssetReference)));
+        public bool Any(Func<string, bool> matches) =>
+            matches(Association.DisplayName) || matches(Association.NameKey) || matches(Association.EntityType) ||
+            matches(EntityId) || matches(Field) || matches(AssetReference);
     }
 
     private static void Add(

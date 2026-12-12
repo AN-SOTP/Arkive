@@ -76,9 +76,8 @@ public partial class MainWindow
     {
         NavigationRail.Width = ActualWidth >= 1450 ? 210 : 196;
         var narrow = ActualWidth < 1170;
-        WorkshopSearchTextBox.Width = narrow ? 175 : 220;
         AuthoringModComboBox.Width = narrow ? 194 : 280;
-        WorkshopArchetypeComboBox.Width = narrow ? 126 : 145;
+        WorkspaceBanner.Height = Math.Clamp(ActualHeight - 600, 86, 116);
         LibraryOptions.MaxHeight = Math.Max(160, ActualHeight - 342);
         BannerArtworkSurface.Width = Math.Clamp(ActualWidth * 0.47, 420, 655);
         SetBannerCrop(_activeBannerArtwork);

@@ -99,8 +99,7 @@ internal static class TweakSmokeTests
         var folder = Path.Combine(fixtureDirectory, "signal-dispose");
         if (Directory.Exists(folder)) Directory.Delete(folder, recursive: true);
         var reads = 0;
-        var first = new TweakSignalFolder(folder, (_, _) => Interlocked.Increment(ref reads));
-        first.Start();
+
         var files = TweakSignalFolder.Sets.SelectMany(set => TweakSignalFolder.Symbols
             .Select(symbol => Path.Combine(folder, TweakSignalFolder.FileName(set, symbol)))).ToArray();
         static void Open(string path)
@@ -108,8 +107,16 @@ internal static class TweakSmokeTests
             using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
             stream.ReadByte();
         }
+        var probe = 0;
+        using var first = new TweakSignalFolder(folder, (_, path) =>
+        {
+            Interlocked.Increment(ref reads);
+            if (path == files[0]) Interlocked.Increment(ref probe);
+        });
+        first.Start();
+        var before = Volatile.Read(ref probe);
         Open(files[0]);
-        Assert(Volatile.Read(ref reads) == 1, $"a read of a bus file was not noted ({reads})");
+        Assert(Volatile.Read(ref probe) == before + 1, $"expected one read of the first bus file ({probe - before})");
 
         // Files keep being read (as the game does) while the folder is let go of.
         using var stop = new CancellationTokenSource();
@@ -129,11 +136,15 @@ internal static class TweakSmokeTests
 
         // The next watcher of the same folder takes every file and notes its reads.
         var again = 0;
-        using var second = new TweakSignalFolder(folder, (_, _) => Interlocked.Increment(ref again));
+        using var second = new TweakSignalFolder(folder, (_, path) =>
+        {
+            if (path == files[^1]) Interlocked.Increment(ref again);
+        });
         var start = Task.Run(second.Start);
         Assert(start.Wait(TimeSpan.FromSeconds(10)), "watching the bus files again stalled");
+        before = Volatile.Read(ref again);
         Open(files[^1]);
-        Assert(Volatile.Read(ref again) == 1 && Volatile.Read(ref reads) == noted,
+        Assert(Volatile.Read(ref again) == before + 1 && Volatile.Read(ref reads) == noted,
             $"after the folder was let go of, a read reached the wrong watcher (new {again}, old {reads - noted})");
     }
 

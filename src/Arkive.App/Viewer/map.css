@@ -2,10 +2,10 @@
 :root[data-theme="light"] { --bg: #dfe3ea; --text: #1d2228; --muted: #4a525d; color-scheme: light; }
 html, body { margin: 0; height: 100%; overflow: hidden; background: var(--bg); color: var(--text); }
 #view { display: block; width: 100%; height: 100%; outline: none; }
-#hint, #status { position: absolute; left: 10px; padding: 4px 8px; border-radius: 4px; background: rgba(0, 0, 0, .45); color: #e6e8eb; pointer-events: none; }
-#hint { bottom: 10px; color: #c9ced6; }
-#preview { position: absolute; left: 10px; bottom: 42px; padding: 4px 8px; border-radius: 4px; background: rgba(150, 90, 20, .75); color: #fff4e0; pointer-events: none; }
+#hint, #status { position: absolute; left: 10px; padding: 4px 8px; background: color-mix(in srgb, var(--panel) 94%, transparent); color: var(--text); border-left: 2px solid var(--accent); pointer-events: none; }
+#hint { bottom: 10px; color: var(--muted); }
+#preview { position: absolute; left: 10px; bottom: 42px; padding: 4px 8px; background: rgba(150, 90, 20, .75); color: #fff4e0; pointer-events: none; }
 #status { top: 10px; }
 #status:empty { display: none; }
-#options { position: absolute; right: 10px; top: 10px; padding: 4px 8px; border-radius: 4px; background: rgba(0, 0, 0, .45); color: #e6e8eb; display: flex; flex-direction: column; gap: 3px; user-select: none; }
+#options { position: absolute; right: 10px; top: 10px; padding: 4px 8px; background: color-mix(in srgb, var(--panel) 94%, transparent); color: var(--text); border-left: 2px solid var(--accent); display: flex; flex-direction: column; gap: 3px; user-select: none; }
 #options label { display: flex; gap: 6px; align-items: center; }

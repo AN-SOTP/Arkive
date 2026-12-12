@@ -51,17 +51,13 @@ const CONDITIONS = {
 };
 const conditionText = (name) => CONDITIONS[name]?.text ?? name;
 
+window.addEventListener('palettechange', draw);
+
 // ---- Messages from Arkive ----
 
 window.chrome?.webview?.addEventListener('message', (event) => {
   const message = event.data;
   switch (message.type) {
-    case 'theme':
-      // Arkive's own colours: the theme's surfaces and text, and the accent and selection the chosen header sets.
-      document.documentElement.dataset.theme = message.theme === 'light' ? 'light' : 'dark';
-      for (const [name, colour] of Object.entries(message.colours ?? {})) document.documentElement.style.setProperty(`--${name}`, colour);
-      draw();
-      break;
     case 'bosses':
       state.bosses = message.bosses ?? [];
       renderBosses();

@@ -13,13 +13,12 @@ public partial class MainWindow : Window
         BannerBackdropArtworkBrush.ImageSource = image;
         BannerArtworkBrush.ImageSource = image;
         SetBannerCrop(artwork);
-        PostBossAttacksTheme();
     }
 
     private void SetBannerCrop(BannerArtworkDefinition artwork)
     {
         if (BannerArtworkBrush.ImageSource is not { } image || image.Height <= 0) return;
-        var height = Math.Min(1, 84 * image.Width / (BannerArtworkSurface.Width * image.Height));
+        var height = Math.Min(1, (WorkspaceBanner.Height - WorkspaceBanner.BorderThickness.Bottom) * image.Width / (BannerArtworkSurface.Width * image.Height));
         BannerArtworkBrush.Viewbox = new Rect(0, (1 - height) * artwork.VerticalFocus, 1, height);
     }
 

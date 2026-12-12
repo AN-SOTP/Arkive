@@ -694,6 +694,7 @@ public partial class ZoneViewerWindow : Window
             core.SetVirtualHostNameToFolderMapping(ViewerHost, Path.Combine(AppContext.BaseDirectory, "Viewer"),
                 CoreWebView2HostResourceAccessKind.DenyCors);
             core.SetVirtualHostNameToFolderMapping(MapHost, directory, CoreWebView2HostResourceAccessKind.Allow);
+            ViewerTheme.Connect(this, core);
             core.WebMessageReceived += (_, args) => OnMapMessage(args.WebMessageAsJson);
             core.NewWindowRequested += (_, args) => args.Handled = true;
             MapBrowser.Visibility = Visibility.Visible;

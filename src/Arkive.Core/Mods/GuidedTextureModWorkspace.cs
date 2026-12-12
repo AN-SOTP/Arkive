@@ -177,7 +177,9 @@ public sealed class GuidedTextureModWorkspace
         await Task.CompletedTask.ConfigureAwait(ConfigureAwaitOptions.ForceYielding);
         if (!Directory.Exists(RootDirectory)) return [];
         // A partially copied or obsolete project must not hide healthy projects.
-        var entries = await WorkingRecordReader.ReadAllAsync(ProjectManifestPaths().ToArray(),
+        var paths = await WorkingRecordReader.ProjectManifestPathsAsync(
+            RootDirectory, ManifestFileName, cancellationToken).ConfigureAwait(false);
+        var entries = await WorkingRecordReader.ReadAllAsync(paths,
             (path, token) => _parsed.GetAsync(path, LoadProjectAsync, token),
             exception => exception is IOException or JsonException or NotSupportedException,
             cancellationToken).ConfigureAwait(false);
@@ -186,23 +188,6 @@ public sealed class GuidedTextureModWorkspace
             .OrderByDescending(entry => entry.Manifest.UpdatedAt)
             .ThenBy(entry => entry.Manifest.DisplayName, StringComparer.OrdinalIgnoreCase)
             .ToArray();
-    }
-
-    /// <summary>
-    /// Every project manifest under the root. Folders whose name starts with an underscore are not projects: the
-    /// package workspace (_packages) keeps its build revisions there, thousands of folders that a full search walked
-    /// on every load (about 2 s each time with large mods).
-    /// </summary>
-    private IEnumerable<string> ProjectManifestPaths()
-    {
-        foreach (var path in Directory.EnumerateFiles(RootDirectory, ManifestFileName, SearchOption.TopDirectoryOnly))
-            yield return path;
-        foreach (var directory in Directory.EnumerateDirectories(RootDirectory))
-        {
-            if (Path.GetFileName(directory).StartsWith('_')) continue;
-            foreach (var path in Directory.EnumerateFiles(directory, ManifestFileName, SearchOption.AllDirectories))
-                yield return path;
-        }
     }
 
     public async Task<GuidedTextureModProjectEntry?> FindAsync(

@@ -185,6 +185,7 @@ public partial class ParticleEditorWindow : Window
             core.SetVirtualHostNameToFolderMapping(ViewerHost, Path.Combine(AppContext.BaseDirectory, "Viewer"),
                 CoreWebView2HostResourceAccessKind.DenyCors);
             core.SetVirtualHostNameToFolderMapping(TextureHost, _textureRoot, CoreWebView2HostResourceAccessKind.Allow);
+            ViewerTheme.Connect(this, core);
             core.WebMessageReceived += OnWebMessage;
             core.NewWindowRequested += (_, args) => args.Handled = true;
             core.Navigate($"https://{ViewerHost}/particles.html");

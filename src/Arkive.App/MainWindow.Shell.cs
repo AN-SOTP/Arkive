@@ -499,7 +499,7 @@ public partial class MainWindow : Window
             catch (Exception exception) when (ArkiveModApplyService.IsOperational(exception))
             { Log($"Authoring draft could not be saved on close: {exception.Message}"); }
             _authoringCloseApproved = true;
-            Close();
+            await Dispatcher.InvokeAsync(Close);
             return;
         }
         base.OnClosing(e);

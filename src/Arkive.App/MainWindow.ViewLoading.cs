@@ -130,7 +130,7 @@ public partial class MainWindow
     {
         if (tab == LibraryTab || tab == CreateModTab || tab == WorkshopTab || tab == ModifiedUpksTab ||
             tab == BodyProportionsTab || tab == SoundsTab || tab == LoginScreenTab || tab == FontsTab ||
-            tab == LanguageTab || tab == OutfitSwapTab || tab == TweaksTab)
+            tab == LanguageTab || tab == BossAttacksTab || tab == OutfitSwapTab || tab == TweaksTab)
             return [];
         DeferredView[] own = tab == ExportsTab ? [ExportsView]
             : tab == BaselinesTab ? [BaselinesView]

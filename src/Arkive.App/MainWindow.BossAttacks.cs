@@ -74,6 +74,7 @@ public partial class MainWindow
                 Directory.CreateDirectory(ParticleTextureRoot);
                 core.SetVirtualHostNameToFolderMapping("particles.arkive.local", ParticleTextureRoot, CoreWebView2HostResourceAccessKind.Allow);
             }
+            ViewerTheme.Connect(this, core);
             core.WebMessageReceived += (_, args) => _ = OnBossAttacksMessageAsync(args.WebMessageAsJson);
             core.NewWindowRequested += (_, args) => args.Handled = true;
             BossAttacksBrowser.Visibility = Visibility.Visible;
@@ -111,36 +112,6 @@ public partial class MainWindow
             core.PostWebMessageAsJson(JsonSerializer.Serialize(message, BossAttackJson));
     }
 
-    // The page's own names for Arkive's colours: the theme's surfaces and text, and the accent, hover and selection
-    // colours the chosen header sets.
-    private static readonly (string Name, string Brush)[] BossAttackColours =
-    [
-        ("bg", "AppBackgroundBrush"), ("panel", "SurfaceBrush"), ("panel2", "SurfaceAltBrush"),
-        ("control", "ControlBackgroundBrush"), ("control-hover", "ControlHoverBrush"), ("control-pressed", "ControlPressedBrush"),
-        ("line", "BorderBrush"), ("line-strong", "BorderStrongBrush"),
-        ("text", "TextPrimaryBrush"), ("muted", "TextSecondaryBrush"),
-        ("accent", "AccentBrush"), ("accent-hover", "AccentHoverBrush"), ("accent-pressed", "AccentPressedBrush"),
-        ("accent-text", "AccentTextBrush"), ("sel", "SelectionBrush"), ("sel-text", "SelectionTextBrush"),
-    ];
-
-    /// <summary>
-    /// Hands the page Arkive's colours as they are now, so its buttons, highlights and selections look like the rest
-    /// of the window; sent when the page loads and again whenever the theme or the header changes.
-    /// </summary>
-    private void PostBossAttacksTheme()
-    {
-        var colours = new Dictionary<string, string>();
-        foreach (var (name, key) in BossAttackColours)
-        {
-            if (Application.Current.TryFindResource(key) is not System.Windows.Media.SolidColorBrush { Color: var colour }) continue;
-            colours[name] = colour.A == 255
-                ? $"#{colour.R:x2}{colour.G:x2}{colour.B:x2}"
-                : FormattableString.Invariant($"rgba({colour.R}, {colour.G}, {colour.B}, {colour.A / 255.0:0.###})");
-        }
-        var light = _effectiveAppearanceTheme.Equals("Light", StringComparison.OrdinalIgnoreCase);
-        PostBossAttacks(new { type = "theme", theme = light ? "light" : "dark", colours });
-    }
-
     // A message for the model viewer's page in the 3D view's frame, already written as JSON.
     private void PostBossViewer(string messageJson)
     {
@@ -166,7 +137,6 @@ public partial class MainWindow
                     _bossViewerReady = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
                     _bossViewerModel = null;
                     _bossViewerSkillScene = null;
-                    PostBossAttacksTheme();
                     await SendBossesAsync();
                     break;
                 case "attacks":
@@ -263,31 +233,34 @@ public partial class MainWindow
         }
         await _bossViewerReady.Task.WaitAsync(token);
         Step("find");
-        if (!string.Equals(_bossViewerModel, model, StringComparison.OrdinalIgnoreCase))
+        var playback = await SkillPreview().PrepareAsync(viewerRequest, actionFile, skill, 0, null,
+            (text, fraction) => Dispatcher.InvokeAsync(() => { if (!token.IsCancellationRequested) Status(text, fraction); }),
+            token, stages, seconds);
+        token.ThrowIfCancellationRequested();
+        Step("skill");
+        var sameModel = string.Equals(_bossViewerModel, model, StringComparison.OrdinalIgnoreCase);
+        if (playback.SceneJson is { } skillScene && (!sameModel || skillScene != _bossViewerSkillScene))
+        {
+            await LoadBossSceneAsync(skillScene, $"https://{BossAttacksSceneHost}/", skillScene: true, keepView: sameModel, token);
+            _bossViewerModel = model;
+            _bossViewerSkillScene = skillScene;
+            Step("look scene");
+        }
+        else if (playback.SceneJson is null && (!sameModel || _bossViewerSkillScene is not null))
         {
             Status($"Preparing {viewerRequest.ObjectName} (the first time for a boss can take a minute or two)…");
             var progress = new Progress<ModelViewerProgress>(update => { if (!token.IsCancellationRequested) Status($"{update.Stage}: {update.Detail}…"); });
             var scene = await Task.Run(() => ModelViewerService().PrepareAsync(viewerRequest, progress, token), token);
             token.ThrowIfCancellationRequested();
             var baseUrl = $"https://{BossAttacksSceneHost}/{Uri.EscapeDataString(Path.GetFileName(scene.Directory))}/";
-            await LoadBossSceneAsync(JsonSerializer.Serialize(scene.Scene, ModelViewerSceneService.JsonOptions), baseUrl, skillScene: false, token);
+            await LoadBossSceneAsync(JsonSerializer.Serialize(scene.Scene, ModelViewerSceneService.JsonOptions), baseUrl, skillScene: false, keepView: false, token);
             _bossViewerModel = model;
             _bossViewerSkillScene = null;
             Step("model");
         }
-        var playback = await SkillPreview().PrepareAsync(viewerRequest, actionFile, skill, 0, null,
-            (text, fraction) => Dispatcher.InvokeAsync(() => { if (!token.IsCancellationRequested) Status(text, fraction); }),
-            token, stages, seconds);
+        var message = await Task.Run(() => JsonSerializer.Serialize(playback.Message, BossViewerJson), token);
         token.ThrowIfCancellationRequested();
-        Step("skill");
-        // The boss with its weapon and the parts its look adds replaces the bare mesh while attacks play.
-        if (playback.SceneJson is { } skillScene && skillScene != _bossViewerSkillScene)
-        {
-            await LoadBossSceneAsync(skillScene, $"https://{BossAttacksSceneHost}/", skillScene: true, token);
-            _bossViewerSkillScene = skillScene;
-            Step("look scene");
-        }
-        PostBossViewer(JsonSerializer.Serialize(playback.Message, BossViewerJson));
+        PostBossViewer(message);
         PostBossAttacks(new { type = "view3dReady", request });
         // How long each part took and what Arkive holds in memory, so a slow or heavy session can be read from the log.
         using var process = System.Diagnostics.Process.GetCurrentProcess();
@@ -299,11 +272,11 @@ public partial class MainWindow
     }
 
     // Hands the frame a scene and waits until it is on screen.
-    private async Task LoadBossSceneAsync(string sceneJson, string baseUrl, bool skillScene, CancellationToken token)
+    private async Task LoadBossSceneAsync(string sceneJson, string baseUrl, bool skillScene, bool keepView, CancellationToken token)
     {
         _bossViewerLoaded = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var theme = _effectiveAppearanceTheme.Equals("Light", StringComparison.OrdinalIgnoreCase) ? "light" : "dark";
-        PostBossViewer($"{{\"type\":\"load\",\"theme\":\"{theme}\",\"keepView\":{(skillScene ? "true" : "false")}," +
+        PostBossViewer($"{{\"type\":\"load\",\"theme\":\"{theme}\",\"keepView\":{(keepView ? "true" : "false")}," +
                        $"\"skillScene\":{(skillScene ? "true" : "false")},\"hasEdits\":false,\"remember\":false," +
                        $"\"baseUrl\":{JsonSerializer.Serialize(baseUrl)},\"scene\":{sceneJson}}}");
         await _bossViewerLoaded.Task.WaitAsync(TimeSpan.FromMinutes(5), token);

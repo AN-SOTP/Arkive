@@ -149,29 +149,15 @@ public sealed class ArkiveModEditSnapshot
         foreach (var texture in await workspaces.Textures.LoadAsync(cancellationToken).ConfigureAwait(false))
             edits.Add(From(texture));
         await Turn().ConfigureAwait(false);
-        foreach (var mesh in (await workspaces.SkeletalMeshEdits.LoadAsync(cancellationToken).ConfigureAwait(false)).Entries)
-        {
-            try
-            {
-                edits.Add(await FromAsync(mesh, cancellationToken).ConfigureAwait(false));
-            }
-            catch (Exception exception) when (exception is IOException or JsonException or InvalidDataException or
-                                                  UnauthorizedAccessException)
-            {
-            }
-        }
+        var skeletal = await workspaces.SkeletalMeshEdits.LoadAsync(cancellationToken).ConfigureAwait(false);
+        edits.AddRange(await WorkingRecordReader.ReadAllAsync<SkeletalMeshEditWorkspaceEntry, ArkiveModLocalEdit>(
+            skeletal.Entries, FromAsync, exception => exception is IOException or JsonException or InvalidDataException or
+                UnauthorizedAccessException, cancellationToken).ConfigureAwait(false));
         await Turn().ConfigureAwait(false);
-        foreach (var mesh in await workspaces.StaticMeshEdits.LoadAsync(cancellationToken).ConfigureAwait(false))
-        {
-            try
-            {
-                edits.Add(await FromAsync(mesh, cancellationToken).ConfigureAwait(false));
-            }
-            catch (Exception exception) when (exception is IOException or JsonException or InvalidDataException or
-                                                  NotSupportedException or UnauthorizedAccessException)
-            {
-            }
-        }
+        var statics = await workspaces.StaticMeshEdits.LoadAsync(cancellationToken).ConfigureAwait(false);
+        edits.AddRange(await WorkingRecordReader.ReadAllAsync<StaticMeshEditEntry, ArkiveModLocalEdit>(
+            statics, FromAsync, exception => exception is IOException or JsonException or InvalidDataException or
+                NotSupportedException or UnauthorizedAccessException, cancellationToken).ConfigureAwait(false));
         await Turn().ConfigureAwait(false);
         foreach (var material in await workspaces.MaterialEdits.LoadAsync(cancellationToken).ConfigureAwait(false))
             edits.Add(From(material));

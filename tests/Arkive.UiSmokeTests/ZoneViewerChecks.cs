@@ -256,6 +256,11 @@ internal static class ZoneViewerChecks
             Check(grid.SelectedItems.Count == 2 && grid.SelectedItems.Contains(mesh) && grid.SelectedItems.Contains(own),
                 "Clicking a piece of the 3D map did not select its mesh and material in the list.");
             var browser = Find<Microsoft.Web.WebView2.Wpf.WebView2>("MapBrowser");
+            var accent = ((System.Windows.Media.SolidColorBrush)Application.Current.FindResource("AccentBrush")).Color;
+            var actual = await browser.CoreWebView2.ExecuteScriptAsync(
+                "getComputedStyle(document.documentElement).getPropertyValue('--accent').trim()");
+            Check(JsonSerializer.Deserialize<string>(actual) == $"#{accent.R:x2}{accent.G:x2}{accent.B:x2}",
+                $"The map viewer did not inherit the banner accent: {actual} vs {accent}.");
             var highlighted = "";
             for (var attempt = 0; attempt < 100 && highlighted != "1"; attempt++)
             {

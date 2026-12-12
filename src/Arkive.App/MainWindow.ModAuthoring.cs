@@ -122,7 +122,7 @@ public partial class MainWindow : Window
             var id = selectId ?? _authoringDraft?.DraftId;
             AuthoringModComboBox.ItemsSource = choices;
             AuthoringModComboBox.SelectedItem = choices.FirstOrDefault(choice => choice.Id == id);
-            if (_authoringDraft is not null) await LoadAuthoringAssetsAsync(snapshot);
+            if (_authoringDraft is not null) await LoadAuthoringAssetsAsync(snapshot, library);
             UpdateAuthoringActions();
         }
         catch (Exception exception) when (ArkiveModApplyService.IsOperational(exception))
@@ -135,11 +135,12 @@ public partial class MainWindow : Window
     }
 
     /// <param name="snapshot">The working files just read by the caller, if nothing has changed them since.</param>
-    private async Task LoadAuthoringAssetsAsync(ArkiveModEditSnapshot? snapshot = null)
+    /// <param name="library">The library read for this refresh.</param>
+    private async Task LoadAuthoringAssetsAsync(ArkiveModEditSnapshot? snapshot = null, ArkiveModLibraryManifest? library = null)
     {
         if (_authoringDraft is null) { AuthoringAssetsGrid.ItemsSource = null; return; }
         snapshot ??= await ArkiveModEditSnapshot.LoadAsync(_arkiveModEdits);
-        var library = await _arkiveModLibrary.LoadAsync();
+        library ??= await _arkiveModLibrary.LoadAsync();
         var mod = _authoringDraft.ModId is null ? null : library.Find(_authoringDraft.ModId);
         var selectedIds = AuthoringAssetsGrid.SelectedItems.OfType<AuthoringAssetRow>()
             .Select(AuthoringRowKey).ToHashSet(StringComparer.OrdinalIgnoreCase);
