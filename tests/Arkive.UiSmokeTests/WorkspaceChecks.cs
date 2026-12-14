@@ -128,16 +128,23 @@ internal static class WorkspaceChecks
             $"{results.TranslatePoint(new Point(0, results.ActualHeight), panes).Y}px in {panes.ActualHeight}px.");
         var search = Control<TextBox>(window, "WorkshopSearchTextBox");
         var narrowWidth = search.ActualWidth;
+        var banner = Control<FrameworkElement>(window, "WorkspaceBanner");
+        Check(banner.ActualHeight == 86, $"Unexpected compact header height: {banner.ActualHeight}.");
         if (screenshots is not null) Capture(window, screenshots, "workshop-small.png");
         Check(results.ItemContainerGenerator.ContainerFromIndex(0) is DataGridRow first &&
               first.TranslatePoint(new Point(0, first.ActualHeight), results).Y <= results.ActualHeight + 1,
             "The first search result is cut off at minimum size.");
+        var client = (FrameworkElement)window.Content;
+        var minHeight = client.MinHeight;
+        // Keep the full-size layout under test even if Windows limits the outer window to a short desktop.
+        client.MinHeight = 900;
         window.Width = width;
         window.Height = height;
         await window.Dispatcher.InvokeAsync(() => { }, System.Windows.Threading.DispatcherPriority.ContextIdle);
         window.UpdateLayout();
         Check(search.ActualWidth > narrowWidth && search.ActualWidth > 220, "Workshop search did not grow with the window.");
-        Check(Control<FrameworkElement>(window, "WorkspaceBanner").ActualHeight == 116, "Unexpected full-size header height.");
+        Check(banner.ActualHeight == 116, $"Unexpected full-size header height: {banner.ActualHeight} at {client.ActualHeight}.");
+        client.MinHeight = minHeight;
         if (screenshots is not null) Capture(window, screenshots, "workshop.png");
         Console.WriteLine("PASS: opening an exact asset in Workshop and retaining both tables at minimum size");
     }
