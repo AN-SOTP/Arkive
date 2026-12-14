@@ -30,8 +30,12 @@ internal static class SoundFavouriteChecks
             var grid = Control<DataGrid>(window, "SoundResultsGrid");
             var toggle = Control<ToggleButton>(window, "SoundFavouritesOnlyToggle");
             var status = Control<TextBlock>(window, "SoundStatusText");
-            Control<TabControl>(window, "MainTabControl").SelectedItem = Control<TabItem>(window, "SoundsTab");
+            WorkspaceChecks.Open(window, "Explore");
+            var sounds = Control<Panel>(window, "WorkspacePages").Children.OfType<Button>().Single(b => b.Content as string == "Sounds");
+            sounds.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
             window.UpdateLayout();
+            Check(sounds.Tag as string == "Current" && Control<TabItem>(window, "SoundsTab").IsSelected,
+                "Explore did not open the Sounds page.");
             Check(toggle.Content as string == "★ Favourites Only" && toggle.IsChecked != true && toggle.IsVisible,
                 "The Sounds tab has no Favourites Only button, or it starts on.");
             Check(grid.Columns[0].Header as string == "★", "The sound list has no favourite column.");

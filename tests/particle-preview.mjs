@@ -1007,7 +1007,7 @@ globalThis.requestAnimationFrame = callback => { tick = callback; };
 globalThis.window = {};
 globalThis.document = { querySelector: () => null, documentElement: { classList: { contains: () => true } } };
 const { createSkillPreview, distributeSockets } = await import(new URL('skill-preview.js', viewer));
-const { bossCueAt, justGuardRoutes } = await import(new URL('boss-cues.js', viewer));
+const { bossCueAt, bossCueRoutes } = await import(new URL('boss-cues.js', viewer));
 {
   const move = { kind: 'move', start: .5, stages: [1, 2] };
   const warning = { kind: 'warning', start: 1, justGuard: true, modes: [1] };
@@ -1016,10 +1016,27 @@ const { bossCueAt, justGuardRoutes } = await import(new URL('boss-cues.js', view
     { duration: 2, events: [move] },
     { duration: 2, events: [{ ...move, stages: [1, -1] }, warning] }
   ] };
-  assert.deepEqual([...justGuardRoutes(attack, null)], [[1, [1, 1]]]);
-  assert.equal(justGuardRoutes(attack, 0).size, 0);
+  assert.deepEqual([...bossCueRoutes(attack, null).guard], [[1, [1, 1]]]);
+  assert.equal(bossCueRoutes(attack, 0).guard.size, 0);
   attack.stages[2].events[0].stages = [1];
-  assert.equal(justGuardRoutes(attack, 1).size, 0);
+  assert.equal(bossCueRoutes(attack, 1).guard.size, 0);
+}
+{
+  const counter = { kind: 'counter', start: .7, duration: .4 };
+  const attack = { variantStarts: [0, 1], stages: [
+    { duration: 1, events: [{ kind: 'move', start: .3, stages: [0] }, counter] },
+    { duration: 1, events: [{ kind: 'move', start: .5, stages: [2, 3] }] },
+    { duration: 1, events: [{ kind: 'warning', justGuard: true, modes: [4], start: .1 }] },
+    { duration: 1, events: [{ kind: 'move', start: .3, stages: [1, -1] }, counter] }
+  ] };
+  const routes = bossCueRoutes(attack, null);
+  assert.deepEqual([...routes.counter], [[1, [1, 1]]]);
+  assert.deepEqual([...routes.guard], [[1, [0]]]);
+  assert.deepEqual([...bossCueRoutes(attack, 0).counter], [[1, [1, 1]]]);
+  counter.start = 2;
+  assert.equal(bossCueRoutes(attack, null).counter.size, 0);
+  counter.start = .3;
+  assert.deepEqual([...bossCueRoutes(attack, null).counter], [[0, []], [1, [1]]]);
 }
 {
   const guard = { kind: 'warn', guard: true, time: 1, duration: 2, event: { modes: [1] } };

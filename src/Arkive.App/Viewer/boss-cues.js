@@ -1,6 +1,11 @@
-// Find a playable route to a warning, without assuming the server picks the first branch.
-export function justGuardRoutes(attack, mode) {
-  const routes = new Map();
+export function stageLength(stage, exit, target) {
+  const length = target != null && target >= 0 ? Math.min(exit.start, stage.duration || exit.start) : stage.duration || stage.visualEnd || 0;
+  return Math.max(length, 0.01);
+}
+
+// The same variant can put a counter and a Just Guard on mutually exclusive branches.
+export function bossCueRoutes(attack, mode) {
+  const routes = { guard: new Map(), counter: new Map() };
   for (const start of attack.variantStarts) {
     const queue = [{ index: start, choices: [] }];
     const seen = new Set([start]);
@@ -9,15 +14,14 @@ export function justGuardRoutes(attack, mode) {
       if (!stage || choices.length >= 80) continue;
       const exit = stage.events.find(event => event.kind === 'move');
       const options = exit?.stages ?? [];
-      const warning = stage.events.find(event => event.justGuard && event.start <= stage.duration + 1e-4 &&
-        (mode == null || !event.modes || event.modes.includes(mode)));
-      if (warning) {
-        const stay = options.indexOf(-1);
-        if (!options.length || warning.start <= exit.start + 1e-4 || stay >= 0) {
-          routes.set(start, options.length && warning.start > exit.start + 1e-4 ? [...choices, stay] : choices);
-          break;
-        }
+      for (const event of stage.events) {
+        const cue = event.kind === 'counter' ? routes.counter : event.justGuard ? routes.guard : null;
+        if (!cue || cue.has(start) || (mode != null && event.modes && !event.modes.includes(mode))) continue;
+        if (event.start <= stageLength(stage, exit, options[0]) + 1e-4) cue.set(start, choices);
+        else if (options.includes(-1) && event.start <= stageLength(stage, exit, -1) + 1e-4)
+          cue.set(start, [...choices, options.indexOf(-1)]);
       }
+      if (routes.guard.has(start) && routes.counter.has(start)) break;
       options.forEach((target, pick) => {
         if (target < 0 || seen.has(target)) return;
         seen.add(target);

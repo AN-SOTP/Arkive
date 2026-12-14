@@ -169,7 +169,7 @@ Use a trusted local folder, not the game's Packages directory. Avoid simultaneou
 
 ## GUI workflow
 
-Arkive has five workspaces. Use **Mods** to manage, apply and restore mods, **Workshop** to create and edit them, and **Explore** to browse the Asset Library, Characters & NPCs and Boss Attacks. **Customise** contains Tweaks, Login Screen, Fonts, Language and Sounds. **Tools** contains update safety, index status, diagnostics and specialist workflows. Press **Ctrl+K** to search Arkive from any workspace.
+Arkive has five workspaces. Use **Mods** to manage, apply and restore mods, **Workshop** to create and edit them, and **Explore** to browse the Asset Library, Characters & NPCs, Boss Attacks and Sounds. **Customise** contains Tweaks, Login Screen, Fonts and Language. **Tools** contains update safety, index status, diagnostics and specialist workflows. Press **Ctrl+K** to search Arkive from any workspace.
 
 ### Asset Library
 
@@ -272,7 +272,7 @@ Tweaks are newer and less tested than other mods: some read English text and onl
 
 **Boss Attacks** (Early Preview) shows a boss's attacks from the game's own data. Pick a boss (search by name or action file), then one of its attacks. The **2D map** draws, from above and to scale on a 1 m grid, where each hit lands around the boss (circles, rings, fans and rectangles), the ground warnings it shows first, the projectiles it places and the way its missiles fly; the timeline and list below say what happens when and where. **Play** runs the attack in time; click a row or a mark on the timeline to see that moment. A warning fills up until its hit lands, and the boss glows blue while it can be countered and yellow while a Just Guard warning shows, as in game. Attacks that split (on a new target, whether a hit lands, at random, towards where most players stand...) say so above the map: pick the way to follow at each split, including staying in a stage where the game allows it. Drag the bars between the lists, the view and the timeline to resize them.
 
-Choose **Just Guard warnings** in the attack filter or search for **Just Guard**. A yellow badge marks attacks with a reachable Just Guard warning in the selected mode. Opening one selects a path that shows the warning. Use **Variant** above the timeline to compare other versions of the same attack. The numbers follow file order, not difficulty. A warning shows the decal duration, not an exact input window.
+Choose **Counter windows** or **Just Guard warnings** in the attack filter, or search for **Counter** or **Just Guard**. Click a blue **Counter** or yellow **Just Guard** badge to open a path that shows that cue. An attack can have both on different branches. Use **Variant** above the timeline to compare other versions of the same attack. The numbers follow file order, not difficulty. A Just Guard warning shows the decal duration, not an exact input window.
 
 In **3D view**, open **Inspect VFX** to see each particle system's emitters, their materials and whether Arkive uses a game shader, an approximation or skips them. Select an emitter to see it alone, then choose **Show all emitters** to restore the full effect. This only changes the preview. When you seek, Arkive replays up to 15 seconds of particle history; very long effects can look different from continuous playback.
 

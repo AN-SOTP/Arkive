@@ -45,7 +45,10 @@ input[type="checkbox"], input[type="range"], progress { accent-color: var(--acce
 .row.selected .sub, .row.selected .count { color: color-mix(in srgb, var(--sel-text) 72%, transparent); }
 /* Whether an attack's own hits have a ground warning. */
 .tag { display: inline-block; padding: 0 5px; border: 1px solid currentColor; font-size: 10px; line-height: 14px; }
+button.tag { min-height: 0; }
+button.tag:hover:not(:disabled) { border-color: currentColor; filter: brightness(1.25); }
 .tag.guard { color: #ffd60a; background: #302600; }
+.tag.counter { color: #85bfff; background: #10253f; }
 .tag.none { color: #e5484d; } .tag.part { color: #ff8f3d; } .tag.modes { color: #c9a400; } .tag.full { color: var(--muted); }
 #warningFilter { width: 100%; }
 .badge { font-size: 11px; padding: 1px 6px; background: var(--sel); color: var(--sel-text); border-left: 2px solid var(--accent); vertical-align: middle; }

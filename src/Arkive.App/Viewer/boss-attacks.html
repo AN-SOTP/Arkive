@@ -16,8 +16,9 @@
     <div id="attackHeader" class="muted">Pick a boss to see its attacks.</div>
     <div id="status" class="muted" hidden></div>
     <input id="attackSearch" type="search" placeholder="Filter attacks" hidden />
-    <select id="warningFilter" hidden title="Which of an attack's own hits the game draws a ground warning for, read from the game data. What a projectile hits is not counted: the server places it.">
+    <select id="warningFilter" hidden title="Find playable counter windows and Just Guard warnings, or filter by the ground warnings for the boss's own hits. Projectile hits are not counted.">
       <option value="">All attacks</option>
+      <option value="counter">Counter windows</option>
       <option value="guard">Just Guard warnings</option>
       <option value="none">Hits with no ground warning</option>
       <option value="part">Some hits without a warning</option>

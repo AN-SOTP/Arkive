@@ -388,7 +388,7 @@ internal static class ParticlePreviewChecks
                 {"type":"attacks","actionFile":"test","attacks":[{"id":1,"name":"Test","title":"Test","hitCount":0,
                   "variantStarts":[0],"stages":[{"index":0,"name":"Open","duration":5,"visualEnd":8,"events":[]}]},
                   {"id":2,"name":"Wings","title":"Wings","hitCount":0,"variantStarts":[0,1],"stages":[
-                    {"index":0,"name":"First","duration":1,"events":[]},
+                    {"index":0,"name":"First","duration":1,"events":[{"kind":"counter","start":0.2,"duration":0.5}]},
                     {"index":1,"name":"Second","duration":2,"events":[{"kind":"warning","start":0.1,"duration":1,"justGuard":true,
                      "hit":{"id":12,"area":{"shape":"circle","range":100,"inner":0,"origin":0,"x":0,"y":0,"angle":0}}}]}]}]}
                 """);
@@ -418,6 +418,22 @@ internal static class ParticlePreviewChecks
                 document.querySelector('#paths [data-variant]').dispatchEvent(new Event('change', { bubbles:true }));
                 """);
             await Expect("!document.querySelector('#events').textContent.includes('Just Guard warning') && +document.getElementById('timeSlider').max === 1");
+            await page.ExecuteScriptAsync("""
+                document.getElementById('warningFilter').value = 'counter';
+                document.getElementById('warningFilter').dispatchEvent(new Event('change'));
+                document.querySelector('#attackList .row').click();
+                """);
+            await Expect("document.querySelectorAll('#attackList .row').length === 1 && !!document.querySelector('#attackList .counter') && document.querySelector('#events').textContent.includes('Counter window')");
+            await page.ExecuteScriptAsync("document.querySelector('#attackList .guard').click()");
+            await Expect("document.querySelector('#events').textContent.includes('Just Guard warning')");
+            await page.ExecuteScriptAsync("""
+                document.getElementById('warningFilter').value = '';
+                document.getElementById('attackSearch').value = 'Counter';
+                document.getElementById('attackSearch').dispatchEvent(new Event('input'));
+                document.querySelector('#attackList .counter').click();
+                """);
+            await Expect("document.querySelectorAll('#attackList .row').length === 1 && document.querySelector('#paths [data-variant]').value === '0' && document.querySelector('#events').textContent.includes('Counter window')");
+            Console.WriteLine("PASS: counter and Just Guard filters, search and badges select their own playable variants");
             Console.WriteLine("PASS: particle WebGL scene samplers, Boss Attacks isolation and native frame request");
         }
         finally { window.Close(); }

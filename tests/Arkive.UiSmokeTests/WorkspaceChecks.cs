@@ -49,6 +49,7 @@ internal static class WorkspaceChecks
         Check(grid.Columns.Count(c => c.Visibility == Visibility.Visible) == 4 && grid.Columns[1].Visibility == Visibility.Collapsed,
             "Returning from technical view lost the combined asset layout.");
         Check(Results(window, "diagnostics").Any(s => s.Contains("Tools") && s.Contains("Diagnostics")) &&
+              Results(window, "sounds").Any(s => s.StartsWith("Explore") && s.EndsWith("Sounds")) &&
               Results(window, "fixture_boss_sk").Any(s => s.StartsWith("Asset") && s.Contains("fixture_boss_sk")) &&
               Results(window, "missing asset").Any(s => s.Contains("Search the asset index")), "Global search lost a destination.");
         var linked = Control<CheckBox>(window, "LibraryLinkedOnlyCheckBox");

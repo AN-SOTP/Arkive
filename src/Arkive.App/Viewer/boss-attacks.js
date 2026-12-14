@@ -7,7 +7,7 @@
 // Game units: 100 = 1 m; X is the boss's forward, Y its right; angles turn clockwise seen from above.
 
 import { captureFrame } from './native-frame.js';
-import { bossCueAt, justGuardRoutes } from './boss-cues.js';
+import { bossCueAt, bossCueRoutes, stageLength } from './boss-cues.js';
 import { createNativePlayback } from './native-playback.js';
 
 const $ = (id) => document.getElementById(id);
@@ -16,7 +16,7 @@ const escapeHtml = (text) => String(text ?? '').replace(/[&<>"']/g, (c) => ({ '&
 const metres = (units) => `${+(units / 100).toFixed(2)} m`;
 
 const state = {
-  bosses: [], boss: null, attacks: [], projectiles: {}, attack: null, variant: 0, choices: {}, path: [], items: [], total: 0,
+  bosses: [], boss: null, attacks: [], projectiles: {}, attack: null, variant: 0, cue: null, choices: {}, path: [], items: [], total: 0,
   time: 0, playing: false, speed: 1, last: 0, tick: 0, selected: null,
   view: { scale: 0.1, panX: 0, panY: 0, fitted: false, extent: 1000, bounds: { minX: 0, maxX: 0, minY: 0, maxY: 0 } },
   mode: '2d',
@@ -87,7 +87,7 @@ window.chrome?.webview?.addEventListener('message', (event) => {
     case 'attacks':
       if (state.boss?.actionFile !== message.actionFile) return;
       state.attacks = message.attacks ?? [];
-      updateGuardRoutes();
+      updateCueRoutes();
       state.projectiles = message.projectiles ?? {};
       setStatus('');
       renderAttacks();
@@ -195,16 +195,28 @@ function warningState(attack) {
   return { kind: 'full', text: 'warned', tip: `Every one of its own hits has a ground warning${mode === null ? ', in every game mode' : where}.` };
 }
 
-function updateGuardRoutes() {
-  for (const attack of state.attacks) attack.guards = justGuardRoutes(attack, state.gameMode);
+const cueLabels = { guard: 'Just Guard', counter: 'Counter' };
+
+function updateCueRoutes() {
+  for (const attack of state.attacks) attack.routes = bossCueRoutes(attack, state.gameMode);
+}
+
+function searchCue(query) {
+  if (query === 'counter' || query === 'counters') return 'counter';
+  if (query === 'just guard') return 'guard';
+  return null;
 }
 
 function renderAttacks() {
   const query = $('attackSearch').value.trim().toLowerCase();
   const filter = $('warningFilter').value;
-  const shown = state.attacks.filter((attack) => (!query || attack.title.toLowerCase().includes(query) || attack.name.toLowerCase().includes(query) ||
-    String(attack.id).includes(query) || (attack.guards.size && 'just guard'.includes(query))) &&
-    (!filter || (filter === 'guard' ? attack.guards.size : warningState(attack)?.kind === filter)));
+  const cue = searchCue(query);
+  const shown = state.attacks.filter(attack => {
+    if (filter && (cueLabels[filter] ? !attack.routes[filter].size : warningState(attack)?.kind !== filter)) return false;
+    if (cue) return attack.routes[cue].size > 0;
+    return !query || attack.title.toLowerCase().includes(query) || attack.name.toLowerCase().includes(query) ||
+      String(attack.id).includes(query) || (attack.routes.guard.size && 'just guard'.includes(query));
+  });
   $('attackSearch').hidden = state.attacks.length === 0;
   $('warningFilter').hidden = state.attacks.length === 0;
   const unwarned = state.attacks.filter((attack) => ['none', 'part'].includes(warningState(attack)?.kind)).length;
@@ -213,12 +225,13 @@ function renderAttacks() {
     : `${state.boss?.name ?? 'This boss'} has no attacks in its action file.`;
   $('attackList').innerHTML = shown.map((attack) => {
     const warning = warningState(attack);
-    const guard = attack.guards.size ? '<span class="tag guard">Just Guard</span> ' : '';
+    const badges = Object.entries(cueLabels).filter(([kind]) => attack.routes[kind].size)
+      .map(([kind, label]) => `<button class="tag ${kind}" data-cue="${kind}" title="Show ${label} path">${label}</button> `).join('');
     return `
     <div class="row${attack === state.attack ? ' selected' : ''}" data-id="${attack.id}">
       <span class="count">${attack.hitCount} hit${attack.hitCount === 1 ? '' : 's'}</span>
       <div>${escapeHtml(attack.title)}</div>
-      <div class="sub">${guard}${warning ? `<span class="tag ${warning.kind}" title="${escapeHtml(warning.tip)}">${escapeHtml(warning.text)}</span> ` : ''}${escapeHtml(attack.name)} · ${attack.id}</div>
+      <div class="sub">${badges}${warning ? `<span class="tag ${warning.kind}" title="${escapeHtml(warning.tip)}">${escapeHtml(warning.text)}</span> ` : ''}${escapeHtml(attack.name)} · ${attack.id}</div>
     </div>`;
   }).join('') || '<div class="row muted">No attack matches.</div>';
 }
@@ -228,7 +241,7 @@ $('warningFilter').addEventListener('change', renderAttacks);
 $('modeSelect').addEventListener('change', () => {
   const value = $('modeSelect').value;
   state.gameMode = value === '' ? null : value === 'other' ? 'other' : Number(value);
-  updateGuardRoutes();
+  updateCueRoutes();
   renderAttacks();
   renderPaths();
   renderEvents();
@@ -242,11 +255,14 @@ const hidden = (item) => (item.kind === 'other' && !$('otherCheck').checked) || 
 $('attackList').addEventListener('click', (event) => {
   const row = event.target.closest('.row[data-id]');
   if (!row) return;
-  selectAttack(state.attacks.find((attack) => attack.id === Number(row.dataset.id)) ?? null);
+  const filter = $('warningFilter').value;
+  const cue = event.target.closest('[data-cue]')?.dataset.cue ??
+    (cueLabels[filter] ? filter : searchCue($('attackSearch').value.trim().toLowerCase()));
+  selectAttack(state.attacks.find((attack) => attack.id === Number(row.dataset.id)) ?? null, undefined, cue);
   for (const item of $('attackList').querySelectorAll('.row')) item.classList.toggle('selected', item === row);
 });
 
-function selectAttack(attack, variant = attack?.guards.keys().next().value ?? 0) {
+function selectAttack(attack, variant, cue) {
   if (!attack) {
     native.stop();
     view3d.request++;
@@ -257,8 +273,11 @@ function selectAttack(attack, variant = attack?.guards.keys().next().value ?? 0)
     showViewStatus('', null);
   }
   state.attack = attack;
-  state.variant = variant;
-  state.choices = { ...attack?.guards.get(variant) };
+  state.cue = cue ?? (attack?.routes.guard.size ? 'guard' : 'counter');
+  const preferred = attack?.routes[state.cue];
+  const alternate = state.cue === 'guard' ? attack?.routes.counter : attack?.routes.guard;
+  state.variant = variant ?? preferred?.keys().next().value ?? 0;
+  state.choices = { ...(preferred?.get(state.variant) ?? alternate?.get(state.variant)) };
   state.time = 0;
   state.selected = null;
   state.view.fitted = false;
@@ -315,8 +334,7 @@ function buildPath(attack) {
     const pick = options.length ? Math.min(state.choices[path.length] ?? 0, options.length - 1) : -1;
     const target = pick >= 0 ? options[pick] : null;
     // Moving on cuts the stage at the move's time; staying, or having nowhere to go, plays it out.
-    const length = target != null && target >= 0 ? Math.min(exit.start, stage.duration || exit.start) : stage.duration || stage.visualEnd || 0;
-    const step = { position: path.length, stage, start: time, end: time + Math.max(length, 0.01), exit, pick, next: target != null && target >= 0 ? target : null };
+    const step = { position: path.length, stage, start: time, end: time + stageLength(stage, exit, target), exit, pick, next: target != null && target >= 0 ? target : null };
     path.push(step);
     time = step.end;
     index = step.next;
@@ -351,8 +369,10 @@ function renderPaths() {
   }
   const parts = [];
   if (state.attack.variantStarts.length > 1) {
-    const options = state.attack.variantStarts.map((start, i) =>
-      `<option value="${start}"${start === state.variant ? ' selected' : ''}>Variant ${i + 1}${state.attack.guards.has(start) ? ' · Just Guard' : ''}</option>`);
+    const options = state.attack.variantStarts.map((start, i) => {
+      const labels = Object.entries(cueLabels).filter(([kind]) => state.attack.routes[kind].has(start)).map(([, label]) => label);
+      return `<option value="${start}"${start === state.variant ? ' selected' : ''}>${[`Variant ${i + 1}`, ...labels].join(' · ')}</option>`;
+    });
     parts.push(`<select aria-label="Attack variant" data-variant>${options.join('')}</select>`);
   }
   for (const step of state.path) {
@@ -375,7 +395,7 @@ function renderPaths() {
 
 $('paths').addEventListener('change', (event) => {
   if (event.target.matches('select[data-variant]')) {
-    selectAttack(state.attack, Number(event.target.value));
+    selectAttack(state.attack, Number(event.target.value), state.cue);
     return;
   }
   const select = event.target.closest('select[data-position]');
