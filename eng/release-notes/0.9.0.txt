@@ -1,0 +1,16 @@
+Arkive 0.9.0 reorganises the workbench and introduces Direct3D 11 previews for models, maps and effects.
+
+### Finding and editing mods
+
+- Five workspaces group related tasks: Mods, Workshop, Explore, Customise and Tools. Press Ctrl+K to jump to a tool or page.
+- The new layout gives more room to lists and inspectors. The selected header colours carry through to the viewers, and the three-dot action menus are easier to see.
+- Faster mod library loading and item searches, with less waiting when switching between tools.
+
+### 3D previews and Boss Attacks
+
+- Direct3D 11 draws supported game shaders, animated models and particle effects. Native particle simulation improves motion, trails, collisions and linked effects.
+- Compare lighting and reflections, preview supported bosses in their arenas, or use Inspect VFX to isolate an emitter and see how it is rendered.
+- Filter for Just Guard warnings and switch between attack variants. This brings back warnings that were missing from Phaetus An Kragma and other bosses.
+- Improved projectile effects, counter and Just Guard cues. Fixed attacks stopping in a casting pose before the release animation, including Thaemine the Lightqueller’s Att_Battle_4_02.
+
+Previews are reconstructions. Lighting, arena layouts, particle effects and attack branches can still differ from the game. WebGL remains available for compatibility.
