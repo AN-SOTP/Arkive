@@ -2,30 +2,29 @@
 
 **A Windows mod workbench for the Western/global Steam version of Lost Ark.**
 
-Arkive finds game assets, exports editable working files, validates changes, rebuilds protected Unreal Engine 3 packages, and applies or restores mods with hash-verified backups. Mods are shared as portable `.arkive` files. The project includes a WPF desktop application, a command-line interface and a reusable core library.
+Arkive lets you search Lost Ark’s game files by name, inspect models and effects in 3D, and share edits as portable `.arkive` mods. It validates your working files, rebuilds affected Unreal Engine 3 packages and keeps hash-verified backups for restoration. The project includes a Windows desktop app, a command-line interface and a reusable core library.
 
 Arkive is an **AGPL-3.0-only public preview**; the current version is on the [Releases](https://github.com/AN-SOTP/Arkive/releases/latest) page. This repository contains current source, tests, build infrastructure, dependency notices, GUI screenshots and application artwork/icon. No game packages, exported game assets, databases, mods, personal settings, credentials or historical development checkouts are distributed.
 
 **Using Arkive always carries inherent risk. Creating, sharing or using mods may result in account suspension or a permanent ban.** There is no guarantee against crashes, client repairs, incompatibility, data loss or account sanctions. Use a client you are authorized to access and keep independent backups.
 
-Mods contain or are derived from Lost Ark game data owned by its rights holders (Smilegate and Amazon Games), which Arkive does not license to anyone. Selling access to that data is commercial use of someone else's property, and anyone who does so carries that risk alone. Paywalled mods are not welcome in this project's issues, discussions or releases, and I request that no modifications made via Arkive are paywalled in any way, and are made publically
-available.
+Mods contain or are derived from Lost Ark game data owned by its rights holders (Smilegate and Amazon Games), which Arkive does not license to anyone. Selling access to that data is commercial use of someone else's property, and anyone who does so carries that risk alone. Paywalled mods are not welcome in this project's issues, discussions or releases, and I request that no modifications made via Arkive are paywalled in any way, and are made publicly available.
 
 Arkive operates on files **while the game, launcher and anti-cheat are closed**. It does not inject code, attach to the game process, disable anti-cheat or provide runtime hot-swapping. Closing those processes and passing Arkive's validation do not eliminate the risks above.
 
 ## Screenshots
 
-The actual desktop GUI. The library and mod screenshots use fictional demonstration data; the Asset Viewer, Zone Viewer, Recolour and Boss Attacks screenshots show game models, maps and attack data read from a locally installed client, and the Custom Outfit Mods pictures show a mod made with Arkive running in the game. None of them are installable mods, and the repository contains no game files or personal library data.
+The library and mod examples use fictional data. The 3D viewers, maps and login screens use a local game installation. The outfit photos show a custom mod in game. These are examples, not downloadable mods.
 
 ### Asset Library
 
-Search technical filenames and in-game names, then inspect an asset or its relationships.
+In **Explore → Asset library**, search by filename or in-game name. Select a result to inspect its details, open a preview or follow its relationships.
 
 ![Arkive asset library with demonstration search results](docs/screenshots/asset-library.png)
 
 ### Edit Mods
 
-Keep a named draft, edit its working assets and add individual assets or a mesh's complete dependency kit.
+In **Workshop → Edit mods**, search for assets alongside your draft. Add a single working file or prepare a mesh with its linked textures and materials.
 
 ![Arkive mod editor with demonstration working assets and asset search](docs/screenshots/edit-mods.png)
 
@@ -45,21 +44,21 @@ A full asset replacement mod made with custom assets: a new outfit mesh and its 
 
 ### Mod Library
 
-Enable mods, set priorities and review the effective asset selection before applying changes. Ctrl or Shift click several mods to turn them on or off, update or pack them together; right-click a mod to rename, update or delete it. After a game update, **Check after game update** says which mods are ready, and **Rebase mods** sets up the ones the update changed.
+In **Mods**, select a mod to see its assets, conflicts and apply plan. Here, Ember armour has priority 20 and overrides Violet armour at priority 5. Nothing changes in the game until you apply.
 
 ![Arkive mod library with demonstration priorities and asset details](docs/screenshots/mod-library.png)
 
 ### Asset Viewer
 
-Every LOD from Arkive's own decoder, coloured by the game's own compiled shaders, including glow and effect materials.
+Open a mesh to inspect its materials and animation. Here, Thaemine, Master of Darkness is displayed using **Game shader** with [Direct3D 11](#3d-viewers-and-direct3d-11) enabled.
 
-![Arkive Asset Viewer showing Thaemine, Conqueror of Stars, with the game's shaders and blue glow](docs/screenshots/model-viewer-thaemine.png)
+![Thaemine, Master of Darkness in the D3D11 Asset Viewer with blue emissive armour](docs/screenshots/model-viewer-thaemine.png)
 
-**Preview with edits** shows a mod's working files on top of the original asset and refreshes when they are saved (below shows a recoloured wing texture for Kazeros and changed hair colour for Serca).
+Use **Preview with edits** to compare your working files with the original. Below, the same model and camera show Death Incarnate Kazeros’s original golden wings and a violet glow from one material edit. Toggle **Your edits** with **E** to switch between them.
 
-![Arkive Asset Viewer showing Death Incarnate Kazeros with glowing effect wings](docs/screenshots/model-viewer-kazeros.png)
+![Death Incarnate Kazeros with the original golden wings and the Lighting panel open](docs/screenshots/model-viewer-kazeros.png)
 
-![Arkive Asset Viewer showing a mesh with a mod's edited material values and texture](docs/screenshots/model-viewer-edits.png)
+![The same model with Your edits enabled and the wing glow changed to violet](docs/screenshots/model-viewer-edits.png)
 
 ### Zone Viewer
 
@@ -67,15 +66,15 @@ Search a zone's name to open its map. Every part is grouped (terrain, sky, fog, 
 
 ![Arkive Zone Viewer listing Final Day's terrain parts, which maps share each one, and a terrain material's colour settings](docs/screenshots/zone-viewer-parts.png)
 
-**Export Zone Kit…** (Early Preview) saves everything a map uses into one folder: its 3D scene as glTF with terrain, lights and cube maps, every texture once, the characters it sets with their animations, effect data for rebuilding effects by hand, cutscenes, sound sets and videos. A list of every file, and of anything left out with the reason, is saved with it. The Sounds tab's **Export Set…** and the Asset Library's **Export Effect Data…** and **Export Animations…** save single parts.
+**Export Zone Kit…** (Early Preview) saves everything a map uses into one folder: its 3D scene as glTF with terrain, lights and cube maps, every texture once, the characters it sets with their animations, effect data for rebuilding effects by hand, cutscenes, sound sets and videos. A list of every file, and of anything left out with the reason, is saved with it. **Explore → Sounds** has **Export Set…** and the Asset Library has **Export Effect Data…** and **Export Animations…** for individual exports.
 
 ![Arkive Export Zone Kit window with its choices for a demonstration map](docs/screenshots/zone-kit-export.png)
 
 ### Recolour
 
-Recolour every selected picture, material and effect of a mod at once with one colour choice and a live before-and-after preview. Two-tone repaints in a main colour and puts a highlight colour on the lightest details and glows (here: Archdemon Kazeros in white with gold).
+Preview a colour change before writing it to your mod’s working files. Here, **Two-tone** gives six textures a blue base and gold highlights. Each pair shows the original on the left and the preview on the right.
 
-![Arkive Recolour window previewing Archdemon Kazeros's pictures and material colours in white with gold highlights](docs/screenshots/recolour.png)
+![Recolour preview of six Death Incarnate Kazeros textures with blue and gold highlights](docs/screenshots/recolour.png)
 
 ### Skill preview
 
@@ -90,16 +89,17 @@ Player classes, bosses and other NPCs play their skills from the game's own skil
 
 ### Boss Attacks (Early Preview)
 
-Where and when a boss's attacks hit, read from the game's own data: every hit area to scale on a map, a timeline of what happens when, the ground warnings the game draws first and which game modes show them. The 3D view plays the same attack on the boss, with its effects and the same areas on the ground.
+**Explore → Boss attacks** shows where a hit lands and when its warning appears. The 2D map below shows Belgardin’s forked attack. The two 3D frames show separate cues in the same variant of attack No. 15.
 
-| | |
+![Belgardin's two fan-shaped ground warnings on the 2D map with a timeline of the attack](docs/screenshots/boss-attacks-map.png)
+
+| Counter window | Just Guard warning |
 |---|---|
-| ![Arkive Boss Attacks tab with an attack's two fan-shaped ground warnings on the 2D map, its timeline and its list of hits](docs/screenshots/boss-attacks-map.png) | ![Arkive Boss Attacks tab in its 3D view: a boss holding a glowing sword over a yellow Just Guard warning on the ground](docs/screenshots/boss-attacks-3d.png) |
-| **2D map** | **3D view** |
+| ![Belgardin highlighted blue during a Counter window](docs/screenshots/boss-attacks-3d.png) | ![Belgardin highlighted yellow during a Just Guard warning](docs/screenshots/boss-guard.png) |
 
 ### Tweaks (WIP)
 
-Small changes to the game's own windows: extra information, extra buttons and quicker steps. Install them from Arkive's **Tweaks** tab, then switch each one on or off and change its options in game from the **Arkive Tweaks** menu.
+Small changes to the game's own windows: extra information, extra buttons and quicker steps. Install them from **Customise → Tweaks**, then switch each one on or off and change its options in game from the **Arkive Tweaks** menu.
 
 ![Arkive Tweaks tab with Install All Tweaks, Faster Launch and the list of tweaks](docs/screenshots/tweaks.png)
 
@@ -123,6 +123,8 @@ https://github.com/user-attachments/assets/81b639c8-ce7a-41b1-869f-009deb6645c7
 
 - [Install and first run](#install-and-first-run)
 - [GUI workflow](#gui-workflow)
+- [3D viewers and Direct3D 11](#3d-viewers-and-direct3d-11)
+- [Boss Attacks](#boss-attacks)
 - [Game names and metadata](#game-names-and-metadata)
 - [CLI workflow](#cli-workflow)
 - [How it works](#how-it-works)
@@ -140,15 +142,16 @@ https://github.com/user-attachments/assets/81b639c8-ce7a-41b1-869f-009deb6645c7
 - Windows 11 is recommended, 64-bit x64-compatible. The installer allows Windows 10 1809+, but .NET/OS support depends on edition and lifecycle; see [Microsoft's supported OS list](https://github.com/dotnet/core/blob/main/release-notes/10.0/supported-os.md). Older Windows and Windows on ARM are not verified Arkive targets.
 - A Western/global Steam Lost Ark installation; write access to its Packages folder when applying/restoring mods.
 - Space for exports, decoded packages, staged builds and original backups. A large kit can use several times its source package size.
+- The 3D viewers require the Microsoft Edge WebView2 Runtime, even when Direct3D 11 renders the scene. Hardware acceleration is recommended for complex effects and arenas.
 
 ### Installer
 
 1. Download the latest `Arkive-Setup-X.Y.Z-win-x64.exe` from [Releases](https://github.com/AN-SOTP/Arkive/releases/latest). Optionally compare `Get-FileHash -Algorithm SHA256 PATH` with the release's `.sha256` file.
 2. Close running Arkive instances, run the installer and choose destination/shortcut options.
-3. In **Asset library → Library setup**, select your client's `EFGame\ReleasePC\Packages` directory and choose **Build / update index**. Source packages are read, never renamed.
-4. Choose **Build game DB**, select `EFGame\data2.lpk`, and wait for the mapping to load. Technical and in-game-name searches are now available.
+3. Open **Explore → Library setup** (or **Asset library → Index settings**), select your client’s `EFGame\ReleasePC\Packages` folder and choose **Build / update index**. The indexer reads packages without renaming them.
+4. Arkive builds the in-game name mapping when a page first needs it. To build it manually or choose a different language, select **Build game DB** and point it to `EFGame\data2.lpk`. See [Game names and metadata](#game-names-and-metadata).
 
-The per-user installer needs no administrator access and installs to `%LOCALAPPDATA%\Programs\Arkive`. It brings its own tested copies of everything it needs (the .NET runtime, UModel, Crunch, SDL and SQLite), installed privately beside Arkive, so no separate .NET, Visual Studio, Python or QuickBMS install is needed, even offline. Upgrades keep the separate data folder.
+The per-user installer needs no administrator access and installs to `%LOCALAPPDATA%\Programs\Arkive`. It includes the .NET runtime, UModel, Crunch, SDL and SQLite. You don’t need Visual Studio, Python or QuickBMS to use the installed app. Upgrades keep the separate data folder.
 
 The preview installer is **not Authenticode-signed**. Windows may show an unknown-publisher/SmartScreen warning. Verify trusted source and hashes; hashes are not publisher signatures.
 
@@ -169,7 +172,15 @@ Use a trusted local folder, not the game's Packages directory. Avoid simultaneou
 
 ## GUI workflow
 
-Arkive has five workspaces. Use **Mods** to manage, apply and restore mods, **Workshop** to create and edit them, and **Explore** to browse the Asset Library, Characters & NPCs, Boss Attacks and Sounds. **Customise** contains Tweaks, Login Screen, Fonts and Language. **Tools** contains update safety, index status, diagnostics and specialist workflows. Press **Ctrl+K** to search Arkive from any workspace.
+Press **Ctrl+K** to find a tool, mod or asset from any workspace. Use the picture button in the header to change the artwork and accent colour.
+
+| Workspace | Start here to… |
+| --- | --- |
+| **Mods** | Import and enable mods, resolve conflicts, preview changes or restore the game. |
+| **Workshop** | Create and edit mods, adjust proportions, swap outfits or work with materials and meshes. |
+| **Explore** | Search assets, characters and NPCs, inspect boss attacks or browse sounds. |
+| **Customise** | Change the login screen, fonts or language and manage interface tweaks. |
+| **Tools** | Check index status, review game updates, run diagnostics or manage package projects. |
 
 ### Asset Library
 
@@ -177,24 +188,24 @@ Search **All names and filenames** by package filename, object, class or in-game
 
 An in-game name leads to what the game really draws for that item, NPC or prop: its mesh and the textures named after it, its materials and its effects, read from the game's own look files. So crafted (Skin Crafting) outfits, armour and chest pieces, weapons, vehicles and a boss's separate parts are found by name as well as shop outfits, including pieces whose mesh is shared between colours or whose materials belong to another class.
 
-The index is resumable and keeps itself up to date: each time the Asset Library is opened, Arkive lists again the packages a game update or applied mods changed, and forgets packages the game removed. It waits while Lost Ark is running, and leaves a first or near-complete listing (many minutes) for **Build/update index**.
+The index is resumable and keeps itself up to date: each time the Asset Library is opened, Arkive lists again the packages a game update or applied mods changed, and forgets packages the game removed. It waits while Lost Ark is running, and leaves a first or near-complete listing (many minutes) for **Build / update index**.
 
 **Preview** (or double-click a mesh) opens the Arkive Asset Viewer:
 
 - Every LOD of skeletal and static meshes from Arkive's own decoder, with LOD and UV switching, wireframe, normals, skeleton and sockets, UV layout, material IDs, vertex colours, texture channels and screenshots. PgUp/PgDn steps through the results.
-- Materials run **the game's own compiled shaders**, so packed masks (such as two-tone hair), glow and effect materials look as they do in game. Colour recipes and UModel's stored textures stay available for comparison, and **Export colours** saves each material's colours as textures. The first preview indexes the game's shaders once (about 30 seconds).
+- Select **Game shader** under **Colours** to preview supported materials, including packed masks, glow and transparency. Compare with colour recipes or stored textures, or use **Export colours** to save the colours as textures. The first preview can take longer while Arkive indexes the game’s shaders.
 - **Animation** plays the character's own animations (idles, emotes, dances, walking and running), so clipping shows in motion. **Lighting**, **Game environment** and **Sky** light the model with the game's own environment maps and skies, with a sun you can aim and recolour and a few presets.
 - **Preview with edits** shows a mod's edited mesh, pictures and material values on the clean asset and refreshes when they are saved; **Your edits** (E) switches back to the original. The view also refreshes when a package it reads changes, for example after Apply.
-- The viewer needs the Microsoft Edge WebView2 Runtime, which ships with Windows 10 and 11.
+- For renderer controls, fallback modes and performance information, see [3D viewers and Direct3D 11](#3d-viewers-and-direct3d-11).
 
-**Skills** (a tab of the Asset Viewer) plays a class's or an NPC's skills from the game's own action files: each stage's animation, the weapon in hand and every effect at its time, socket and size, drawn with the game's effect shaders. Open a boss model such as Kazeros's `MN_CNCS_00_SK` to list the skills of every NPC that uses it. Tripods and alternative effect sets are listed separately, and skills play at 0.1× to 1× speed. NPC skills have no names in the game's text, so they are listed by the developers' (Korean) names.
+**Skills** (a tab of the Asset Viewer) plays a class's or an NPC's skills from the game's own action files: each stage's animation, equipment and supported effects with their timing, attachments and scale. Open a boss model such as Kazeros's `MN_CNCS_00_SK` to list the skills of every NPC that uses it. Tripods and alternative effect sets are listed separately, and skills play at 0.1× to 1× speed. NPC skills have no names in the game's text, so they are listed by the developers' (Korean) names.
 
 **Zone names** are searches too: type Final Day and a map card appears above the results, and results name the maps an asset is used in. Map cards and map results are left out when a class filter is set or the asset type is one maps do not hold. **Open in Zone Viewer** lists the map's parts by kind (terrain, sky, fog, lighting and colour grading, effects, characters, meshes, materials, textures), each marked **Only this map** or **Shared with N other maps**, with **Recolour and add to mod**, **Add selected to mod** and **Export selected…**. Its **3D Map (Early Preview)** tab draws the whole map with its baked lighting, fog and colour grading; it is very rough, and many areas will not look as they do in game.
 
 ### Create
 
-1. In **Create Mod**, enter a name and optional version, author and description. **Create Mod** saves a draft and opens **Edit Mods**; no game files change.
-2. Expand **Add assets**, search and select results. **Add asset only** prepares one editable GLB, PNG/DDS or material project. **Add mesh + textures/materials** prepares a skeletal mesh with every texture and material it uses. References start excluded; tick **Include** only for assets your mod should replace. Where a package holds two same-named textures or materials, the working list shows their group so they can be told apart.
+1. Choose **Workshop → Create mod** or **New mod** in the Mods workspace. Enter a name and optional version, author and description. **Create mod** saves a draft and opens **Edit mods** without changing the game.
+2. Expand **Add assets**, search and select results. **Add asset only** prepares one editable GLB, PNG/DDS or material project. **Add mesh + textures/materials** prepares a skeletal mesh with every texture and material it uses. References start excluded; tick **Include** only for assets your mod should replace. Where a package holds two same-named textures or materials, the working list shows their group so they can be told apart. You can also select an asset in **Explore → Asset library** and use **Add asset only** or **Add mesh + linked assets** in its inspector.
 3. **Preview original** opens meshes in the Asset Viewer and textures and materials in UModel. Extraction shows its progress and can be cancelled.
 4. Select a working asset and use **Open edited file**, **Working folder**, **Replace file**, **Compare with original** or **Edit material**. When a working mesh is saved again (for example from Blender), Edit Mods checks it as soon as you come back to Arkive: a mesh that would be refused shows **Fails mesh check** and lists each problem with what to do.
 5. **Save mod** validates the included edits and writes a `.arkive` file. New mods start disabled; saving is not installing.
@@ -203,7 +214,7 @@ The index is resumable and keeps itself up to date: each time the Asset Library 
 
 ### Edit
 
-Choose **Mods → Edit mod**, or use the **Edit Mods** selector. Missing working copies are prepared against a verified clean client (from verified backups when a mod is installed), and existing working edits are kept. Edit, save, then preview or apply with the game closed.
+Choose **Mods → Edit mod**, or use the mod selector in **Workshop → Edit mods**. Missing working copies are prepared against a verified clean client (from verified backups when a mod is installed), and existing working edits are kept. Edit, save, then preview or apply with the game closed.
 
 **Recolour…** recolours every selected picture, material and effect at once (all of them when nothing is selected), with a live before-and-after preview. **Tint** keeps each colour's shading and takes the new hue; **Two-tone** repaints in a main colour and puts a highlight colour on the lightest details and glows. You can limit it to one colour range or the light areas, and **Lighten** lifts surfaces a material dims on purpose. Pictures start from the game's colours, so trying again replaces the last recolour, unless you changed them elsewhere. In the Asset Viewer's **Skills** panel, **Recolour this model and its effects…** adds a boss's or class's pictures, materials and skill effects to a mod and opens Recolour on them.
 
@@ -211,7 +222,7 @@ Ctrl-click toggles rows, Shift-click selects a range and Ctrl+A selects every ro
 
 ### Simple Upscale
 
-**Simple Upscale** reshapes player bodies and outfits, and the NPCs Brelshaza, Echidna, Nineveh, Serca and Beatrice, without Blender. Search for an outfit piece and choose **Open in proportion editor** (tick **Open the whole outfit** for its other pieces too). Sliders cover the arms and neck, breasts or chest, waist and belly, hips and buttocks (including height), and legs; the model changes as you move them. **Save as mod** saves a new mod with each piece reshaped.
+**Workshop → Simple upscale** reshapes player bodies and outfits, and the NPCs Brelshaza, Echidna, Nineveh, Serca and Beatrice, without Blender. Search for an outfit piece and choose **Open in proportion editor** (tick **Open the whole outfit** for its other pieces too). Sliders cover the arms and neck, breasts or chest, waist and belly, hips and buttocks (including height), and legs; the model changes as you move them. **Save as mod** saves a new mod with each piece reshaped.
 
 - Each area is found from the bones that move it, so tight clothing and the body under it change together and an outfit's pieces keep meeting at their seams. Every class of a base body shares its tuning.
 - **Loose clothing follows the body** and **Hair follows the body** (on by default) move skirts, capes, sashes and hair with the body so it does not grow through them.
@@ -223,7 +234,7 @@ Ctrl-click toggles rows, Shift-click selects a range and Ctrl+A selects every ro
 
 ### Outfit Swap
 
-**Outfit Swap** puts any player outfit in place of another, on any body: for example an Assassin's anniversary outfit worn as a Slayer's class skin. Search on the left for the outfit to wear and on the right for the one it replaces, by in-game or object name. The class box above each list shows one class's own skins and its body's outfits. Select one of each and choose **Preview swap…**; right-click an outfit to open it alone in the Asset Viewer.
+**Workshop → Outfit swap** puts any player outfit in place of another, on any body: for example an Assassin's anniversary outfit worn as a Slayer's class skin. Search on the left for the outfit to wear and on the right for the one it replaces, by in-game or object name. The class box above each list shows one class's own skins and its body's outfits. Select one of each and choose **Preview swap…**; right-click an outfit to open it alone in the Asset Viewer.
 
 - The outfit is moved onto the other body's skeleton and given that body's shape, learned from costumes the game makes for both bodies. The first swap between two bodies learns this (about a minute); later swaps reuse it.
 - Cloth that would end up inside the new body is pushed back out. Bare skin takes the new body's shape, skin picture and layout so it matches the head and skin tone, and bare hands are the new body's own. Feet and shoes keep their shape, see-through cloth stays see-through, and panels hanging at the back follow the back rather than the arms.
@@ -241,23 +252,23 @@ Ctrl-click toggles rows, Shift-click selects a range and Ctrl+A selects every ro
 
 ### Sounds
 
-**Sounds** plays the game's sound effects, voices and music and replaces clips with your own audio. Search by a sound's name: the names are the developers' own (bgm for music, vox for voices, Korean boss names such as kazeroth for Kazeros; some bosses are translated for you). Right-click a sound and choose **Add to Favourites** to mark it, and switch on **Favourites Only** to list just your favourites.
+Open **Explore → Sounds** (**Customise → Sounds** in 0.9.0) to play the game's sound effects, voices and music and replace clips with your own audio. Search by a sound's name: the names are the developers' own (bgm for music, vox for voices, Korean boss names such as kazeroth for Kazeros; some bosses are translated for you). Right-click a sound and choose **Add to Favourites** to mark it, and switch on **Favourites Only** to list just your favourites.
 
 **Listen and replace** (or a double-click) opens the sound's clips with playback controls. **Replace with audio file** takes a .wav, .mp3, .ogg, .flac, .m4a or .wma file and writes it into the game's audio files (close Lost Ark first). For music, **Fit sound bank to new length** (on by default) changes the song's timing in the sound bank so a longer or shorter file plays through and loops; without it, a longer file is cut with a fade and a shorter one ends in silence. **Restore original** and **Restore all sounds** put the game's audio back byte for byte. A game update or a Steam file check puts the originals back; the clip then says so.
 
 ### Login Screen
 
-**Login Screen** brings back the screen of an earlier update (Eclipse, Kazeros, Kurzan, Vern, Voldis, Elgacia, Papunika and more) behind the login and server select menus, with its own music and ambience. Pick a tile and **Use this screen**: Arkive writes that video over the current screen's file and points the screen's music at the chosen one's. **Back to the game's own** puts everything back byte for byte. It shows the next time Lost Ark starts, and a game update replaces it. Faton's video is in a format Arkive cannot read yet.
+**Customise → Login screen** brings back the screen of an earlier update (Eclipse, Kazeros, Kurzan, Vern, Voldis, Elgacia, Papunika and more) behind the login and server select menus, with its own music and ambience. Pick a tile and **Use this screen**: Arkive writes that video over the current screen's file and points the screen's music at the chosen one's. **Back to the game's own** puts everything back byte for byte. It shows the next time Lost Ark starts, and a game update replaces it. Faton's video is in a format Arkive cannot read yet.
 
-![Arkive Login Screen tab with a picture of each earlier login screen, Eclipse in use in place of the game's own Act 1 ending](docs/screenshots/login-screen.png)
+![Login screen gallery with Eclipse selected and Act 1 ending still in use](docs/screenshots/login-screen.png)
 
 ### Language
 
-**Language** shows the game's text in Spanish, French or German, which `data2.lpk` still holds even where the game removed them. Arkive writes the chosen language's lines over the English ones; untranslated lines stay in English, and French and German stopped getting new translations when they were removed. Each tile shows how much is translated. Arkive keeps a copy of every translation, so a language the game later drops can still be used. Voices are not changed. **Back to English** puts `data2.lpk` back byte for byte.
+**Customise → Language** shows the game's text in Spanish, French or German, which `data2.lpk` still holds even where the game removed them. Arkive writes the chosen language's lines over the English ones; untranslated lines stay in English, and French and German stopped getting new translations when they were removed. Each tile shows how much is translated. Arkive keeps a copy of every translation, so a language the game later drops can still be used. Voices are not changed. **Back to English** puts `data2.lpk` back byte for byte.
 
 ### Tweaks
 
-**Tweaks** (Early Preview) changes the game's own interface code to add information, buttons and shortcuts. **Install All Tweaks** builds them into the game's interface files from clean copies and installs them like a mod; **Remove All Tweaks** puts those files back. **Faster Launch**, which skips the publisher logos and seizure warning, is installed on its own. Close Lost Ark before installing or removing.
+**Customise → Tweaks** (Early Preview) changes the game's own interface code to add information, buttons and shortcuts. **Install All Tweaks** builds them into the game's interface files from clean copies and installs them like a mod; **Remove All Tweaks** puts those files back. **Faster Launch**, which skips the publisher logos and seizure warning, is installed on its own. Close Lost Ark before installing or removing.
 
 In game, press Esc and choose **Arkive Tweaks** at the bottom of the menu: tick a tweak to turn it on, untick it to turn it off, and change its options there. Keep Arkive running while you play so those choices are kept for next time.
 
@@ -268,17 +279,35 @@ In game, press Esc and choose **Arkive Tweaks** at the bottom of the menu: tick 
 
 Tweaks are newer and less tested than other mods: some read English text and only work on an English client, and a game update can stop one working until Arkive is updated. See [Limitations and known issues](#limitations-and-known-issues).
 
+### 3D viewers and Direct3D 11
+
+Arkive uses **D3D11** by default when available in the Asset Viewer, skill previews, Boss Attacks, the particle and proportion editors, Outfit Swap and the 3D map. The Windows desktop app still uses WebView2 for controls, scene setup, poses and displaying frames.
+
+1. Open a mesh in **Explore → Asset library** and choose **Game shader** under **Colours**. This controls how materials are shaded. **D3D11** controls which renderer draws them.
+2. Open **Lighting** to compare the same model under different lights. The **Studio** preset is useful for judging edits without the map’s lighting. For a raid location, use **Explore → Boss attacks → 3D view → Arena** where available.
+3. Hover over **D3D11** to see the active backend. **Hardware** uses your GPU; **WARP** is a software fallback and can be slower. Toggle **D3D11** off to compare with WebGL.
+
+**Native scene** means Direct3D draws the model and effects. **Hybrid** uses WebGL colour and depth for the scene and Direct3D for supported effects. Unsupported materials can use a colour recipe or stored textures. A matching game shader does not guarantee that lighting, reflections or glow will match the game.
+
+The first preview can take longer while Arkive indexes shaders and uploads textures. Switching attacks on the same model reuses its native shaders and textures. Seeking through long effects can be slower than playback because the simulation has to rebuild particle history.
+
+Model screenshots with transparency and colour, surface and lit texture exports also use Direct3D when available. In the particle editor, moving a slider updates the working preview, then rebuilds the native preview when you stop dragging. This does not save or apply your edit.
+
 ### Boss Attacks
 
-**Boss Attacks** (Early Preview) shows a boss's attacks from the game's own data. Pick a boss (search by name or action file), then one of its attacks. The **2D map** draws, from above and to scale on a 1 m grid, where each hit lands around the boss (circles, rings, fans and rectangles), the ground warnings it shows first, the projectiles it places and the way its missiles fly; the timeline and list below say what happens when and where. **Play** runs the attack in time; click a row or a mark on the timeline to see that moment. A warning fills up until its hit lands, and the boss glows blue while it can be countered and yellow while a Just Guard warning shows, as in game. Attacks that split (on a new target, whether a hit lands, at random, towards where most players stand...) say so above the map: pick the way to follow at each split, including staying in a stage where the game allows it. Drag the bars between the lists, the view and the timeline to resize them.
+**Explore → Boss attacks** (Early Preview) shows a boss's attacks from the game's own data. Pick a boss (search by name or action file), then one of its attacks. The **2D map** draws, from above and to scale on a 1 m grid, where each hit lands around the boss (circles, rings, fans and rectangles), the ground warnings it shows first, the projectiles it places and the way its missiles fly; the timeline and list below say what happens when and where. **Play** runs the attack in time; click a row or a mark on the timeline to see that moment. A warning fills up until its hit lands, and the boss glows blue while it can be countered and yellow while a Just Guard warning shows, as a preview cue. Attacks that split (on a new target, whether a hit lands, at random, towards where most players stand...) say so above the map: pick the way to follow at each split, including staying in a stage where the game allows it. Drag the bars between the lists, the view and the timeline to resize them.
 
-Choose **Counter windows** or **Just Guard warnings** in the attack filter, or search for **Counter** or **Just Guard**. Click a blue **Counter** or yellow **Just Guard** badge to open a path that shows that cue. An attack can have both on different branches. Use **Variant** above the timeline to compare other versions of the same attack. The numbers follow file order, not difficulty. A Just Guard warning shows the decal duration, not an exact input window.
+Filter the attack list by **Just Guard warnings** or, in 0.9.1, **Counter windows**. You can also search for **Just Guard** or **Counter**. Click the yellow **Just Guard** or blue **Counter** badge to open a path that includes that cue. If an attack has both, they can occur on different branches. Use **Variant** above the timeline to compare versions. The numbers follow file order, not difficulty. A Just Guard warning shows how long the decal lasts, not the exact input window.
+
+Each attack in the list says whether the game draws a ground warning for the hits the boss deals itself: **no warning**, some of them, all of them, or all of them but only in some game modes. The list under the search box filters on that, and the event list says it hit by hit. A warning in the game's data can carry a list of the game modes (difficulties) it shows in: a boss's ordinary attacks are often warned in Normal and Solo / Matchmaking only. **as in** next to **Warnings** picks a mode, and the map, the timeline, the 3D view and the tags then show the attacks as that mode draws them. The files number the modes without naming them: Normal (0), Hard (1) and Solo (4) are matched from what the game shows, and Nightmare, whose number is not known, is drawn as a mode no list names. What a projectile hits is not counted, since the server places it and its own effect is its warning.
+
+**3D view** swaps the map for the boss itself, with everything else in place: it plays the attack's animations and effects along the same path and time, with the same hit areas and warnings on the ground, and you can turn, move and zoom the camera. The boss keeps the place and facing each stage's animation leaves it in, its hit areas appear around where it then stands, and the camera goes with it; turns the game makes towards a target are not in the files, so a boss that turns round between charges keeps going one way here. The first time for a boss it prepares the model, which can take a minute or two.
+
+The preview also plays timed ground effects and projectile launch, flight and impact effects where the client supplies them. Flight and impact timing are approximate: Arkive cannot replay server targeting or collisions, so multiple shots can overlap. Some lights, distortion and full-screen effects are missing or look different in the preview.
+
+The game names attacks only in Korean for its developers; Arkive shows those names and an English reading of them, word by word. Shapes, sizes and times come straight from the game's data. Which attack a boss picks, in what order and at what health is decided by the server and is not in the game files. Hits the server places on a player or at a spot it picks are drawn around the boss and marked; grenades and homing projectiles are listed without a path. The first use keeps a copy of the game's hit table (about 50 MB) in Arkive's cache.
 
 In **3D view**, open **Inspect VFX** to see each particle system's emitters, their materials and whether Arkive uses a game shader, an approximation or skips them. Select an emitter to see it alone, then choose **Show all emitters** to restore the full effect. This only changes the preview. When you seek, Arkive replays up to 15 seconds of particle history; very long effects can look different from continuous playback.
-
-**Game shader** identifies the selected material variant. The preview uses the game's compiled shaders where supported, but reconstructs their inputs and lighting. On older gear with a specular map and no varying roughness output, Arkive uses gloss from the texture's alpha channel for shading and surface exports. Newer materials keep the shader's roughness and metalness. Cloth and hair follow the model animation without a game physics simulation.
-
-In **Boss Attacks → 3D view**, **D3D11** starts automatically when available. Press Play, drag the timeline or orbit the camera. Direct3D uploads the selected model detail level once, then draws the animated boss, equipment, grid and hit areas from the viewer's current pose and camera. It runs the game's compiled model pixel shaders and supported particle vertex and pixel shaders, including a separate distortion pass. Arkive supplies the skinning, studio lighting, particle lights and bloom. It uses hardware when available, otherwise Windows' software renderer (WARP). Toggle **D3D11** off to compare with the WebGL compatibility renderer.
 
 Select **Arena** after the 3D attack loads to see the boss at a recorded spawn. This turns on Direct3D and uses the indexed map, its local lighting, fog, reflections and colour grading. When several locations share a boss action file, choose a location in the list. The first visit builds a local scene cache and can take a while. Select **Arena** again to cancel or return to the previous lighting. The game database, zone mapping and an up-to-date Asset Library index are required.
 
@@ -286,21 +315,19 @@ Arena previews are static reconstructions. They do not replay terrain destructio
 
 The arena renderer uses terrain layers, material masks and baked lighting. Directional lights cast filtered shadows from scenery, the animated boss and solid mesh effects. Without a usable sun, the preview uses overhead contact shadows. A spawn is not necessarily the combat position. Terrain, dynamic props, backdrops and lighting can be incomplete, and some bosses have no usable placement. Use the studio view to inspect effects in isolation.
 
-Hover over **D3D11** or open **Inspect VFX** for the current backend and draw counts. **Native scene** means the model and effects are both drawn by Direct3D. **Hybrid** uses WebGL colour and depth when the model or viewing mode is unsupported. A failed visible particle group falls back to WebGL; unsupported distortion passes are reported separately. Live native frames are limited to 2560 × 1440, and effect snapshots to 1280 × 900.
+In **Inspect VFX**, check the backend and draw counts. If a visible particle group fails to render, Arkive can fall back to WebGL. Unsupported distortion passes are reported separately. Live native frames are limited to 2560 × 1440, and effect snapshots to 1280 × 900.
 
 If you press **Play** while the 3D view or its first native scene upload is loading, the timeline waits at the selected time. This can take several seconds. During playback, pause or scrub to inspect a frame. Counter and Just Guard glows are preview cues tied to the timeline and can be shown without leaving the native arena.
 
 Open **Lighting** in the 3D view to compare **Studio**, **Headlight** and **Unlit** on a paused frame. With an indexed game installation, the panel also offers reflection maps and panoramic backdrops from the game. Choose a preset such as **Daylight** or **Evening**, then adjust the sun by holding Shift and dragging in the view. **Light the model from the backdrop** uses the sky for reflections and ambient light instead of the selected environment map. These presets do not reconstruct a particular raid's lighting.
 
-When you switch attacks on the same model, Arkive can reuse its native shaders and model textures. It reloads the effect textures for the new attack. Switching models or closing the viewer releases the previous scene.
-
 Arkive sorts translucent sections back to front and particle emitters by their live positions. A particle mesh can use a material override or separate materials for its sections. Intersecting surfaces, overlapping effects, bright beams, screen effects and server-selected targets can still differ from the game. A successful shader draw confirms that a program ran, not that all of its inputs match the game.
 
 For a second view of a problem frame, choose **Inspect VFX → D3D11 snapshot**. This pauses playback and draws only the active effect layer. The boss and floor supply depth but are not drawn in the snapshot. You can isolate an emitter before capturing. Close the snapshot and press Play to resume.
 
-The asset viewer, skill preview, particle editor, proportion editor, outfit swap and 3D map share the **D3D11** renderer. It can draw a complete scene without a WebGL context, including the depth used by particles. Model screenshots with transparency and colour, surface and lit texture exports also use Direct3D when available. WebView2 is still required for controls, scene setup, poses and frame presentation. In the particle editor, moving a slider updates the working preview, then rebuilds the native preview when you stop dragging. This does not save or apply your edit.
+#### Rendering details and diagnostics
 
-Live Direct3D uses Arkive's C# simulation for compatible emitters. Hover over the toggle for native emitter and particle counts. **Sim** measures simulation and packing, **draw** measures rendering work and **readback** measures copying the result back for display. These timings exclude WebView work. Large seeks can cost more than ordinary playback because the simulation reconstructs intermediate steps.
+**Sim** measures C# particle simulation and packing, **draw** measures rendering work, and **readback** measures copying the result back for display. These timings exclude WebView work.
 
 Moving effects can spawn by distance travelled. Ribbons follow attachment poses or up to 32 sequential particle sources, with camera-facing, source-up or world-up orientation. Native simulation supports orbit, vortex, local vector fields, velocity, flipbooks, decals and chains of up to eight source links. Several emitters can send the same named spawn, death or collision event to one receiver. When source names repeat, the preview uses the last named emitter in system order. Cycles, unsupported event rules and unsupported trail modes can still need browser simulation. Proprietary module behaviour is reconstructed, not verified against the game's runtime.
 
@@ -311,14 +338,6 @@ Live previews extract bright pixels before downsampling. Arena previews use up t
 For a read-only inventory of the game's packages, run `arkive rendering-inventory "<Packages directory>"`. This counts exported objects by class, not the number of working effects. On Windows, `arkive shader-probe "<ReleasePC directory>" [--cache DIR]` builds or reuses a local index, validates indexed base-pass programs with Direct3D 11 WARP and compares the vertex outputs with the pixel inputs. Neither command starts the game. The probe does not render a frame or change the viewer backend.
 
 Add `--particles` to `rendering-inventory` to audit Lost Ark's custom particle modules in `fx_*` packages. Run it on the installed Packages folder so Arkive can read class defaults from the adjacent Engine and EFGame script packages. The report separates class definitions, exported instances, selected inherited fields and unreadable or unresolved data. Zero read errors do not imply a visual match: motion, ground placement and lighting are reconstructed, and the arena uses sampled scenery heights rather than the game's collision system.
-
-The preview also plays timed ground effects and projectile launch, flight and impact effects where the client supplies them. Flight and impact timing are approximate: Arkive cannot replay server targeting or collisions, so multiple shots can overlap. Some lights, distortion and full-screen effects are missing or look different in the preview.
-
-Each attack in the list says whether the game draws a ground warning for the hits the boss deals itself: **no warning**, some of them, all of them, or all of them but only in some game modes. The list under the search box filters on that, and the event list says it hit by hit. A warning in the game's data can carry a list of the game modes (difficulties) it shows in: a boss's ordinary attacks are often warned in Normal and Solo / Matchmaking only. **as in** next to **Warnings** picks a mode, and the map, the timeline, the 3D view and the tags then show the attacks as that mode draws them. The files number the modes without naming them: Normal (0), Hard (1) and Solo (4) are matched from what the game shows, and Nightmare, whose number is not known, is drawn as a mode no list names. What a projectile hits is not counted, since the server places it and its own effect is its warning.
-
-**3D view** swaps the map for the boss itself, with everything else in place: it plays the attack's animations and effects along the same path and time, with the same hit areas and warnings on the ground, and you can turn, move and zoom the camera. The boss keeps the place and facing each stage's animation leaves it in, its hit areas appear around where it then stands, and the camera goes with it; turns the game makes towards a target are not in the files, so a boss that turns round between charges keeps going one way here. The first time for a boss it prepares the model, which can take a minute or two.
-
-The game names attacks only in Korean for its developers; Arkive shows those names and an English reading of them, word by word. Shapes, sizes and times come straight from the game's data. Which attack a boss picks, in what order and at what health is decided by the server and is not in the game files. Hits the server places on a player or at a spot it picks are drawn around the boss and marked; grenades and homing projectiles are listed without a path. The first use keeps a copy of the game's hit table (about 50 MB) in Arkive's cache.
 
 ### Game tables
 
@@ -332,7 +351,7 @@ Use **Mods → Import**, drag `.arkive` files onto Arkive, or open one with Arki
 - **Search Mods** filters the list by name, author or pack.
 - Ctrl- or Shift-click several mods to enable, disable, update or pack them together. Right-click a mod to rename it, change its author, update it or delete it.
 - When enabled mods change the same assets, a warning above the list names each pair and which mod wins. **Hide** keeps it out of the way until the overlaps change; ties cannot be hidden.
-- **New pack…** (or right-click → **Add to pack**) groups mods under one heading whose box turns them all on or off. Each mod keeps its own priority.
+- **New pack…** (or right-click → **Add to pack**) groups mods under one heading whose box turns them all on or off. Each mod keeps its own priority. **Mods → Mod sets** is separate: it manages groups of independently built package projects.
 - Enable and priority changes take effect in the game only when you apply.
 - Updating a mod also schedules packages it no longer uses for restoration on the next Apply. If an update would replace unsaved working files, Arkive stops the import or skips the file during a scan. Save or discard your edits before trying again.
 
@@ -354,11 +373,11 @@ There is no separate restore button for a mod: the **On** ticks say which mods s
 - **More actions → Release working files…** (also on right-click) frees the space a mod's working files take while it is off. **Apply changes** sets them up again from its `.arkive` file when you turn it on.
 - Deleting a mod deletes its working files too.
 
-**Advanced → Package projects** keeps per-package rebuild, inspection, bulk install and restore, and cleanup. Prefer the named-mod workflow for normal use.
+**Tools → Package projects** keeps per-package rebuild, inspection, bulk install and restore, and cleanup. Prefer the named-mod workflow for normal use.
 
 ## Game names and metadata
 
-No game database is distributed. Both the installed GUI and CLI build the in-game-name mapping directly from your client's `EFGame\data2.lpk`, together with what each look draws from `EFGame\data4.lpk`. The GUI does this by itself: the first time a page needs in-game names, and again after a game update, it reads them from the game (a few seconds, shown on the wait card). The names are always the game's own, even while a language or Game Data mod is in the game. To build in another language, choose it in **Asset library → Library setup** and **Build game DB**. Progress shows archive decoding and mapping stages; **Cancel DB build** stops the operation. The resulting mapping loads automatically and is remembered for the next launch.
+No game database is distributed. Both the installed GUI and CLI build the in-game-name mapping directly from your client's `EFGame\data2.lpk`, together with what each look draws from `EFGame\data4.lpk`. The GUI does this by itself: the first time a page needs in-game names, and again after a game update, it reads them from the game (a few seconds, shown on the wait card). The names are always the game's own, even while a language or Game Data mod is in the game. To build in another language, choose it in **Explore → Library setup** and **Build game DB**. Progress shows archive decoding and mapping stages; **Cancel DB build** stops the operation. The resulting mapping loads automatically and is remembered for the next launch.
 
 ```powershell
 $cli = "$env:LOCALAPPDATA\Programs\Arkive\Arkive.Cli.exe"
@@ -507,11 +526,15 @@ Supported StaticMesh render buffers can be replaced while retaining original Bod
 
 ### Asset Viewer and game shaders
 
-The viewer is a three.js page hosted in WebView2; Arkive prepares each scene natively. Geometry comes from Arkive's skeletal and static mesh decoders (UModel's glTF only when the native layout is unproven); materials, textures and properties come from UModel's export and dump of the same object, and every package they were read from is recorded so a later change rebuilds the scene.
+Arkive decodes skeletal and static meshes and uses UModel’s glTF export when it cannot verify the native layout. It reads materials, textures and properties from UModel’s export and dump of the same object, and records which packages supplied the scene so it can rebuild the preview when one changes. WebView2 hosts the controls and three.js scene. The native renderer can draw a complete scene, including particle depth, without a WebGL context.
 
 Skills come from the client's data archives: `data3.lpk` holds each class's and monster's action file (every stage's animation and the events it fires: effects with their socket, offset, height, turn, scale, effect set and parameters), `data4.lpk` the look files that name a character's mesh, AnimSets, weapons and parts and the sockets they go in, and `data2.lpk`'s skill and NPC tables name skills and say which action file and model each NPC uses. Particle systems are read from their packages, including modules they share with effects in other packages. The simulation follows Unreal Engine 3's particle modules; values a skill passes to an effect reach only the settings that read a parameter of that name, as in the game. Effects draw in their own high-dynamic-range pass over the scene, test against its depth and fade into the ground through the shaders' own soft-particle code, then are tone-mapped and bloomed in linear light.
 
-Lost Ark's shader caches (the `ShaderCache` exports in `ReleasePC`) hold LZ4-compressed DXBC shaders and, for every compiled material permutation, its static parameter set, uniform expressions and base-pass pixel shader. Arkive indexes them once, matches each material instance (or its nearest parent with a static permutation) to the permutation compiled for exactly its switch and mask values, evaluates the uniform expressions with the instance's parameters into the registers the shader record names, and translates the disassembled shader to GLSL with D3D bit-exact register semantics. Engine inputs the viewer does not have (sky and ambient light, fog, exact world vectors) are neutral or approximated, so lighting is the viewer's own; the material's colour, masks and glow are the game's.
+Arkive indexes the LZ4-compressed DXBC programs in the game’s `ShaderCache` exports under `ReleasePC`. It matches a material instance or its parent to a compiled permutation using the static switches and masks, then evaluates the uniform expressions with the instance’s parameters.
+
+Direct3D 11 runs supported compiled model pixel shaders and particle vertex and pixel shaders. Arkive supplies the model pose, lighting, reflections and bloom, and renders supported distortion separately. The WebGL compatibility path translates supported shader instructions to GLSL. Both paths reconstruct missing engine inputs, so even a successful draw can differ from the game.
+
+**Game shader** identifies the selected material variant. The preview uses the game's compiled shaders where supported, but reconstructs their inputs and lighting. On older gear with a specular map and no varying roughness output, Arkive uses gloss from the texture's alpha channel for shading and surface exports. Newer materials keep the shader's roughness and metalness. Cloth and hair follow the model animation without a game physics simulation.
 
 ### Sounds
 
@@ -529,12 +552,12 @@ Enabled winners targeting one UPK are composed from a verified clean package, va
 
 1. **Before updating/reinstalling Lost Ark**, choose **Restore mod changes** in the Mods tab while backups and receipts match. Your enabled mods stay ticked. Restore changes made in the other tabs separately.
 2. Update the client, close its processes and choose **Check after game update** in the Mods tab. When Arkive starts after Steam has updated Lost Ark it offers this check itself, and names any fonts, language or login screen the update put back. The check changes no game file: it shows in the Apply Plan which mods are ready, and checks that Arkive can still read and change the updated game files.
-3. If the check finds mods whose assets the update changed, **Rebase mods** appears next to it. Rebasing sets those mods up against the updated game files, keeping each change only if it passes every native check, and moves working files the check proved unchanged onto the new files. Changed skeleton/layout/material contracts that fail need reauthoring. **Advanced → Game update safety** keeps the per-package evidence.
+3. If the check finds mods whose assets the update changed, **Rebase mods** appears next to it. Rebasing sets those mods up against the updated game files, keeping each change only if it passes every native check, and moves working files the check proved unchanged onto the new files. Changed skeleton/layout/material contracts that fail need reauthoring. **Tools → Game update safety** keeps the per-package evidence.
 4. Choose **Apply changes**. The in-game names and the Asset Library index bring themselves up to date with the updated game the next time the Asset Library is opened. A newer Arkive is offered when Arkive starts, before anything loads; install it first if the game update needs it.
 
 Steam reinstall changes game bytes but does not clear Arkive's library. If a mod remains marked installed/outdated, inspect current hashes and receipts; do not delete recovery evidence to silence a warning. Unknown bytes require verified restore or client repair. Keep backups until clean state is confirmed. Steam repair restores stock files, not edit contracts.
 
-**Mods → Restore mod changes** restores mod packages, item looks and table edits (see [Restoring the original game files](#restoring-the-original-game-files)); **Restore all active** in advanced Package projects only restores packages. Deleting a library archive is not restoring the game.
+**Mods → Restore mod changes** restores mod packages, item looks and table edits (see [Restoring the original game files](#restoring-the-original-game-files)); **Restore all active** in **Tools → Package projects** only restores packages. Deleting a library archive is not restoring the game.
 
 ## Reporting a problem
 
@@ -603,7 +626,7 @@ Run release jobs on reviewed repository-owned tags, not untrusted PR code with w
 - Arbitrary new exports/imports/classes, renamed native asset identities, unlimited new skeletons and generic UE3/UE4/UE5 import are not implemented.
 - UModel is an original-asset viewer/semantic oracle, not the game's renderer. Some shaders, streamed textures or animations differ; fork upgrades need a new verified tool baseline.
 - The Asset Viewer runs supported game shaders in Arkive's own renderer. Studio and game-light presets are not the same as the map lighting, local lights and fog available in arena previews. Materials without a matching compiled shader can fall back to colour recipes or stored textures. The viewers still require the WebView2 Runtime.
-- The skill preview simulates effects from the game data. Some rarer modules are missing. Vortex motion, ribbon geometry, flat-ground decals, bloom, atmospheric lighting and transparent layer order are approximations. Distortion and particle lighting are limited to supported Direct3D passes in Boss Attacks. Camera effects, hit reactions and live target selection are not simulated, and a skill's conditional branches are shown as separate versions. Large effects are best judged from a game-like high camera. Boss parts a skill summons separately (Echidna's mirror) are not shown, and NPC skills are listed by developer names.
+- The skill preview simulates effects from the game data. Some rarer modules are missing. Vortex motion, ribbon geometry, flat-ground decals, bloom, atmospheric lighting and transparent layer order are approximations. Distortion and particle lighting depend on the active renderer and supported passes. Camera effects, hit reactions and live target selection are not simulated, and a skill's conditional branches are shown as separate versions. Large effects are best judged from a game-like high camera. Boss parts a skill summons separately (Echidna's mirror) are not shown, and NPC skills are listed by developer names.
 - **Outfit Swap is not 100% accurate, and there will be issues.** Some materials and parts can come out wrong, particularly when putting Mage outfits on other bodies (hands, fingers and wrists especially). A Summoner outfit can show silver toes in the open world, dresses can come out slightly less bright than the original, and swaps onto male bodies and the Specialist are rougher. Check a swap in game before sharing it.
 - Cross-character replacements may deform during live animations. Stress poses cannot prove every animation, cloth/morph/attachment or physics case.
 - Some cloth/morph/animation layouts and references remain unsupported. Full kits can retain unresolved dependencies and first-time preparation can be expensive; progress is not a completion-time guarantee. When a package also holds a second mesh with the same name, UModel cannot tell them apart: its cross-check is skipped for that mesh, and the kit cannot say which same-named material the mesh uses, so it leaves that material in the exported kit.
