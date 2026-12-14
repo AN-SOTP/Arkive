@@ -53,16 +53,18 @@ internal static class WorkflowLayoutChecks
         tabs.SelectedItem = Control<TabItem>(window, "ModifiedUpksTab");
         window.UpdateLayout();
         var modGrid = Control<Grid>(window, "ModLibraryPaneGrid");
+        // A small CI desktop can clamp the outer window even when it is shown off screen.
+        var originalWidth = modGrid.Width;
+        modGrid.Width = 1200;
         var modMinimum = modGrid.MinHeight;
         modGrid.MinHeight = Math.Max(modGrid.ActualHeight, 600);
         window.UpdateLayout();
         var inspector = Control<ColumnDefinition>(window, "ModInspectorColumn");
         var previousWidth = inspector.ActualWidth;
-        Check(previousWidth >= 330, "The wide inspector did not open beside the mod list.");
+        Check(previousWidth >= 330, $"The wide inspector did not open beside the mod list at {modGrid.ActualWidth} × {modGrid.ActualHeight}.");
         Resize(window, "ModLibraryPaneSplitter", Key.Left);
         Check(inspector.ActualWidth > previousWidth + 10, "The horizontal inspector split cannot be resized.");
-        var desktopWidth = window.Width;
-        window.Width = 1100;
+        modGrid.Width = 900;
         window.UpdateLayout();
         var detailsRow = Control<RowDefinition>(window, "ModLibraryDetailsRow");
         before = detailsRow.ActualHeight;
@@ -71,10 +73,11 @@ internal static class WorkflowLayoutChecks
         Check(!Control<TabItem>(window, "ModLibraryTab").IsVisible,
             "The redundant inner Mod library tab strip still occupies space.");
         Console.WriteLine("PASS: mod details resize without a redundant inner tab strip");
-        modGrid.MinHeight = modMinimum;
-        window.Width = desktopWidth;
+        modGrid.Width = 1200;
         window.UpdateLayout();
         Check(inspector.ActualWidth > previousWidth + 10, "Switching layouts lost the inspector width.");
+        modGrid.MinHeight = modMinimum;
+        modGrid.Width = originalWidth;
 
         tabs.SelectedItem = Control<TabItem>(window, "WorkshopTab");
         var width = window.Width;
@@ -100,12 +103,16 @@ internal static class WorkflowLayoutChecks
         Check(Control<Button>(window, "ModLibraryNewButton").IsVisible,
             "The mod library has no visible content after restarting.");
         using var settings = JsonDocument.Parse(File.ReadAllText(Path.Combine(root, "cache", "arkive-settings.json")));
-        var width = window.Width;
+        var modGrid = Control<Grid>(window, "ModLibraryPaneGrid");
+        var original = (modGrid.Width, modGrid.MinHeight);
+        modGrid.Width = 1200;
+        modGrid.MinHeight = 600;
+        window.UpdateLayout();
         var inspector = Control<ColumnDefinition>(window, "ModInspectorColumn").Width.Value;
         var list = Control<ColumnDefinition>(window, "ModListColumn").Width.Value;
         Check(Math.Abs(inspector / (inspector + list) - settings.RootElement.GetProperty("ModInspectorWidthRatio").GetDouble()) < 0.001,
             "The inspector split was not restored.");
-        window.Width = 1100;
+        modGrid.Width = 900;
         window.UpdateLayout();
         foreach (var (upper, lower, property) in new[]
         {
@@ -119,7 +126,7 @@ internal static class WorkflowLayoutChecks
             Check(Math.Abs(bottom / (top + bottom) - expected) < 0.001,
                 $"The saved {property} was not restored.");
         }
-        window.Width = width;
+        (modGrid.Width, modGrid.MinHeight) = original;
         window.UpdateLayout();
         Check(Control<Expander>(window, "AuthoringSearchExpander").IsExpanded,
             "The search panel's expanded state was not restored.");
