@@ -233,17 +233,39 @@ public static class ParticleEffects
 
     /// <summary>The table with the recipe applied: colours tinted, then every table scaled by its kind's multiplier.</summary>
     public static float[] Apply(ParticleValueTable table, ParticleEffectRecipe recipe)
+        => Apply(table.Property, table.Kind, table.Values, recipe);
+
+    public static ParticleEffectModel ForPreview(ParticleEffectModel model, ParticleEffectRecipe recipe)
+    {
+        if (!recipe.IsValid) throw new ArgumentException("Invalid preview recipe.", nameof(recipe));
+        if (recipe.IsUnchanged) return model;
+        object Edited(string name, object value)
+        {
+            if (value is ParticleTableModel table && Enum.TryParse<ParticleTableKind>(table.Kind, out var kind))
+                return table with { Values = Apply(name, kind, table.Values, recipe) };
+            return value;
+        }
+        return model with { Emitters = model.Emitters.Select(e => e with
+        {
+            Modules = e.Modules.Select(m => m with
+            {
+                Values = m.Values.ToDictionary(pair => pair.Key, pair => Edited(pair.Key, pair.Value))
+            }).ToArray()
+        }).ToArray() };
+    }
+
+    private static float[] Apply(string property, ParticleTableKind kind, float[] original, ParticleEffectRecipe recipe)
     {
         // Brightness and opacity scale an emitter's base colour (StartColor, ColorOverLife…) once; its scale-over-life
         // tables multiply that base, so scaling them too would apply the change twice.
-        var multiplierOfBase = !table.Property.Contains("scale", StringComparison.OrdinalIgnoreCase);
-        var values = table.Kind == ParticleTableKind.Color && recipe.Tint is { } tint && recipe.TintStrength > 0
+        var multiplierOfBase = !property.Contains("scale", StringComparison.OrdinalIgnoreCase);
+        var values = kind == ParticleTableKind.Color && recipe.Tint is { } tint && recipe.TintStrength > 0
             ? recipe.TintSelection == ColourSelection.All
-                ? Tint(table.Values, tint, recipe.TintStrength)
-                : TintSelected(table.Values, tint, recipe.TintStrength, recipe.TintSelection, recipe.TintHue, recipe.TintRange,
+                ? Tint(original, tint, recipe.TintStrength)
+                : TintSelected(original, tint, recipe.TintStrength, recipe.TintSelection, recipe.TintHue, recipe.TintRange,
                     multiplierOfBase)
-            : (float[])table.Values.Clone();
-        var scale = table.Kind switch
+            : (float[])original.Clone();
+        var scale = kind switch
         {
             ParticleTableKind.Color => multiplierOfBase ? recipe.Brightness : 1,
             ParticleTableKind.Alpha => multiplierOfBase ? recipe.Opacity : 1,

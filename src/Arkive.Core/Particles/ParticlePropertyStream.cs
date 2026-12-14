@@ -45,6 +45,14 @@ public static class ParticlePropertyStream
         return null;
     }
 
+    internal static bool IsDefaultOnly(ReadOnlySpan<byte> export, IReadOnlyList<UnrealNameEntry> names)
+    {
+        if (export.Length is not (12 or 16)) return false;
+        var cursor = export.Length - 8;
+        return TryName(export, ref cursor, export.Length, names, out var name) &&
+               name.Equals("None", StringComparison.OrdinalIgnoreCase);
+    }
+
     /// <summary>
     /// The properties of an export whose property stream is followed by native data (a physics body's cached shapes),
     /// read from <paramref name="start"/>; null when they do not read as a stream ending in None.
@@ -85,11 +93,25 @@ public static class ParticlePropertyStream
     {
         if (array.Type != "arrayproperty" || array.Size < 4) return null;
         var count = BinaryPrimitives.ReadInt32LittleEndian(export[array.ValueOffset..]);
-        if (count < 0 || array.Size != 4 + count * 4) return null;
+        if (count < 0 || array.Size != 4 + count * 4L) return null;
         var references = new int[count];
         for (var index = 0; index < count; index++)
             references[index] = BinaryPrimitives.ReadInt32LittleEndian(export[(array.ValueOffset + 4 + index * 4)..]);
         return references;
+    }
+
+    public static IReadOnlyList<string>? ReadNameArray(ReadOnlySpan<byte> export, ParticleProperty array, IReadOnlyList<UnrealNameEntry> names)
+    {
+        if (array.Type != "arrayproperty" || array.Size < 4 || array.ValueOffset < 0 ||
+            array.ValueOffset > export.Length - array.Size) return null;
+        var bytes = export.Slice(array.ValueOffset, array.Size);
+        var count = BinaryPrimitives.ReadInt32LittleEndian(bytes);
+        if (count is < 0 or > 4096 || bytes.Length != 4 + count * 8) return null;
+        var values = new string[count];
+        var cursor = 4;
+        for (var i = 0; i < count; i++)
+            if (!TryName(bytes, ref cursor, bytes.Length, names, out values[i])) return null;
+        return values;
     }
 
     private static bool TryParse(ReadOnlySpan<byte> bytes, int start, int limit, IReadOnlyList<UnrealNameEntry> names,

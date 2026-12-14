@@ -141,7 +141,7 @@ public partial class MainWindow
         if (_umodelBridge is null || _authoringDraft is not { } draft) return;
         static bool IsMesh(AuthoringAssetRow row) =>
             row.Edit?.Kind is UnifiedPackageAssetKind.SkeletalMesh or UnifiedPackageAssetKind.StaticMesh;
-        var rows = AuthoringAssetsGrid.Items.OfType<AuthoringAssetRow>().ToList();
+        var rows = AllWorkingAssets.ToList();
         var mesh = AuthoringAssetsGrid.SelectedItem is AuthoringAssetRow selected && IsMesh(selected)
             ? selected
             : rows.FirstOrDefault(IsMesh);

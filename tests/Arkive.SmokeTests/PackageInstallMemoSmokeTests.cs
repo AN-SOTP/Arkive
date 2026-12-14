@@ -240,6 +240,8 @@ internal static class PackageInstallMemoSmokeTests
         Assert(saved.Contains($"\"formatVersion\":{PackageInstallMemo.FormatVersion}") &&
                PackageInstallMemo.Load(root, Version, setup.GameDirectory) is null,
             "a memo of another format was used");
+        File.WriteAllText(path, saved.Replace("\"exists\":", "\"missingExists\":", StringComparison.Ordinal));
+        Assert(PackageInstallMemo.Load(root, Version, setup.GameDirectory) is null, "a partial file stamp was used");
         File.WriteAllText(path, saved[..(saved.Length / 2)]);
         Assert(PackageInstallMemo.Load(root, Version, setup.GameDirectory) is null, "a damaged memo was used");
         File.WriteAllText(path, saved);

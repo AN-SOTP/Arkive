@@ -27,7 +27,7 @@ public static class MaterialInstanceDescriptionReader
     /// Reads every "*.props.txt" under a UModel export folder and resolves each
     /// material's parent chain against the other exported materials.
     /// </summary>
-    public static IReadOnlyDictionary<string, MaterialInstanceDescription> ReadExportFolder(string exportRoot)
+    public static IReadOnlyDictionary<string, MaterialInstanceDescription> ReadExportFolder(string exportRoot, bool particleDefaults = false)
     {
         var raw = new Dictionary<string, (string ClassName, UmodelPropertyNode Tree)>(StringComparer.OrdinalIgnoreCase);
         foreach (var path in Directory.EnumerateFiles(exportRoot, "*.props.txt", SearchOption.AllDirectories))
@@ -38,7 +38,7 @@ public static class MaterialInstanceDescriptionReader
             // A master instance often shares its base material's name, so the class is part of the key.
             raw[Key(className, name)] = (className, UmodelPropertyTree.Parse(File.ReadAllText(path)));
         }
-        return raw.Keys.ToDictionary(key => key, key => Resolve(key, raw), StringComparer.OrdinalIgnoreCase);
+        return raw.Keys.ToDictionary(key => key, key => Resolve(key, raw, particleDefaults), StringComparer.OrdinalIgnoreCase);
     }
 
     /// <summary>Lookup key for a material, e.g. <c>MaterialInstanceConstant'mn_hair_mi'</c>.</summary>
@@ -50,7 +50,7 @@ public static class MaterialInstanceDescriptionReader
 
     public static MaterialInstanceDescription Resolve(
         string key,
-        IReadOnlyDictionary<string, (string ClassName, UmodelPropertyNode Tree)> materials)
+        IReadOnlyDictionary<string, (string ClassName, UmodelPropertyNode Tree)> materials, bool particleDefaults = false)
     {
         var chain = new List<(string Name, string ClassName, UmodelPropertyNode Tree)>();
         var current = key;
@@ -76,6 +76,20 @@ public static class MaterialInstanceDescriptionReader
             if (element.ChildValue("Name") is { } parameter &&
                 UmodelPropertyTree.ParseObjectReference(element.ChildValue("Texture")) is { } texture)
                 textures[parameter] = texture.Name;
+        var root = chain[^1];
+        var referenced = root.Tree.Elements("ReferencedTextures")
+            .Select(element => UmodelPropertyTree.ParseObjectReference(element.Value)?.Name ?? "").ToArray();
+        // Some FX masters omit a default from CollectedTextureParameters. Only infer a binding for
+        // an explicit None with one unaccounted-for texture, before applying instance overrides.
+        if (particleDefaults && referenced.Length > 1)
+        {
+            var unbound = chain.SelectMany(item => item.Tree.Elements("TextureParameterValues"))
+                .Where(item => item.ChildValue("ParameterValue") == "None")
+                .Select(item => item.ChildValue("ParameterName")).OfType<string>()
+                .Except(textures.Keys, StringComparer.OrdinalIgnoreCase).ToArray();
+            var unused = referenced.Except(textures.Values, StringComparer.OrdinalIgnoreCase).ToArray();
+            if (unbound is [var parameter] && unused is [var name] && name.Length > 0) textures[parameter] = name;
+        }
         // Apply from the root towards the leaf so the most specific instance wins.
         for (var index = chain.Count - 1; index >= 0; index--)
         {
@@ -104,7 +118,6 @@ public static class MaterialInstanceDescriptionReader
         if (vectors.TryGetValue("mask_variation_visible", out var visible) && visible.All(channel => channel == 0))
             vectors["mask_variation_visible"] = [1f, 1f, 1f, 1f];
 
-        var root = chain[^1];
         var blendMode = root.Tree.ChildValue("BlendMode") ?? "BLEND_Opaque";
         var clip = UmodelPropertyTree.TryParseFloat(root.Tree.ChildValue("OpacityMaskClipValue"), out var parsedClip)
             ? parsedClip
@@ -122,9 +135,7 @@ public static class MaterialInstanceDescriptionReader
             IsTrue(root.Tree.ChildValue("bIsMasked")) || blendMode.Contains("Masked", StringComparison.OrdinalIgnoreCase),
             blendMode.Split(' ')[0],
             clip,
-            root.Tree.Elements("ReferencedTextures")
-                .Select(element => UmodelPropertyTree.ParseObjectReference(element.Value)?.Name ?? "")
-                .ToArray());
+            referenced);
     }
 
     private static bool IsTrue(string? value) => string.Equals(value, "true", StringComparison.OrdinalIgnoreCase);

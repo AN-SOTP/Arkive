@@ -72,6 +72,7 @@ public partial class MainWindow
         {
             Owner = this,
             PackageFiles = packageFiles,
+            PackagesRoot = _libraryRootPath,
         };
         window.Show();
     }

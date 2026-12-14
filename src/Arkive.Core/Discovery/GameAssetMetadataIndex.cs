@@ -567,6 +567,9 @@ public sealed class GameAssetMetadataIndex
 
     public static string FormatNames(IReadOnlyList<GameAssetAssociation> associations, int limit = 4)
     {
+        if (associations.Count == 0) return string.Empty;
+        if (associations.Count == 1 && limit >= 1)
+            return string.IsNullOrWhiteSpace(associations[0].DisplayName) ? string.Empty : associations[0].DisplayName;
         var names = associations
             .Select(association => association.DisplayName)
             .Where(name => !string.IsNullOrWhiteSpace(name))
@@ -597,40 +600,18 @@ public sealed class GameAssetMetadataIndex
     public SearchPlan CreateSearchPlan(
         string query,
         bool displayNamesOnly,
-        string? archetype = null)
+        string? archetype = null) => CreateSearchPlan(new AssetQuery(query), displayNamesOnly, archetype);
+
+    internal SearchPlan CreateSearchPlan(AssetQuery query, bool displayNamesOnly, string? archetype = null,
+        CancellationToken cancellationToken = default)
     {
-        var terms = query
-            .Split(
-                (char[]?)null,
-                StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
-            .Select(term => new
-            {
-                Excluded = term.Length > 1 && term[0] == '-',
-                Value = term.Length > 1 && term[0] == '-' ? term[1..] : term,
-            })
-            .Where(term => term.Value.Length > 0)
-            .DistinctBy(term => (term.Excluded, term.Value.ToUpperInvariant()))
-            .ToArray();
-        if (terms.Length == 0 && string.IsNullOrWhiteSpace(archetype))
+        if (query.IsEmpty && string.IsNullOrWhiteSpace(archetype))
         {
             return SearchPlan.Empty;
         }
 
         var packages = new Dictionary<string, HashSet<string>>(StringComparer.Ordinal);
         var objects = new HashSet<string>(StringComparer.Ordinal);
-
-        bool MatchesName(string name)
-        {
-            foreach (var term in terms)
-                if (term.Excluded == (!string.IsNullOrEmpty(name) && AssetSearch.ContainsAtTokenStart(name, term.Value)))
-                    return false;
-            return true;
-        }
-
-        // Whether a reference with these searchable values passes every term of the query.
-        bool Passes(GameAssociationText text) =>
-            terms.All(term => term.Excluded != text.Any(field =>
-                !string.IsNullOrEmpty(field) && field.Contains(term.Value, StringComparison.OrdinalIgnoreCase)));
 
         void AddPackageObject(string packageName, string objectName)
         {
@@ -645,30 +626,33 @@ public sealed class GameAssetMetadataIndex
 
         foreach (var association in _associations)
         {
+            cancellationToken.ThrowIfCancellationRequested();
             if (!string.IsNullOrWhiteSpace(archetype) && !MatchesArchetype(association.Archetype, archetype))
             {
                 continue;
             }
 
-            if (displayNamesOnly && !MatchesName(association.DisplayName)) continue;
-            var id = displayNamesOnly
+            if (displayNamesOnly && !query.MatchesDisplayNames(association.DisplayName)) continue;
+            var id = displayNamesOnly || !query.SearchesNumbers
                 ? string.Empty
                 : association.EntityId.ToString(System.Globalization.CultureInfo.InvariantCulture);
             // What the association's look draws is found by the same name, each under its own field and reference.
             var drawn = _looks.TargetsOf(association);
             if (drawn.Count > 0)
             {
-                foreach (var target in drawn)
+                for (var i = 0; i < drawn.Count; i++)
                 {
-                    if (displayNamesOnly || Passes(new GameAssociationText(
-                            association, id, _looks.FieldName(association, target), target.Reference)))
+                    var target = drawn[i];
+                    if (displayNamesOnly || query.Matches(association.DisplayName, association.NameKey,
+                            association.EntityType, id, target.Reference, _looks.FieldName(association, target)))
                     {
                         AddPackageObject(target.Package, target.Family);
                     }
                 }
             }
 
-            if (!displayNamesOnly && !Passes(new GameAssociationText(association, id, association.Field, association.AssetReference)))
+            if (!displayNamesOnly && !query.Matches(association.DisplayName, association.NameKey,
+                    association.EntityType, id, association.AssetReference, association.Field))
             {
                 continue;
             }
@@ -691,20 +675,7 @@ public sealed class GameAssetMetadataIndex
             }
         }
 
-        return new SearchPlan(
-            packages.ToDictionary(
-                pair => pair.Key,
-                pair => (IReadOnlySet<string>)pair.Value,
-                StringComparer.Ordinal),
-            objects);
-    }
-
-    // The values of a reference a query is matched against, without making the reference.
-    private readonly record struct GameAssociationText(GameAssetAssociation Association, string EntityId, string Field, string AssetReference)
-    {
-        public bool Any(Func<string, bool> matches) =>
-            matches(Association.DisplayName) || matches(Association.NameKey) || matches(Association.EntityType) ||
-            matches(EntityId) || matches(Field) || matches(AssetReference);
+        return new SearchPlan(packages, objects);
     }
 
     private static void Add(
@@ -803,53 +774,54 @@ public sealed class GameAssetMetadataIndex
 
     public sealed class SearchPlan
     {
-        internal static readonly SearchPlan Empty = new(
-            new Dictionary<string, IReadOnlySet<string>>(StringComparer.Ordinal),
-            new HashSet<string>(StringComparer.Ordinal));
+        internal static readonly SearchPlan Empty = new(new(StringComparer.Ordinal), new(StringComparer.Ordinal));
+        private readonly Dictionary<string, HashSet<string>> _packageObjects;
+        private readonly HashSet<string> _objectOnly;
 
-        private readonly IReadOnlyDictionary<string, IReadOnlySet<string>> _packageObjects;
-        private readonly IReadOnlySet<string> _objectOnly;
-
-        internal SearchPlan(
-            IReadOnlyDictionary<string, IReadOnlySet<string>> packageObjects,
-            IReadOnlySet<string> objectOnly)
+        internal SearchPlan(Dictionary<string, HashSet<string>> packageObjects, HashSet<string> objectOnly)
         {
             _packageObjects = packageObjects;
             _objectOnly = objectOnly;
         }
 
-        internal IReadOnlyCollection<string> PackageNames => _packageObjects.Keys.ToArray();
-
+        internal IReadOnlyCollection<string> PackageNames => _packageObjects.Keys;
         internal IReadOnlyCollection<string> ObjectOnlyReferences => _objectOnly;
-
         internal bool IsEmpty => _packageObjects.Count == 0 && _objectOnly.Count == 0;
 
-        public bool MayContain(
-            string packageAlias,
-            string physicalPackageName,
-            string objectName)
-        {
-            var normalizedObject = NormalizeObjectName(objectName);
-            if (MatchesAny(_objectOnly, normalizedObject) ||
-                MatchesPackage(packageAlias, normalizedObject))
-            {
-                return true;
-            }
+        public bool MayContain(string packageAlias, string physicalPackageName, string objectName) =>
+            ForPackage(packageAlias, physicalPackageName).MayContain(objectName);
 
+        // A package's two names and the sets they point to are the same for every export.
+        internal PackageCandidates ForPackage(string packageAlias, string physicalPackageName)
+        {
+            if (IsEmpty) return default;
             var alias = NormalizePackageName(packageAlias);
             var physical = NormalizePackageName(physicalPackageName);
-            return !physical.Equals(alias, StringComparison.Ordinal) &&
-                   MatchesPackage(physical, normalizedObject);
+            return new PackageCandidates(_objectOnly.Count == 0 ? null : _objectOnly,
+                _packageObjects.GetValueOrDefault(alias),
+                physical == alias ? null : _packageObjects.GetValueOrDefault(physical));
         }
 
-        private bool MatchesPackage(string packageName, string objectName)
+        internal readonly struct PackageCandidates(HashSet<string>? objects, HashSet<string>? aliases, HashSet<string>? physical)
         {
-            var normalizedPackage = NormalizePackageName(packageName);
-            return _packageObjects.TryGetValue(normalizedPackage, out var candidates) &&
-                   MatchesAny(candidates, objectName);
-        }
+            public bool MayContain(string objectName)
+            {
+                if (objects is null && aliases is null && physical is null) return false;
+                var name = NormalizeObjectName(objectName);
+                return MatchesAny(objects, name) || MatchesAny(aliases, name) || MatchesAny(physical, name);
+            }
 
-        private static bool MatchesAny(IReadOnlySet<string> candidates, string objectName) =>
-            candidates.Any(reference => IsAssetFamilyMember(objectName, reference));
+            private static bool MatchesAny(HashSet<string>? candidates, string name)
+            {
+                if (candidates is null) return false;
+                if (candidates.Contains(name)) return true;
+                // Same family rule as IsAssetFamilyMember. Probe only prefixes ending at a
+                // separator, without allocating substrings or scanning every family in the set.
+                var lookup = candidates.GetAlternateLookup<ReadOnlySpan<char>>();
+                for (var i = 0; i < name.Length; i++)
+                    if (name[i] is '_' or '-' && lookup.Contains(name.AsSpan(0, i))) return true;
+                return false;
+            }
+        }
     }
 }

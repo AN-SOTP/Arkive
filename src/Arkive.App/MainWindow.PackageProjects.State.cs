@@ -912,12 +912,11 @@ public partial class MainWindow : Window
 
     private void ApplyGuidedProjectFilter(GuidedTexturePackageRow package)
     {
-        var query = GuidedProjectFilterTextBox?.Text?.Trim() ?? string.Empty;
+        var query = new AssetQuery(GuidedProjectFilterTextBox?.Text ?? string.Empty);
         var favoritesOnly = GuidedFavoritesOnlyCheckBox?.IsChecked == true;
         _guidedVisibleAssets = package.Assets
             .Where(row => !favoritesOnly || row.Entry.Manifest.IsFavorite)
-            .Where(row => string.IsNullOrWhiteSpace(query) || AssetSearch.Matches(
-                query, row.DisplayName, row.ObjectName, row.ImpactSummary, row.State))
+            .Where(row => query.Matches(row.DisplayName, row.ObjectName, row.ImpactSummary, row.State))
             .ToArray();
         var previousId = (GuidedTextureModsGrid.SelectedItem as GuidedTextureModRow)?
             .Entry.Manifest.ProjectId;
@@ -927,8 +926,7 @@ public partial class MainWindow : Window
                        _guidedVisibleAssets.FirstOrDefault();
         GuidedTextureModsGrid.SelectedItem = selected;
         _guidedVisibleMeshes = package.MeshAssets
-            .Where(row => string.IsNullOrWhiteSpace(query) || AssetSearch.Matches(
-                query, row.DisplayName, row.ObjectName, row.State))
+            .Where(row => query.Matches(row.DisplayName, row.ObjectName, row.State))
             .ToArray();
         var previousMeshId = (GuidedMeshModsGrid.SelectedItem as GuidedMeshModRow)?
             .Entry.Manifest.EditId;
@@ -937,8 +935,7 @@ public partial class MainWindow : Window
             row.Entry.Manifest.EditId.Equals(previousMeshId, StringComparison.OrdinalIgnoreCase)) ??
                                          _guidedVisibleMeshes.FirstOrDefault();
         _guidedVisibleStaticMeshes = package.StaticMeshAssets
-            .Where(row => string.IsNullOrWhiteSpace(query) || AssetSearch.Matches(
-                query, row.DisplayName, row.ObjectName, row.State, row.Collision))
+            .Where(row => query.Matches(row.DisplayName, row.ObjectName, row.State, row.Collision))
             .ToArray();
         var previousStaticId = (GuidedStaticMeshModsGrid.SelectedItem as GuidedStaticMeshModRow)?
             .Entry.Manifest.EditId;
@@ -947,8 +944,7 @@ public partial class MainWindow : Window
             row.Entry.Manifest.EditId.Equals(previousStaticId, StringComparison.OrdinalIgnoreCase)) ??
                                               _guidedVisibleStaticMeshes.FirstOrDefault();
         _guidedVisibleMaterials = package.MaterialAssets
-            .Where(row => string.IsNullOrWhiteSpace(query) || AssetSearch.Matches(
-                query, row.DisplayName, row.ObjectName, row.State))
+            .Where(row => query.Matches(row.DisplayName, row.ObjectName, row.State))
             .ToArray();
         var previousMaterialId = (GuidedMaterialModsGrid.SelectedItem as GuidedMaterialModRow)?
             .Entry.Document.EditId;

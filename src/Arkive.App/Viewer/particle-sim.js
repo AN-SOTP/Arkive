@@ -6,8 +6,19 @@
 // colour, dynamic parameters and texture coordinates as the game's vertex factories feed them. Materials the cache
 // has no shader for are approximated by their first texture and blend mode.
 import * as THREE from 'three';
+import { animateUniforms } from './uniform-animation.js';
+import { ribbonStrip, ribbonVertex, ribbonBuffers, writeRibbon } from './particle-ribbon.js';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
-import { EFFECTS_LAYER, SCENE_DEPTH } from './effects-pass.js';
+import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
+import { EFFECTS_LAYER, SCENE_DEPTH, SCENE_COLOUR } from './effects-pass.js';
+
+export function wrapping(mode) {
+  switch (mode?.toLowerCase()) {
+    case 'ta_clamp': return THREE.ClampToEdgeWrapping;
+    case 'ta_mirror': return THREE.MirroredRepeatWrapping;
+    default: return THREE.RepeatWrapping;
+  }
+}
 
 export const MAX_PARTICLES = 4000;
 // Instance buffers start small and double as an emitter needs more, so spawning an effect allocates little.
@@ -65,7 +76,28 @@ function selectionWeight(recipe, r, g, b, base) {
 
 // ---- Baked value tables: two header floats, then samples of ChunkSize floats ----
 // A one-dimensional table gives a number; a vector table fills `out` (a new array when none is given).
+function sampleCurve({ curve, values, dimensions }, time, result) {
+  let lo = 0, hi = curve.length;
+  while (lo + 1 < hi) {
+    const mid = (lo + hi) >> 1;
+    if (curve[mid].time <= time) lo = mid;
+    else hi = mid;
+  }
+  const a = curve[lo], b = curve[hi];
+  const span = b ? b.time - a.time : 0;
+  const t = span > 0 ? Math.max(0, (time - a.time) / span) : 0;
+  for (let d = 0; d < dimensions; d++) {
+    const x = values[2 + lo * dimensions + d];
+    if (!t || a.mode === 'cim_constant') { result[d] = x; continue; }
+    const y = values[2 + hi * dimensions + d];
+    result[d] = a.mode === 'cim_linear' ? x + (y - x) * t :
+      x + (y - x) * t * t * (3 - 2 * t) + span * t * (1 - t) * ((1 - t) * a.leave[d] - t * b.arrive[d]);
+  }
+  return dimensions === 1 ? result[0] : result;
+}
+
 export function sample(table, time, random, out = null) {
+  if (table.curve) return sampleCurve(table, time, out ?? new Array(3));
   const dims = table.dimensions, chunk = table.chunkSize, v = table.values;
   const entries = Math.max(1, Math.floor((v.length - 2) / chunk));
   const position = Math.max(0, (time - table.startTime) * table.timeScale);
@@ -73,17 +105,23 @@ export function sample(table, time, random, out = null) {
   const i1 = Math.min(entries - 1, i0 + 1);
   const t = Math.min(1, position - i0);
   const ranged = chunk >= dims * 2;
+  const extreme = table.operation === 3;
   const o0 = 2 + i0 * chunk, o1 = 2 + i1 * chunk;
   if (dims === 1) {
     let a = v[o0], b = v[o1];
-    if (ranged) { const r = random[0]; a += (v[o0 + 1] - a) * r; b += (v[o1 + 1] - b) * r; }
+    if (ranged) {
+      const r = extreme ? Number(random[0] >= .5) : random[0];
+      a += (v[o0 + 1] - a) * r; b += (v[o1 + 1] - b) * r;
+    }
     return a + (b - a) * t;
   }
   const result = out ?? new Array(dims);
   for (let d = 0; d < dims; d++) {
     let a = v[o0 + d], b = v[o1 + d];
     if (ranged) {
-      const r = random[d % random.length];
+      const lock = table.axisLock & 7;
+      const axis = lock === 4 || lock === 1 && d === 1 || lock === 2 && d === 2 ? 0 : lock === 3 && d === 2 ? 1 : d;
+      const r = extreme ? Number(random[0] >= .5) : random[axis % random.length];
       a += (v[o0 + dims + d] - a) * r;
       b += (v[o1 + dims + d] - b) * r;
     }
@@ -148,9 +186,23 @@ export function effectParameters(parameters) {
 // viewer's X, Y and Z axes (see ueRotator for the signs).
 const meshTurns = (v) => new THREE.Vector3(-v[0], -v[2], v[1]).multiplyScalar(Math.PI * 2);
 
+// The native frame packs shared geometry once; per-emitter clones would consume the budget repeatedly.
+const meshRotations = new WeakMap();
+function rotatedMesh(source, { pitch = 0, yaw = 0, roll = 0 }) {
+  if (!pitch && !yaw && !roll) return source;
+  let rotations = meshRotations.get(source);
+  if (!rotations) meshRotations.set(source, rotations = new Map());
+  const key = `${pitch}:${yaw}:${roll}`;
+  if (!rotations.has(key)) {
+    rotations.set(key, source.clone().applyQuaternion(ueRotator([pitch, yaw, roll])));
+  }
+  return rotations.get(key);
+}
+
 const NO_PARAMETERS = {};
 // The game's post materials are named for it: FX_T_Po_RedNoise_01, as particles are _Pa_ and meshes _Me_.
 const POST_MATERIAL = /^b?fx_[a-z]_po_/i;
+
 const WHITE = [1, 1, 1];
 
 // ---- Assets: textures, meshes and shaders by material and mesh name, loaded once and shared ----
@@ -188,6 +240,7 @@ export class EffectAssets {
         entry.texture = texture;
         entry.waiting.forEach((callback) => callback(texture));
         entry.waiting = [];
+        this.onTexture?.();
       });
     }
     if (entry.texture) done(entry.texture);
@@ -195,20 +248,23 @@ export class EffectAssets {
     return found;
   }
 
-  // A game shader's texture: raw values (the shader decodes sRGB itself), unflipped, repeating as the game samples.
-  gameTexture(url) {
-    let texture = this.gameTextures.get(url);
+  // A game shader's texture: raw values (the shader decodes sRGB itself), unflipped.
+  gameTexture(url, sampling) {
+    const x = wrapping(sampling?.addressX), y = wrapping(sampling?.addressY);
+    const key = `${x}:${y}:${url}`;
+    let texture = this.gameTextures.get(key);
     if (!texture) {
-      texture = this.textureLoader.load(url);
+      texture = this.textureLoader.load(url, () => this.onTexture?.());
       texture.colorSpace = THREE.NoColorSpace;
       texture.flipY = false;
-      texture.wrapS = texture.wrapT = THREE.RepeatWrapping;
-      this.gameTextures.set(url, texture);
+      texture.wrapS = x;
+      texture.wrapT = y;
+      this.gameTextures.set(key, texture);
     }
     return texture;
   }
 
-  mesh(name, done) {
+  mesh(name, done, overrideMaterial = false) {
     const url = this.meshes[name ?? ''];
     if (!url) return false;
     let entry = this.loadedMeshes.get(url);
@@ -227,20 +283,28 @@ export class EffectAssets {
           geometries.push(geometry);
         });
         entry.geometry = geometries[0] ?? null;
-        entry.waiting.forEach((callback) => callback(entry.geometry));
+        if (geometries.length > 1) entry.sections = geometries;
+        entry.waiting.forEach((callback) => callback());
         entry.waiting = [];
+        if (entry.geometry) this.onGeometry?.();
       }, undefined, () => { entry.waiting = []; });
     }
-    if (entry.geometry) done(entry.geometry);
-    else entry.waiting.push(done);
+    const deliver = () => {
+      if (overrideMaterial && entry.sections) entry.combined ??= mergeGeometries(entry.sections);
+      done(overrideMaterial && entry.combined ? entry.combined : entry.geometry, entry.sections);
+    };
+    if (entry.geometry) deliver();
+    else entry.waiting.push(deliver);
     return true;
   }
 
   // Game shaders the browser could not compile (found after a frame is drawn) fall back to the approximation.
   checkPrograms(renderer, effects) {
+    if (renderer.usingWebGL === false) return;
+    renderer = renderer.compatibility?.() ?? renderer;
     let broken = false;
     for (const effect of effects) {
-      for (const emitter of effect.emitters) {
+      for (const emitter of effect.drawEmitters ?? effect.emitters) {
         if (!emitter.shaderId || this.brokenShaders.has(emitter.shaderId)) continue;
         const program = renderer.properties.get(emitter.material)?.currentProgram;
         if (program?.diagnostics && program.diagnostics.runnable === false) {
@@ -260,12 +324,14 @@ export class EffectAssets {
 // flipbook frames' texture coordinates, its clip-space position and the camera direction in its tangent space.
 const COMMON_VARYINGS = `
   varying vec4 vColor; varying vec4 vDyn; varying vec4 vUv; varying vec4 vClip; varying vec3 vCam; varying vec2 vLocal; varying float vFacing;
-  varying float vSub;`;
+  varying float vSub;
+  varying vec4 vBasisX; varying vec4 vBasisZ;`;
 
 const SPRITE_VERTEX = `
   attribute vec4 iPos; attribute vec4 iSize; attribute vec3 iVel; attribute vec4 iColor; attribute vec4 iDyn;
+  attribute float iNextFrame;
   uniform float alignMode; uniform vec2 subImages; uniform float flipUv; uniform vec3 lockU; uniform vec3 lockV; uniform float lift;
-  uniform float blendFrames;
+  uniform float blendFrames; uniform vec2 pivotOffset;
   ${COMMON_VARYINGS}
   vec2 frameUv(float frame, vec2 uv, float columns, float rows) {
     frame = mod(floor(frame), columns * rows);
@@ -274,64 +340,64 @@ const SPRITE_VERTEX = `
     return flipUv > 0.5 ? vec2(at.x, 1.0 - at.y) : at;
   }
   void main() {
-    vec2 corner = position.xy;
-    vLocal = corner;
+    vec2 corner = position.xy + pivotOffset;
+    vLocal = position.xy;
     vFacing = 1.0;
     vec3 center3 = iPos.xyz; float rotation = iPos.w;
-    vec4 center;
+    vec4 center = modelViewMatrix * vec4(center3, 1.0);
+    float unit = length(modelMatrix[0].xyz);
+    center.xyz -= center.xyz * (iSize.w * unit / max(length(center.xyz), 1e-6));
     float s0 = sin(rotation), c0 = cos(rotation);
-    vec2 turned = vec2(c0 * corner.x - s0 * corner.y, s0 * corner.x + c0 * corner.y) * iSize.xy;
+    vec2 scaled = corner * abs(iSize.xy);
+    vec2 turned = vec2(c0 * scaled.x - s0 * scaled.y, s0 * scaled.x + c0 * scaled.y);
     if (alignMode > 2.5) {
       // Turns about a locked axis (lockU) to face the camera as far as it can.
-      center = modelViewMatrix * vec4(center3, 1.0);
-      float unit = length(modelMatrix[0].xyz);
       vec3 axis = normalize((modelViewMatrix * vec4(lockU, 0.0)).xyz);
       vec3 side = cross(axis, normalize(-center.xyz));
       side = length(side) > 1e-4 ? normalize(side) : vec3(1.0, 0.0, 0.0);
-      center.xyz += (side * corner.x * iSize.x + axis * corner.y * iSize.y) * unit;
+      center.xyz += (side * scaled.x + axis * scaled.y) * unit;
     } else if (alignMode > 1.5) {
       // Locked to a plane of the effect (lockU, lockV): flat on the ground for decals and Z locks, lifted by lift
       // centimetres (in local or world space alike: world space is in metres) so it does not fight the floor.
       vec3 up = vec3(0.0, lift * 0.01 / max(length(modelMatrix[1].xyz), 1e-6), 0.0);
-      center = modelViewMatrix * vec4(center3 + lockU * turned.x + lockV * turned.y + up, 1.0);
+      center.xyz += mat3(modelViewMatrix) * (lockU * turned.x + lockV * turned.y + up);
+    } else if (alignMode > 0.5) {
+      vec3 velocity = mat3(modelViewMatrix) * iVel;
+      vec3 axis = length(velocity) > 1e-6 ? normalize(velocity) : vec3(0.0, 1.0, 0.0);
+      vec3 side = cross(axis, -center.xyz);
+      side = length(side) > 1e-5 ? normalize(side) : vec3(1.0, 0.0, 0.0);
+      center.xyz += (side * scaled.x + axis * scaled.y) * unit;
     } else {
-      center = modelViewMatrix * vec4(center3, 1.0);
-      // Sizes are in the effect's own units; view space has the effect's scale (centimetres to metres) applied.
-      float unit = length(modelMatrix[0].xyz);
-      vec2 offset;
-      if (alignMode > 0.5) {
-        // Velocity-aligned: the sprite's up axis follows its motion on screen.
-        vec2 dir = (modelViewMatrix * vec4(iVel, 0.0)).xy;
-        dir = length(dir) > 1e-4 ? normalize(dir) : vec2(0.0, 1.0);
-        vec2 side = vec2(dir.y, -dir.x);
-        offset = side * corner.x * iSize.x + dir * corner.y * iSize.y;
-      } else {
-        float s = sin(rotation), c = cos(rotation);
-        vec2 scaled = corner * iSize.xy;
-        offset = vec2(c * scaled.x - s * scaled.y, s * scaled.x + c * scaled.y);
-      }
-      center.xy += offset * unit;
+      center.xy += turned * unit;
     }
-    // A camera offset draws the particle nearer the camera (or further) by that many units.
-    if (iSize.w != 0.0) center.xyz += normalize(-center.xyz) * iSize.w * length(modelMatrix[0].xyz);
     gl_Position = projectionMatrix * center;
-    vClip = gl_Position * 100.0;
+    #ifdef ARK_WORLD_POSITION
+      vClip = vec4(((center.xyz - viewMatrix[3].xyz) * mat3(viewMatrix)).xzy * 100.0, 1.0);
+    #else
+      vClip = gl_Position * 100.0;
+    #endif
     vCam = vec3(0.0, 0.0, 1.0);
+    vBasisX = vec4(1.0, 0.0, 0.0, 0.0);
+    vBasisZ = vec4(0.0, 0.0, 1.0, 1.0);
     vColor = iColor;
     vDyn = iDyn;
     // Texture coordinates run right and down from the texture's top left, as the game lays out flipbook frames.
     float columns = max(1.0, subImages.x), rows = max(1.0, subImages.y);
-    vec2 uv = vec2(corner.x + 0.5, 0.5 - corner.y);
-    // Both flipbook frames, the second packed (v, u) as the game's vertex factory packs it, and how far between them.
+    vec2 uv = vec2(position.x + 0.5, 0.5 - position.y);
+    if (iSize.x < 0.0) uv.x = 1.0 - uv.x;
+    if (iSize.y < 0.0) uv.y = 1.0 - uv.y;
+    // The SubUV factory passes TEXCOORD0 through: current UV in xy, next UV in zw.
     float frame = floor(iSize.z);
-    vec2 next = frameUv(frame + 1.0, uv, columns, rows);
-    vUv = vec4(frameUv(frame, uv, columns, rows), next.y, next.x);
+    vec2 next = frameUv(iNextFrame, uv, columns, rows);
+    vUv = vec4(frameUv(frame, uv, columns, rows), next);
     vSub = blendFrames > 0.5 ? fract(iSize.z) : 0.0;
+    vBasisX.w = vSub;
   }`;
 
 const MESH_VERTEX = `
   attribute vec4 iPos; attribute vec3 iScale; attribute vec4 iQuat; attribute vec4 iColor; attribute vec4 iDyn;
   uniform float flipUv;
+  attribute vec2 arkUv1; attribute vec4 arkColor; attribute vec4 arkTangent;
   ${COMMON_VARYINGS}
   vec3 rotate(vec4 q, vec3 v) { return v + 2.0 * cross(q.xyz, cross(q.xyz, v) + q.w * v); }
   void main() {
@@ -342,10 +408,32 @@ const MESH_VERTEX = `
     vec3 n = normalize(normalMatrix * rotate(iQuat, normal / max(iScale, vec3(1e-4))));
     float facing = dot(n, normalize(-view.xyz));
     vFacing = abs(facing);
-    vCam = vec3(sqrt(max(0.0, 1.0 - facing * facing)), 0.0, facing);
+    vBasisZ = vec4(normalize(n * mat3(viewMatrix)), 1.0);
+    #ifdef ARK_TANGENT
+      vec3 t = normalize(mat3(modelViewMatrix) * rotate(iQuat, arkTangent.xyz * iScale));
+      vBasisX = vec4(normalize(t * mat3(viewMatrix)), 0.0);
+      vBasisZ.w = arkTangent.w;
+      #ifdef ARK_LOCAL_MESH
+        vec3 ray = rotate(vec4(-iQuat.xyz, iQuat.w), (inverse(modelViewMatrix) * vec4(-view.xyz, 0.0)).xyz);
+        vec3 bitangent = cross(normal, arkTangent.xyz) * arkTangent.w;
+        vCam = (ray / max(iScale, vec3(1e-4))) * mat3(cross(bitangent, normal) * arkTangent.w, bitangent, normal);
+      #else
+        vCam = normalize(-view.xyz) * mat3(t, cross(n, t) * arkTangent.w, n);
+      #endif
+    #else
+      vBasisX = vec4(1.0, 0.0, 0.0, 0.0);
+      vCam = vec3(sqrt(max(0.0, 1.0 - facing * facing)), 0.0, facing);
+    #endif
     vColor = iColor; vDyn = iDyn; vLocal = vec2(0.0); vSub = 0.0;
     vec2 at = flipUv > 0.5 ? vec2(uv.x, 1.0 - uv.y) : uv;
-    vUv = vec4(at, at.y, at.x);
+    #ifdef ARK_VERTEX_COLOR
+      vColor *= arkColor;
+    #endif
+    #ifdef ARK_UV1
+      vUv = vec4(at, arkUv1);
+    #else
+      vUv = vec4(at, at);
+    #endif
   }`;
 
 // The approximation: the material's first texture as a mask, its colour and blend mode.
@@ -382,23 +470,21 @@ function gameInput(input, colorLayout) {
     // Clip-space position (soft particles read the scene depth there; see ParticleShaderPlanner).
     TEXCOORD5: 'vClip',
     TEXCOORD6: 'vec4(vCam, 0.0)',
-    // The tangent basis: tangent and normal (its w the binormal sign), facing the camera.
-    TEXCOORD10: 'vec4(1.0, 0.0, 0.0, 0.0)', TEXCOORD11: 'vec4(0.0, 0.0, 1.0, 1.0)',
+    TEXCOORD10: 'vBasisX', TEXCOORD11: 'vBasisZ',
   }[`${input.semantic}${input.index}`];
   if (input.semantic === 'SV_IsFrontFace') return `${register} = gl_FrontFacing ? uvec4(0xFFFFFFFFu) : uvec4(0u);`;
   return `${register} = floatBitsToUint(${value ?? 'vec4(0.0, 0.0, 1.0, 1.0)'});`;
 }
 
-// The emitted light of a game shader is linear and HDR; the preview clamps it as the game's LDR output does and
-// encodes it for the screen. Translucent shaders write their opacity to o0.w.
-// Mesh particles: the game hands the mesh's shader each particle's colour in the engine's constant ahead of the
-// material's own (ark_cb0[1]) instead of a vertex input; one draw holds every particle, so it reads the per-particle
-// colour instead.
-function meshColour(shader) {
+// Mesh emitters normally update constants for each draw. Instancing needs the corresponding particle attributes.
+function meshInputs(shader) {
+  let body = shader.function;
+  if (shader.meshDynamicRegister != null)
+    body = body.replaceAll(`floatBitsToUint(ark_cb0[${shader.meshDynamicRegister}])`, 'floatBitsToUint(vDyn)');
   const color0 = shader.inputs.find((input) => input.semantic === 'COLOR' && input.index === 0);
-  const usesColor0 = color0 && shader.function.includes(`ark_in${color0.register}`);
-  if (usesColor0 || !(shader.firstParameter >= 2)) return shader.function;
-  return shader.function.replaceAll('floatBitsToUint(ark_cb0[1])', 'floatBitsToUint(vColor)');
+  const usesColor0 = color0 && body.includes(`ark_in${color0.register}.`);
+  if (usesColor0 || !(shader.firstParameter >= 2)) return body;
+  return body.replaceAll('floatBitsToUint(ark_cb0[1])', 'floatBitsToUint(vColor)');
 }
 
 function gameFragment(shader, prelude, blend, mesh = false) {
@@ -407,6 +493,7 @@ function gameFragment(shader, prelude, blend, mesh = false) {
   // Linear, unclamped light (the effects pass brings it into range); modulate darkens what is behind by its brightness.
   const output = {
     additive: 'vec3 c = max(o.rgb, vec3(0.0)); if (max(c.r, max(c.g, c.b)) < 0.0005) discard; gl_FragColor = vec4(c, 0.0);',
+    composite: 'gl_FragColor = vec4(max(o.rgb, vec3(0.0)), clamp(o.a, 0.0, 1.0));',
     modulate: 'float k = dot(clamp(o.rgb, 0.0, 1.0), vec3(0.2126, 0.7152, 0.0722)); gl_FragColor = vec4(0.0, 0.0, 0.0, 1.0 - k);',
     opaque: 'gl_FragColor = vec4(max(o.rgb, vec3(0.0)), 1.0);',
   }[blend] ?? 'float a = clamp(o.a, 0.0, 1.0); if (a < 0.002) discard; gl_FragColor = vec4(max(o.rgb, vec3(0.0)) * a, a);';
@@ -414,7 +501,7 @@ function gameFragment(shader, prelude, blend, mesh = false) {
   ${COMMON_VARYINGS}
   ${shader.declarations}
   ${prelude}
-  ${mesh ? meshColour(shader) : shader.function}
+  ${mesh ? meshInputs(shader) : shader.function}
   void main() {
     ${shader.inputs.map((input) => gameInput(input, shader.inputs.some((item) => item.semantic === 'COLOR'))).join('\n    ')}
     ark_game_shader();
@@ -444,7 +531,7 @@ function premultiplied(material) {
 }
 
 const BLEND = {
-  blend_additive: 'additive', blend_translucent: 'translucent', blend_alphacomposite: 'translucent',
+  blend_additive: 'additive', blend_translucent: 'translucent', blend_alphacomposite: 'composite',
   blend_modulate: 'modulate', blend_modulateandadd: 'additive', blend_opaque: 'opaque', blend_masked: 'opaque',
 };
 
@@ -453,27 +540,81 @@ const DYNAMIC_METHODS = ['edpv_userset', 'edpv_velocityx', 'edpv_velocityy', 'ed
 
 // Scratch values for writing particles without allocating.
 const scratch = { color: [0, 0, 0], scale: [0, 0, 0], size: [0, 0, 0], m: [0, 0, 0], v: [0, 0, 0] };
+scratch.delta = new THREE.Vector3();
+scratch.transform = new THREE.Matrix3();
+scratch.view = new THREE.Matrix4();
 const euler = new THREE.Euler(), quat = new THREE.Quaternion();
+
+function directed(v, positive, negative) {
+  if (positive === false) return negative === false ? 0 : -Math.abs(v);
+  return negative === false ? Math.abs(v) : v;
+}
+
+export function surfaceHeight(grid, x, z) {
+  if (!grid) return null;
+  const side = Math.sqrt(grid.length);
+  const u = x * 2 + (side - 1) / 2, v = z * 2 + (side - 1) / 2;
+  if (u < 0 || v < 0 || u > side - 1 || v > side - 1) return null;
+  const i = Math.floor(u), j = Math.floor(v), index = j * side + i;
+  const a = grid[index], b = grid[index + 1], c = grid[index + side], d = grid[index + side + 1];
+  if (i === side - 1 || j === side - 1 || a == null || b == null || c == null || d == null ||
+      Math.max(a,b,c,d) - Math.min(a,b,c,d) > 60) {
+    const nearest = grid[Math.round(v) * side + Math.round(u)];
+    return nearest == null ? null : nearest * .01;
+  }
+  const top = a + (b - a) * (u - i), bottom = c + (d - c) * (u - i);
+  return (top + (bottom - top) * (v - j)) * .01;
+}
 
 // ---- One emitter ----
 class Emitter {
-  constructor(model, effect) {
+  constructor(model, effect, section = null) {
+    this.spawnDisabled = model.modules.some(m => m.class === 'particlemodulespawn' && m.values.benabled === false);
+    if (model.modules.some(m => m.values.benabled === false))
+      model = { ...model, modules: model.modules.filter(m => m.values.benabled !== false || m.class === 'particlemodulerequired') };
     this.model = model;
     this.effect = effect;
     this.visible = model.enabled;
     const required = this.module('required');
     const value = (module, name, fallback) => module?.values?.[name] ?? fallback;
-    this.duration = Math.max(0.05, value(required, 'emitterduration', 1));
+    this.duration = Math.max(0.05, value(required, 'emitterduration', 1),
+      value(required, 'bemitterdurationuserange', false) ? value(required, 'emitterdurationlow', 0) : 0);
     this.loops = value(required, 'emitterloops', 0);
-    this.delay = value(required, 'emitterdelay', 0);
+    this.delay = Math.max(value(required, 'emitterdelay', 0),
+      value(required, 'bemitterdelayuserange', false) || value(required, 'bdelayuserange', false)
+        ? value(required, 'emitterdelaylow', 0) : 0);
+    this.delayFirstOnly = value(required, 'bdelayfirstlooponly', false);
+    this.killOnDeactivate = value(required, 'bkillondeactivate', false);
+    this.sortMode = value(required, 'sortmode', 'psortmode_none');
+    this.viewSorted = this.sortMode === 'psortmode_distancetoview' || this.sortMode === 'psortmode_viewprojdepth';
+    this.drawLimit = value(required, 'busemaxdrawcount', true) ? value(required, 'maxdrawcount', 500) : MAX_PARTICLES;
     this.killOnCompleted = value(required, 'bkilloncompleted', false);
     this.localSpace = value(required, 'buselocalspace', false);
+    this.accelModule = this.module('moduleacceleration')?.values;
+    if (this.localSpace && effect.parent && this.accelModule?.balwaysinworldspace)
+      this.worldToLocal = new THREE.Matrix3();
     this.subImages = [value(required, 'subimages_horizontal', 1), value(required, 'subimages_vertical', 1)];
     this.interpolation = value(required, 'interpolationmethod', 'psuvim_none');
+    this.randomChanges = Math.max(0, value(required, 'randomimagechanges', 0));
+    this.frameInterval = value(required, 'randomimagetime', 1 / (this.randomChanges + 1));
+    this.offsetCenter = value(required, 'boffsetcenter', false);
+    this.pivotOffset = this.offsetCenter
+      ? new THREE.Vector2(0.5 - value(required, 'offsetcenterx', 0.5), value(required, 'offsetcentery', 0.5) - 0.5)
+      : new THREE.Vector2();
     const alignment = value(required, 'screenalignment', 'psa_square');
     this.materialName = model.material;
     this.meshName = model.mesh;
     this.isMesh = !!model.mesh;
+    this.ribbon = !this.isMesh && this.module('typedataribbon')?.values;
+    if (this.ribbon && !this.localSpace && effect.parent &&
+        (this.ribbon.bclipsourcesegement ?? this.ribbon.bclipsourcesegment) === false)
+      this.ribbonHead = new THREE.Vector3();
+    this.perUnit = this.module('spawnperunit')?.values;
+    this.directLocation = !!this.module('locationdirect');
+    if (effect.parent && (this.perUnit || (this.ribbon && !this.localSpace))) {
+      this.lastOrigin = new THREE.Vector3();
+      this.movement = new THREE.Vector3();
+    }
     this.isDecal = model.modules.some((module) => module.class.includes('typedatadecal'));
     this.isTrail = model.modules.some((module) => /typedata(beam|trail|ribbon|animtrail)/.test(module.class));
     // Light emitters light the scene and distortion materials bend what is behind them; neither is drawn as particles.
@@ -481,16 +622,30 @@ class Emitter {
     this.isDistortion = /(^|_)(dist|distort|distortion|circledisort|worldoffset)(_|\d)|defaultparticle/.test(model.material ?? '') ||
       /distort|(^|[_-])dist([_-]|$)/i.test(model.name ?? '');
     if (this.isLight || this.isDistortion || !model.material || /^(null|none)$/i.test(model.material)) this.visible = false;
-    // A post material (fx_t_po_rednoise...) redraws the picture behind it, tinted or shaken: a flash over the whole
-    // screen in game. The preview has no such picture to hand it and would draw a solid block, so it is left out.
+    // Wait for a verified scene-colour binding before drawing a screen material.
     if (POST_MATERIAL.test(model.material ?? '')) { this.isDistortion = true; this.visible = false; }
     this.alignMode = this.isDecal ? 2 : alignment === 'psa_velocity' ? 1 : 0;
     // Axis locks: a locked plane (epal_x/y/z, its two in-plane axes as lockU and lockV in the viewer's axes) or an axis
     // the sprite turns about (epal_rotate_*).
     this.lockU = [1, 0, 0]; this.lockV = [0, 0, 1]; this.lift = this.isDecal ? 0.5 : 0;
+    this.decal = this.module('typedatadecal')?.values;
+    if (this.decal?.rotation) {
+      const rotation = ueRotator(this.decal.rotation, 65536);
+      this.lockU = AXIS_X.clone().applyQuaternion(rotation).toArray();
+      this.lockV = AXIS_Z.clone().applyQuaternion(rotation).toArray();
+    }
+    this.light = this.module('typedatalight')?.values.light;
+    // A named colour distribution drives the light itself, not a filter over its template colour.
+    if (this.light?.lightcolor && !model.modules.some(m => {
+      const colour = m.values.startcolor ?? m.values.coloroverlife;
+      return colour?.dimensions === 3 && Array.isArray(effect.parameters[colour.name?.toLowerCase()]);
+    }))
+      this.lightTint = new THREE.Color().fromArray(this.light.lightcolor).convertSRGBToLinear().toArray();
     // UE3's colour modules clamp alpha to 0-1 unless told not to (bClampAlpha defaults to true): the start alpha at
     // spawn, the alpha over life each frame.
     const colorModule = model.modules.find((module) => /^particlemodulecolor(_seeded)?$/.test(module.class));
+    this.initialColor = colorModule ? [0, 0, 0] : WHITE;
+    this.allowFlip = value(required, 'ballowimageflipping', false);
     const overLifeModule = model.modules.find((module) => module.class === 'particlemodulecoloroverlife');
     this.clampStartAlpha = colorModule?.values?.bclampalpha !== false;
     this.clampLifeAlpha = overLifeModule?.values?.bclampalpha !== false;
@@ -502,26 +657,57 @@ class Emitter {
     const AXES = { epal_rotate_x: [1, 0, 0], epal_rotate_y: [0, 0, 1], epal_rotate_z: [0, 1, 0] };
     if (PLANES[lock] && !this.isDecal) { [this.lockU, this.lockV] = PLANES[lock]; this.alignMode = 2; }
     else if (AXES[lock]) { this.lockU = AXES[lock]; this.alignMode = 3; }
-    this.cameraOffset = this.module('cameraoffset');
+    this.cameraOffsets = model.modules.filter(m => m.class.includes('cameraoffset') && m.values.cameraoffset);
     this.onGround = this.module('locationonground');
+    this.collision = this.module('particlemodulecollision')?.values;
+    this.killHeight = this.module('killheight')?.values;
+    const kill = this.module('efparticlemodulekilllength')?.values;
+    this.killLength = kill?.length;
+    this.scaleLength = kill?.bapplypsysscale === true;
+    this.vortex = this.module('efparticlemodulevortex')?.values;
+    if (this.vortex) {
+      const v = this.vortex;
+      this.vortexAxis = new THREE.Vector3(v.dirx ?? 0, v.dirz ?? 1, v.diry ?? 0).normalize();
+      this.vortexOffset = new THREE.Vector3(v.posx ?? 0, v.posz ?? 0, v.posy ?? 0);
+      this.vortexPivot = new THREE.Vector3();
+      this.turnAxis = new THREE.Vector3();
+    }
+    this.movie = this.module('subuvmovie')?.values;
+    if (effect.parent && (this.killLength || this.vortex) && !this.localSpace)
+      this.centre = new THREE.Vector3();
+    if (effect.parent && model.modules.some(m => m.values.veloverlife && !!m.values.binworldspace === this.localSpace)) {
+      this.velocityBasis = new THREE.Matrix3();
+      this.inverseBasis = new THREE.Matrix3();
+    }
+    if (this.collision || this.killHeight) this.plane = new THREE.Plane();
     // Glows locked flat on the ground sit a little above the preview's floor, as decals do.
     if (this.onGround && this.alignMode === 2) this.lift = Math.max(this.lift, 1);
-    this.squareSprites = alignment === 'psa_square' || alignment === 'psa_typespecific';
-    this.sphere = this.module('locationprimitivesphere');
+    this.squareSprites = !this.isDecal && (alignment === 'psa_square' || alignment === 'psa_typespecific');
     this.cylinder = this.module('locationprimitivecylinder') ?? this.module('circlesurface');
+    const info = this.cylinder?.values.randomseedinfo;
+    if (info) {
+      const supplied = info.bgetseedfrominstance ? effect.parameters[info.parametername?.toLowerCase()] : null;
+      const seeds = info.randomseeds ?? [];
+      const index = info.binstanceseedisindex && Number.isFinite(supplied) ? Math.trunc(supplied)
+        : info.brandomlyselectseedarray && seeds.length ? Math.abs(effect.seed % seeds.length) : 0;
+      this.spinSeed = !info.binstanceseedisindex && Number.isFinite(supplied) ? Math.trunc(supplied) : seeds[index] ?? seeds[0];
+      this.repeatSeed = info.bresetseedonemitterlooping !== false;
+    }
     // Up to four values per particle the material reads (dissolve, panning...); 1 when the emitter sets none.
     const dynamic = this.module('parameterdynamic');
     this.dynamic = (dynamic?.values?.dynamicparams ?? []).slice(0, 4).map((param) => ({
       table: param.paramvalue && (Array.isArray(param.paramvalue.values) || param.paramvalue.modes) ? param.paramvalue : null,
       method: Math.max(0, DYNAMIC_METHODS.indexOf(param.valuemethod ?? 'edpv_userset')),
-      emitterTime: !!param.busemittertime,
+      scaleVelocity: !!param.bscalevelocitybyparamvalue,
+      emitterTime: !!param.buseemittertime,
       spawnOnly: !!param.bspawntimeonly,
     }));
     this.hasDynamic = !!dynamic;
     this.particles = [];
-    this.random = Math.random;
+    this.seed = effect.seed ^ Math.imul(model.index + 1, 0x9e3779b1);
     this.capacity = 0;
-    this.buildRenderer();
+    this.meshRequested = !!section;
+    this.buildRenderer(section);
     this.applyRecipe(effect.recipe);
     this.reset();
   }
@@ -532,10 +718,12 @@ class Emitter {
 
   applyRecipe(recipe) {
     // Each setting is the first table of that name among the modules; over-life multipliers stack.
-    const tables = {};
+    const tables = {}, primitives = [];
     const lists = { lifemultiplier: [], colorscaleoverlife: [], alphascaleoverlife: [], startlocation: [], veloverlife: [],
-      rotationratelife: [], meshrotationratelife: [] };
+      rotationratelife: [], meshrotationratelife: [], startrotation: [], startvelocity: [], startvelocityradial: [] };
     for (const module of this.model.modules) {
+      const shape = /locationprimitive(sphere|cylinder)|locationcirclesurface/.test(module.class) ? { module } : null;
+      if (shape) primitives.push(shape);
       for (const [property, value] of Object.entries(module.values)) {
         if (!value || (!Array.isArray(value.values) && !value.modes)) continue;
         // Size, sprite spin and mesh spin over life all name their curve LifeMultiplier.
@@ -543,15 +731,17 @@ class Emitter {
           : module.class.includes('meshrotationratemultiplylife') ? 'meshrotationratelife'
           : module.class.includes('rotationratemultiplylife') ? 'rotationratelife' : property;
         const effective = applyRecipe(value, name, recipe);
+        if (shape) shape[name] = effective;
         const isSpawnRate = name === 'rate' || name === 'spawnrate';
         if (name in lists) lists[name].push({ table: effective, module });
         else if (!(name in tables) || (isSpawnRate && module.class.includes('spawn'))) tables[name] = effective;
       }
     }
     this.tables = tables;
+    this.primitives = primitives;
     this.lists = lists;
     const spawn = this.module('particlemodulespawn') ?? this.module('required');
-    this.bursts = (spawn?.values?.burstlist ?? this.module('required')?.values?.burstlist ?? [])
+    this.bursts = (this.spawnDisabled ? [] : spawn?.values?.burstlist ?? this.module('required')?.values?.burstlist ?? [])
       .map((burst) => ({ count: burst.count ?? 0, low: burst.countlow ?? -1, time: burst.time ?? 0 }));
   }
 
@@ -559,19 +749,39 @@ class Emitter {
     return table.modes ? sampleParameter(table, time, random, this.effect.parameters, out) : sample(table, time, random, out);
   }
 
+  random() {
+    this.state = (Math.imul(this.state, 1664525) + 1013904223) >>> 0;
+    return this.state / 4294967296;
+  }
+
+  primitiveRandom() {
+    if (this.spinState == null) return this.random();
+    this.spinState = (Math.imul(this.spinState, 196314165) + 907633515) | 0;
+    return (this.spinState & 0x7fffff) / 8388608;
+  }
+
   reset() {
+    this.state = this.seed;
+    this.spinState = this.spinSeed;
+    this.sourceIndex = 0;
+    for (const link of this.eventLinks ?? []) link.sequence = 0;
     this.particles.length = 0;
     this.spawnIndex = 0;
     this.emitTime = 0;
     this.spawnCarry = 0;
+    this.unitCarry = 0;
+    if (this.lastOrigin) this.effect.parent.getWorldPosition(this.lastOrigin);
     this.loopIndex = 0;
     this.burstsFired = new Set();
     this.done = false;
   }
 
-  get finishedAt() { return this.loops === 0 ? Infinity : this.delay + this.duration * this.loops; }
+  get finishedAt() {
+    return this.loops === 0 ? Infinity : this.duration * this.loops + this.delay * (this.delayFirstOnly ? 1 : this.loops);
+  }
 
   spawnRate(time) {
+    if (this.spawnDisabled) return 0;
     const rate = this.tables.rate ?? this.tables.spawnrate;
     // An emitter whose spawn rate the package leaves out emits the engine's default 20 a second.
     let value = rate ? this.value(rate, time, [0.5]) : 20 * this.effect.recipe.spawnRate;
@@ -586,6 +796,7 @@ class Emitter {
       if (param.spawnOnly && p.age > 0) continue;
       let value = param.table ? this.value(param.table, param.emitterTime ? this.emitTime : life, p.seeds) : 1;
       if (Array.isArray(value)) value = value[0];
+      if (param.method) value = (param.scaleVelocity ? value : 1) * (this.localSpace || !this.effect.parent ? 1 : 100);
       if (param.method === 1) value *= p.vel.x;
       else if (param.method === 2) value *= p.vel.z;
       else if (param.method === 3) value *= p.vel.y;
@@ -594,40 +805,46 @@ class Emitter {
     }
   }
 
-  spawn() {
+  spawn(fraction, eventOrigin, inherited) {
     if (this.particles.length >= MAX_PARTICLES) return;
     const rnd = () => [this.random(), this.random(), this.random()];
     const t = this.tables, time = this.emitTime;
     // A particle without a lifetime lives until its emitter is done; without a size it is one unit across (mesh
     // particles keep their mesh's size).
     const life = t.lifetime ? Math.max(0.01, this.value(t.lifetime, time, rnd())) : Infinity;
-    const size = t.startsize ? this.value(t.startsize, time, rnd()) : [1, 1, 1];
-    const sized = [0, 1, 2].map((axis) => Math.abs(size[axis] ?? size[0]));
+    const size = t.startsize ? this.value(t.startsize, time, rnd()) :
+      this.decal?.defaultsize ?? (this.light ? [this.light.radius ?? 200, 1, 1] : [1, 1, 1]);
+    const sized = [0, 1, 2].map((axis) => this.allowFlip ? size[axis] ?? size[0] : Math.abs(size[axis] ?? size[0]));
     // Every location module moves the particle by its own offset.
     const location = [0, 0, 0];
-    for (const { table } of this.lists.startlocation) {
-      const offset = this.value(table, time, rnd());
+    for (const { table, module } of this.lists.startlocation) {
+      const offset = this.value(table, time, module === this.cylinder && this.spinSeed != null
+        ? [this.primitiveRandom(), this.primitiveRandom(), this.primitiveRandom()] : rnd());
       location[0] += offset[0]; location[1] += offset[1]; location[2] += offset[2];
     }
+    let rotation = 0;
+    for (const { table } of this.lists.startrotation) {
+      const turn = this.value(table, time, rnd());
+      if (Array.isArray(turn)) rotation = Array.isArray(rotation) ? rotation.map((v, i) => v + turn[i]) : turn;
+      else if (!Array.isArray(rotation)) rotation += turn;
+    }
+    const spin = t.startrotationrate ? this.value(t.startrotationrate, time, rnd()) : 0;
     const p = {
-      age: 0, life,
+      age: 0, life, birthFraction: fraction ?? 0,
       size: sized,
       pos: toThree(location),
-      vel: t.startvelocity ? toThree(this.value(t.startvelocity, time, rnd())) : new THREE.Vector3(),
-      color: t.startcolor ? this.value(t.startcolor, time, rnd()) : [1, 1, 1],
+      vel: this.lists.startvelocity.length ? toThree(this.value(this.lists.startvelocity[0].table, time, rnd())) : new THREE.Vector3(),
+      color: t.startcolor ? this.value(t.startcolor, time, rnd()) : this.initialColor,
       alpha: t.startalpha ? this.startAlpha(this.value(t.startalpha, time, rnd())) : 1,
-      rot: t.startrotation ? this.value(t.startrotation, time, rnd()) * Math.PI * 2 : 0,
-      rotRate: t.startrotationrate ? this.value(t.startrotationrate, time, rnd()) * Math.PI * 2 : 0,
-      meshRot: t.startrotation && this.isMesh && Array.isArray(this.value(t.startrotation, time, [0.5]))
-        ? meshTurns(this.value(t.startrotation, time, rnd())) : new THREE.Vector3(),
-      meshRotRate: t.startrotationrate && this.isMesh && Array.isArray(this.value(t.startrotationrate, time, [0.5]))
-        ? meshTurns(this.value(t.startrotationrate, time, rnd())) : new THREE.Vector3(),
+      rot: Array.isArray(rotation) ? 0 : rotation * Math.PI * 2,
+      rotRate: Array.isArray(spin) ? 0 : spin * Math.PI * 2,
+      meshRot: Array.isArray(rotation) ? meshTurns(rotation) : new THREE.Vector3(0, rotation * Math.PI * 2, 0),
+      meshRotRate: Array.isArray(spin) ? meshTurns(spin) : new THREE.Vector3(),
       frame: this.interpolation.startsWith('psuvim_random') ? Math.floor(this.random() * this.subImages[0] * this.subImages[1]) : 0,
       seeds: rnd(),
       dyn: [1, 1, 1, 1],
       worldScale: 1,
     };
-    if (this.isMesh && t.startrotation && !Array.isArray(this.value(t.startrotation, time, [0.5]))) p.meshRot.y = p.rot;
     // Orbit (sampled at spawn, the module's default): an offset in Unreal units, a rotation in turns about X, Y and Z
     // and a rate in turns a second; the particle is drawn at the offset turned by the rotation.
     if (t.offsetamount || t.rotationamount || t.rotationrateamount) {
@@ -638,40 +855,127 @@ class Emitter {
         frame: null, scale: 1,
       };
     }
-    const sphere = this.sphere, cylinder = this.cylinder;
-    if (sphere || cylinder) {
-      const radius = t.startradius ? Math.abs(this.value(t.startradius, time, rnd())) : 50;
+    const parent = this.effect.parent;
+    for (let i = 0; i < this.lists.startvelocity.length; i++) {
+      const { table, module } = this.lists.startvelocity[i];
+      const velocity = i ? toThree(this.value(table, time, rnd())) : p.vel;
+      if (parent && module.values.binworldspace) {
+        parent.updateWorldMatrix(true, false);
+        scratch.transform.setFromMatrix4(parent.matrixWorld).invert();
+        velocity.multiplyScalar(.01).applyMatrix3(scratch.transform);
+      }
+      if (i) p.vel.add(velocity);
+    }
+    const accel = t.acceleration ?? t.acceldata;
+    if (accel) {
+      p.acceleration = toThree(this.value(accel, time, p.seeds));
+      if (parent) {
+        parent.updateWorldMatrix(true, false);
+        const scale = this.accelModule?.bapplyownerscale ? scratch.delta.setFromMatrixScale(parent.matrixWorld).x : .01;
+        if (this.accelModule?.balwaysinworldspace) p.acceleration.multiplyScalar(scale);
+        else if (!this.localSpace) p.acceleration.applyMatrix3(scratch.transform.setFromMatrix4(parent.matrixWorld));
+      }
+    }
+    for (const shape of this.primitives) {
+      const sphere = shape.module.class.includes('sphere');
+      const cylinder = sphere ? null : shape.module;
+      const spin = cylinder?.class.includes('cylinderspin');
+      const primitive = shape.module.values;
+      const circle = cylinder?.class.includes('circlesurface');
+      const scalar = (table, fallback) => table ? this.value(table, time, this.spinSeed == null ? rnd() : [this.primitiveRandom()]) : fallback;
+      const radius = Math.abs(scalar(shape.startradius, circle ? 1 : 50));
       const direction = new THREE.Vector3();
-      if (sphere) direction.randomDirection();
-      else {
+      if (sphere) {
+        direction.setFromSphericalCoords(1, Math.acos(2 * this.random() - 1), this.random() * 2 * Math.PI);
+      } else if (spin) {
+        const start = scalar(shape.startcylinderrot, 0);
+        const sweep = scalar(shape.spinangle, 0);
+        const a = (start + (sweep ? sweep * this.primitiveRandom() : 0)) * Math.PI / 180;
+        if (cylinder.values.spinaxis === 'pmlpcs_axis_x') direction.set(0, Math.cos(a), Math.sin(a));
+        else if (cylinder.values.spinaxis === 'pmlpcs_axis_y') direction.set(Math.cos(a), Math.sin(a), 0);
+        else direction.set(Math.cos(a), 0, Math.sin(a));
+      } else if (circle) {
         // Lost Ark's circle surface: a full or half circle from its start angle, at random or split evenly.
         const values = cylinder.values;
         const span = values.bhalfmode ? Math.PI : Math.PI * 2;
-        const split = values.splitcirclecount ?? 0;
+        const split = values.splitcirclecount ?? 6;
         const share = split > 0 ? ((this.spawnIndex++ % split) + 0.5) / split : this.random();
-        const start = values.startrot ? this.value(values.startrot, time, [0.5]) * Math.PI / 180 : 0;
-        const a = start + share * span;
+        const start = scalar(shape.startrot, 0) * Math.PI / 180;
+        const a = start + (values.bnegativeaxis ? -1 : 1) * share * span;
+        if (values.surfaceaxis === 'pmlcs_circle_axis_yz') direction.set(0, Math.sin(a), Math.cos(a));
+        else if (values.surfaceaxis === 'pmlcs_circle_axis_zx') direction.set(Math.sin(a), Math.cos(a), 0);
+        else direction.set(Math.cos(a), 0, Math.sin(a));
+      } else {
+        const a = this.random() * Math.PI * 2;
         direction.set(Math.cos(a), 0, Math.sin(a));
       }
-      const surface = (sphere ?? cylinder).values.surfaceonly ?? cylinder?.class.includes('circlesurface') ?? false;
-      const offset = direction.clone().multiplyScalar(radius * (surface ? 1 : Math.cbrt(this.random())));
-      if (cylinder && t.startheight) offset.y += (this.random() - 0.5) * this.value(t.startheight, time, rnd());
+      const surface = primitive.surfaceonly ?? circle ?? false;
+      const distance = radius * (surface ? 1 : sphere ? Math.cbrt(this.random()) : Math.sqrt(this.primitiveRandom()));
+      const offset = direction.clone().multiplyScalar(distance);
+      if (cylinder && shape.startheight) {
+        const height = (this.primitiveRandom() - 0.5) * scalar(shape.startheight, 0);
+        if (cylinder.values.spinaxis === 'pmlpcs_axis_x') offset.x += height;
+        else if (cylinder.values.spinaxis === 'pmlpcs_axis_y') offset.z += height;
+        else offset.y += height;
+      }
+      if (primitive.heightaxis === 'pmlpc_heightaxis_x') offset.set(offset.y, offset.x, offset.z);
+      if (primitive.heightaxis === 'pmlpc_heightaxis_y') offset.set(offset.x, offset.z, offset.y);
+      if (!spin) {
+        offset.x = directed(offset.x, primitive.positive_x, primitive.negative_x);
+        offset.z = directed(offset.z, primitive.positive_y, primitive.negative_y);
+        offset.y = directed(offset.y, primitive.positive_z, primitive.negative_z);
+      }
       p.pos.add(offset);
-      if ((sphere ?? cylinder).values.velocity) {
-        const vscale = t.velocityscale ? this.value(t.velocityscale, time, rnd()) : 1;
-        // The engine's sphere and cylinder push outward by the offset itself; Lost Ark's circle surface by its direction.
-        p.vel.add(direction.multiplyScalar(sphere || !cylinder.class.includes('circlesurface') ? radius * vscale : vscale));
+      if (primitive.velocity) {
+        const vscale = scalar(shape.velocityscale, 1);
+        if (cylinder && primitive.radialvelocity !== false) {
+          if (primitive.heightaxis === 'pmlpc_heightaxis_x' || primitive.spinaxis === 'pmlpcs_axis_x') offset.x = 0;
+          else if (primitive.heightaxis === 'pmlpc_heightaxis_y' || primitive.spinaxis === 'pmlpcs_axis_y') offset.z = 0;
+          else offset.y = 0;
+        }
+        p.vel.addScaledVector(circle ? direction : offset, vscale);
       }
     }
-    if (t.startvelocityradial) {
-      const radial = this.value(t.startvelocityradial, time, rnd());
+    for (const { table } of this.lists.startvelocityradial) {
+      const radial = this.value(table, time, rnd());
       if (p.pos.lengthSq() > 0) p.vel.add(p.pos.clone().normalize().multiplyScalar(radial));
+    }
+    if (this.source) {
+      const sources = this.source.particles;
+      if (!sources.length) return;
+      const link = this.sourceSpec;
+      const index = this.direct ? this.particles.length % sources.length :
+        link.selectionmethod?.endsWith('_sequential') ? this.sourceIndex++ % sources.length : Math.floor(this.random() * sources.length);
+      const source = sources[index];
+      const origin = source.pos.clone().add(this.sourceOffset);
+      if (this.direct) {
+        p.source = source;
+        p.sourcePosition = origin.clone();
+      }
+      if (!this.source.localSpace && this.effect.parent) this.effect.parent.worldToLocal(origin);
+      p.pos.add(origin);
+      if (link.inheritsourcevelocity) {
+        const velocity = scratch.delta.copy(source.vel);
+        if (!this.source.localSpace && parent)
+          velocity.applyMatrix3(scratch.transform.setFromMatrix4(parent.matrixWorld).invert());
+        p.vel.addScaledVector(velocity, link.inheritsourcevelocityscale ?? 1);
+      }
+      if (link.binheritsourcerotation) {
+        const scale = link.inheritsourcerotationscale ?? 1;
+        p.rot += source.rot * scale;
+        p.meshRot.addScaledVector(source.meshRot, scale);
+      }
+    }
+    if (this.directLocation && t.location) {
+      p.pathOffset = t.locationoffset ? this.value(t.locationoffset, time, rnd()) : [0, 0, 0];
+      this.placeOnPath(p, 0);
     }
     // World-space emitters leave their particles where they were spawned when the effect moves on.
     if (!this.localSpace && this.effect.parent) {
       const parent = this.effect.parent;
       parent.updateWorldMatrix(true, false);
       p.pos.applyMatrix4(parent.matrixWorld);
+      if (this.movement && fraction != null) p.pos.addScaledVector(this.movement, fraction - 1);
       const scale = new THREE.Vector3().setFromMatrixScale(parent.matrixWorld).x;
       const speed = p.vel.length();
       p.vel.transformDirection(parent.matrixWorld).multiplyScalar(speed * scale);
@@ -679,64 +983,277 @@ class Emitter {
       p.worldScale = scale;
       if (p.orbit) { p.orbit.frame = parent.getWorldQuaternion(new THREE.Quaternion()); p.orbit.scale = scale; }
     }
-    // Placed on the ground under where it would be (the character's feet in the preview).
-    if (this.onGround) {
-      const frame = this.localSpace || !this.effect.parent ? this.effect.group : null;
-      if (frame) {
-        frame.updateWorldMatrix(true, false);
-        const world = p.pos.clone().applyMatrix4(frame.matrixWorld);
-        world.y = this.effect.ground;
-        p.pos.copy(world.applyMatrix4(frame.matrixWorld.clone().invert()));
-      } else p.pos.y = this.effect.ground;
+    if (this.movie) {
+      const first = this.movie.startingframe ?? 1;
+      const frames = this.subImages[0] * this.subImages[1];
+      p.frame = first === 0 ? Math.floor(this.random() * frames) : Math.max(0, first - 1);
     }
-    p.cameraOffset = this.cameraOffset?.values?.cameraoffset ? this.value(this.cameraOffset.values.cameraoffset, time, rnd()) : 0;
+    if (this.killLength) {
+      const scale = this.effect.parent?.getWorldScale(scratch.delta).x ?? .01;
+      const unit = this.localSpace || !this.effect.parent ? 1 : scale;
+      const limit = this.value(this.killLength, time, p.seeds) * unit * (this.scaleLength ? 1 : .01 / Math.max(1e-8, scale));
+      p.limitSquared = limit > 0 ? limit * limit : Infinity;
+    }
+    if (this.vortex) {
+      p.turn = this.vortex.power ?? 100;
+      p.spinUp = t.poweracceleration ? this.value(t.poweracceleration, time, p.seeds) : 0;
+    }
+    if (eventOrigin) {
+      p.pos.add(eventOrigin);
+      p.fromEvent = true;
+      if (inherited) p.vel.add(inherited);
+    }
+    if (this.collision) {
+      p.initialBounces = p.bounces = t.maxcollisions ? Math.max(1, Math.floor(this.value(t.maxcollisions, time, p.seeds))) : 1;
+      p.damping = t.dampingfactor ? toThree(this.value(t.dampingfactor, time, p.seeds)) : new THREE.Vector3(.5, .5, .5);
+      p.angularDamping = t.dampingfactorrotation ? toThree(this.value(t.dampingfactorrotation, time, p.seeds)) : new THREE.Vector3(1, 1, 1);
+      p.delay = t.delayamount ? this.value(t.delayamount, time, p.seeds) : 0;
+    }
+    if (this.onGround && !(t.skiplocation && this.value(t.skiplocation, time, p.seeds) > 0)) {
+      p.groundAdjust = t.adjustlocation ? toThree(this.value(t.adjustlocation, time, p.seeds)) : null;
+      p.surface = this.effect.surface?.();
+      p.groundPending = !this.placeOnGround(p, true) && this.onGround.values.bcontinouscheck;
+    }
+    p.cameraOffset = 0;
+    for (const { values } of this.cameraOffsets) {
+      const offset = this.value(values.cameraoffset, time, rnd());
+      if (values.updatemethod === 'epcoum_additive') p.cameraOffset += offset;
+      else if (values.updatemethod === 'epcoum_scalar') p.cameraOffset *= offset;
+      else p.cameraOffset = offset;
+    }
+    p.cameraOffset *= p.worldScale;
     if (this.dynamic.length) this.dynamicValues(p, 0);
     this.particles.push(p);
+    if (this.eventLinks) this.queueEvent('epet_spawn', p);
   }
 
-  update(dt, effectTime, active) {
-    const local = effectTime - this.delay;
-    if (local >= 0 && !this.done && active) {
-      const loopTime = local % this.duration;
-      const loop = Math.floor(local / this.duration);
-      if (loop !== this.loopIndex) { this.loopIndex = loop; this.burstsFired.clear(); }
+  queueEvent(type, p) {
+    if (!this.effect.active || p.fromEvent && type === 'epet_spawn') return;
+    for (const link of this.eventLinks) {
+      if (link.type !== type || ++link.sequence % link.frequency || this.effect.spawnEvents.length >= MAX_PARTICLES) continue;
+      if (link.first && p.bounces !== p.initialBounces - 1 || link.last && p.bounces > 0) continue;
+      const origin = p.pos.clone();
+      const velocity = link.inherit ? p.vel.clone() : null;
+      if (!this.localSpace && this.effect.parent) {
+        this.effect.parent.worldToLocal(origin);
+        velocity?.applyMatrix3(scratch.transform.setFromMatrix4(this.effect.parent.matrixWorld).invert());
+      }
+      this.effect.spawnEvents.push({ link, origin, velocity, time: this.emitTime, life: Math.min(1, p.age / p.life) });
+    }
+  }
+
+  receiveSpawn({ spec }, { link, origin, velocity, time, life }) {
+    if (this.done || this.particles.length >= MAX_PARTICLES) return;
+    const t = link.type === 'epet_death' && spec.buseparticletime ? life : time;
+    const amount = spec.spawncount ? this.value(spec.spawncount, t, [this.random()]) : 0;
+    const count = Math.min(MAX_PARTICLES - this.particles.length, Math.floor(amount));
+    const offset = spec.busepsyslocation ? new THREE.Vector3() : origin.clone();
+    const inherited = spec.binheritvelocity && velocity ? velocity.clone() : null;
+    if (inherited && spec.inheritvelocityscale)
+      inherited.multiply(toThree(this.value(spec.inheritvelocityscale, t, [this.random(), this.random(), this.random()])));
+    if (!this.localSpace && this.effect.parent) {
+      offset.applyMatrix3(scratch.transform.setFromMatrix4(this.effect.parent.matrixWorld));
+      inherited?.applyMatrix3(scratch.transform);
+    }
+    for (let i = 0; i < count; i++) this.spawn(undefined, offset, inherited);
+  }
+
+  placeOnGround(p, initial) {
+    const spec = this.onGround.values, parent = this.effect.parent;
+    const frame = this.localSpace || !parent ? this.effect.group : null;
+    const unit = parent ? .01 : this.effect.group.getWorldScale(scratch.delta).y;
+    const world = scratch.delta.copy(p.pos);
+    if (frame) frame.localToWorld(world);
+    const sampled = surfaceHeight(p.surface, world.x, world.z);
+    const height = sampled ?? this.effect.ground;
+    const distance = Math.abs(world.y - height);
+    if ((sampled != null && distance > (spec.fcheckbounds ?? 400) * unit) ||
+        (spec.benableskipheight && distance > (spec.fskipheight ?? 100) * unit)) return false;
+    world.y = height + (spec.foffsetheight ?? 0) * unit;
+    if (frame) frame.worldToLocal(world);
+    p.pos.copy(world);
+    if (p.groundAdjust) {
+      if (!frame && initial) p.groundAdjust.applyMatrix3(scratch.transform.setFromMatrix4(parent.matrixWorld));
+      if (initial) p.pos.add(p.groundAdjust);
+      else p.pos.y += p.groundAdjust.y;
+    }
+    return true;
+  }
+
+  preparePlane() {
+    const frame = this.localSpace || !this.effect.parent ? this.effect.group : this.effect.worldGroup;
+    frame.updateWorldMatrix(true, false);
+    const m = frame.matrixWorld.elements;
+    const plane = this.plane;
+    plane.normal.set(m[1], m[5], m[9]);
+    const scale = plane.normal.length();
+    if (scale < 1e-9) return false;
+    plane.normal.divideScalar(scale);
+    plane.constant = (m[13] - this.effect.ground) / scale;
+    if (this.killHeight) {
+      const base = this.killHeight.babsolute ? this.effect.ground : this.effect.group.getWorldPosition(scratch.delta).y;
+      const height = this.tables.height ? this.value(this.tables.height, this.emitTime, [.5]) : 0;
+      const unit = this.effect.parent ? .01 : scale;
+      this.limit = (base - this.effect.ground + height * unit) / scale;
+    }
+    return true;
+  }
+
+  hitGround(p, distance) {
+    p.pos.addScaledVector(this.plane.normal, -distance);
+    p.vel.reflect(this.plane.normal).multiply(p.damping);
+    p.meshRotRate.multiply(p.angularDamping);
+    p.rotRate *= p.angularDamping.x;
+    p.bounces--;
+    if (this.eventLinks) this.queueEvent('epet_collision', p);
+    if (p.bounces > 0) return true;
+    const mode = this.collision.collisioncompletionoption ?? 'epcc_kill';
+    if (mode === 'epcc_kill') return false;
+    p.resting = mode === 'epcc_freeze' || mode === 'epcc_freezemovement' || mode === 'epcc_freezetranslation';
+    if (p.resting) p.vel.setScalar(0);
+    if (mode === 'epcc_freeze' || mode === 'epcc_freezemovement' || mode === 'epcc_freezerotation') {
+      p.rotRate = 0;
+      p.meshRotRate.setScalar(0);
+      if (p.orbit) p.orbit.rate = [0, 0, 0];
+    }
+    return true;
+  }
+
+  placeOnPath(p, life) {
+    const point = this.value(this.tables.location, life, p.seeds, scratch.v);
+    const d = p.pathOffset;
+    p.pos.set(point[0] + d[0], point[2] + d[2], point[1] + d[1]);
+  }
+
+  update(frameTime, effectTime, active) {
+    if (!this.done && active && this.model.enabled) {
+      if (this.movement) {
+        this.effect.parent.getWorldPosition(this.movement);
+        this.movement.sub(this.lastOrigin);
+        this.lastOrigin.add(this.movement);
+      }
+      const period = this.duration + (this.delayFirstOnly ? 0 : this.delay);
+      const loop = Math.max(0, Math.floor((effectTime - (this.delayFirstOnly ? this.delay : 0)) / period + 1e-7));
+      const loopTime = effectTime - loop * period - this.delay;
+      if (loop !== this.loopIndex) {
+        this.loopIndex = loop;
+        this.burstsFired.clear();
+        if (this.repeatSeed) this.spinState = this.spinSeed;
+      }
       if (this.loops > 0 && loop >= this.loops) {
         this.done = true;
         // Particles without a lifetime last as long as their emitter; the rest live out their lives unless the
         // emitter kills them when it completes.
         if (this.killOnCompleted) this.particles.length = 0;
         else this.keep((p) => Number.isFinite(p.life));
-      } else {
-        this.emitTime = loopTime;
-        this.spawnCarry += this.spawnRate(loopTime) * dt;
-        while (this.spawnCarry >= 1) { this.spawn(); this.spawnCarry -= 1; }
-        for (let i = 0; i < this.bursts.length; i++) {
+      } else if (loopTime >= -1e-7) {
+        this.emitTime = Math.max(0, loopTime);
+        if (!this.perUnit || this.spawnAlongPath()) {
+          const rate = this.spawnRate(this.emitTime) * frameTime;
+          this.spawnCarry = this.spawnOverStep(this.spawnCarry, rate);
+        }
+        for (let i = 0; i < this.bursts.length && this.perUnit?.bprocessburstlist !== false; i++) {
           const burst = this.bursts[i];
-          if (this.burstsFired.has(i) || loopTime < burst.time) continue;
+          if (this.burstsFired.has(i) || this.emitTime < burst.time) continue;
           this.burstsFired.add(i);
           const count = burst.low >= 0 ? burst.low + Math.floor(this.random() * (burst.count - burst.low + 1)) : burst.count;
-          for (let n = 0; n < count; n++) this.spawn();
+          this.spawnBatch(count);
         }
       }
     }
     const t = this.tables;
-    if (t.acceleration && !this.acceleration) this.acceleration = toThree(this.value(t.acceleration, 0, [0.5, 0.5, 0.5]));
-    const acceleration = t.acceleration ? this.acceleration : null;
+    if (this.worldToLocal && this.particles.length) {
+      this.effect.parent.updateWorldMatrix(true, false);
+      this.worldToLocal.setFromMatrix4(this.effect.parent.matrixWorld).invert();
+    }
     const { veloverlife, rotationratelife, meshrotationratelife } = this.lists;
+    if (this.centre) this.effect.parent.getWorldPosition(this.centre);
+    if (this.vortex) {
+      this.turnAxis.copy(this.vortexAxis);
+      this.vortexPivot.copy(this.vortexOffset);
+      if (this.centre) {
+        this.vortexPivot.applyMatrix4(this.effect.parent.matrixWorld);
+        this.turnAxis.transformDirection(this.effect.parent.matrixWorld);
+      }
+    }
+    if (this.velocityBasis && this.particles.length) {
+      this.effect.parent.updateWorldMatrix(true, false);
+      this.velocityBasis.setFromMatrix4(this.effect.parent.matrixWorld);
+      if (!this.localSpace) this.velocityBasis.invert();
+      this.inverseBasis.copy(this.velocityBasis).invert();
+    }
+    const checkPlane = this.plane && this.particles.length && this.preparePlane();
     this.keep((p) => {
+      const dt = frameTime * (1 - p.birthFraction);
+      p.birthFraction = 0;
       p.age += dt;
-      if (p.age >= p.life) return false;
-      if (acceleration) p.vel.addScaledVector(acceleration, dt * p.worldScale);
-      const life = Number.isFinite(p.life) ? p.age / p.life : 0;
-      if (veloverlife.length) {
-        // Unreal X, Y, Z are the viewer's X, Z, Y.
-        let x = 1, y = 1, z = 1;
-        for (const { table } of veloverlife) {
-          const m = this.value(table, life, p.seeds, scratch.v);
-          if (Array.isArray(m)) { x *= m[0]; y *= m[2]; z *= m[1]; } else { x *= m; y *= m; z *= m; }
+      if (p.age >= p.life) return this.die(p);
+      const collide = checkPlane && p.bounces > 0 && p.age >= p.delay;
+      const previous = collide ? this.plane.distanceToPoint(p.pos) : 0;
+      if (p.source) {
+        if (p.source.age >= p.source.life || !this.source.particles.length) return false;
+        const delta = scratch.delta.copy(p.source.pos).add(this.sourceOffset).sub(p.sourcePosition);
+        p.sourcePosition.add(delta);
+        const parent = this.effect.parent;
+        if (parent && this.localSpace !== this.source.localSpace) {
+          parent.updateWorldMatrix(true, false);
+          scratch.transform.setFromMatrix4(parent.matrixWorld);
+          if (this.localSpace) scratch.transform.invert();
+          delta.applyMatrix3(scratch.transform);
         }
-        p.pos.x += p.vel.x * x * dt; p.pos.y += p.vel.y * y * dt; p.pos.z += p.vel.z * z * dt;
+        p.pos.add(delta);
+      }
+      if (p.acceleration && !p.resting) {
+        const a = this.worldToLocal ? scratch.delta.copy(p.acceleration).applyMatrix3(this.worldToLocal) : p.acceleration;
+        p.vel.addScaledVector(a, dt);
+      }
+      const life = Number.isFinite(p.life) ? p.age / p.life : 0;
+      if (p.pathOffset && !p.resting) {
+        scratch.delta.copy(p.pos);
+        this.placeOnPath(p, life);
+        if (!this.localSpace && this.effect.parent) this.effect.parent.localToWorld(p.pos);
+        if (dt > 0) p.vel.subVectors(p.pos, scratch.delta).multiplyScalar(1 / dt);
+      } else if (veloverlife.length) {
+        // Unreal X, Y, Z are the viewer's X, Z, Y.
+        const velocity = scratch.delta.copy(p.vel);
+        for (const { table, module } of veloverlife) {
+          const m = this.value(table, life, p.seeds, scratch.v);
+          if (!Array.isArray(m)) { velocity.multiplyScalar(m); continue; }
+          if (module.values.absolute) {
+            velocity.set(m[0], m[2], m[1]);
+            if (this.effect.parent) {
+              if (module.values.binworldspace) velocity.multiplyScalar(.01);
+              if (!!module.values.binworldspace === this.localSpace) velocity.applyMatrix3(this.inverseBasis);
+            }
+            continue;
+          }
+          const changeSpace = this.velocityBasis && !!module.values.binworldspace === this.localSpace && (m[0] !== m[1] || m[0] !== m[2]);
+          if (changeSpace) velocity.applyMatrix3(this.velocityBasis);
+          velocity.x *= m[0]; velocity.y *= m[2]; velocity.z *= m[1];
+          if (changeSpace) velocity.applyMatrix3(this.inverseBasis);
+        }
+        p.pos.addScaledVector(velocity, dt);
       } else p.pos.addScaledVector(p.vel, dt);
+      if (this.vortex && !p.resting && this.turnAxis.lengthSq() > 0) {
+        // EF's exact integrator isn't serialized. Rotate both the radius and the radial velocity
+        // so a converging spiral doesn't gain energy or drift outwards with a longer step.
+        const angle = (p.turn + .5 * p.spinUp * dt) * dt * Math.PI / 180;
+        p.turn += p.spinUp * dt;
+        quat.setFromAxisAngle(this.turnAxis, -angle);
+        p.pos.sub(this.vortexPivot).applyQuaternion(quat).add(this.vortexPivot);
+        p.vel.applyQuaternion(quat);
+      }
+      if ('surface' in p && (p.groundPending || this.onGround.values.btickupdate || p.surface !== this.effect.surface?.())) {
+        p.surface = this.effect.surface?.();
+        if (this.placeOnGround(p, p.groundPending)) p.groundPending = false;
+      }
+      if (this.killLength && (this.centre ? p.pos.distanceToSquared(this.centre) : p.pos.lengthSq()) > p.limitSquared)
+        return this.die(p);
+      if (checkPlane && (collide || this.killHeight)) {
+        const distance = this.plane.distanceToPoint(p.pos);
+        if (this.killHeight && (this.killHeight.bfloor ? distance < this.limit : distance > this.limit)) return this.die(p);
+        if (collide && previous >= -1e-5 && distance < 0 && distance < previous && !this.hitGround(p, distance)) return this.die(p);
+      }
       let spin = 1;
       for (const { table } of rotationratelife) {
         const m = this.value(table, life, p.seeds, scratch.v);
@@ -756,6 +1273,39 @@ class Emitter {
     });
   }
 
+  die(p) {
+    if (this.eventLinks) this.queueEvent('epet_death', p);
+    return false;
+  }
+
+  spawnAlongPath() {
+    const spec = this.perUnit;
+    const unit = spec.unitscalar ?? 50;
+    const d = this.movement;
+    const distance = d ? 100 * Math.hypot(spec.bignoremovementalongx ? 0 : d.x,
+      spec.bignoremovementalongy ? 0 : d.z, spec.bignoremovementalongz ? 0 : d.y) : 0;
+    if (unit > 0 && distance > 0 && this.tables.spawnperunit &&
+        !(spec.maxframedistance > 0 && distance > spec.maxframedistance)) {
+      const rate = this.value(this.tables.spawnperunit, this.emitTime, [0.5]);
+      this.unitCarry = this.spawnOverStep(this.unitCarry, rate * distance / unit);
+    }
+    return spec.bprocessspawnrate !== false &&
+      !(spec.bignorespawnratewhenmoving && distance > unit * (spec.movementtolerance ?? 0.1));
+  }
+
+  spawnOverStep(carry, amount) {
+    if (!(amount > 0) || !Number.isFinite(amount)) return carry;
+    const count = Math.floor(carry + amount + 1e-7);
+    const limit = Math.min(count, MAX_PARTICLES - this.particles.length);
+    for (let i = 1; i <= limit; i++) this.spawn(Math.min(1, (i - carry) / amount));
+    return Math.max(0, carry + amount - count);
+  }
+
+  spawnBatch(count) {
+    const limit = Math.min(count, MAX_PARTICLES - this.particles.length);
+    for (let i = 0; i < limit; i++) this.spawn();
+  }
+
   // Keeps the particles that pass, in place.
   keep(test) {
     const list = this.particles;
@@ -764,29 +1314,81 @@ class Emitter {
     list.length = kept;
   }
 
-  write() {
-    const count = this.visible ? Math.min(this.particles.length, MAX_PARTICLES) : 0;
-    if (count > this.capacity) this.allocate(Math.min(MAX_PARTICLES, Math.max(count, this.capacity * 2)));
+  get nativeAlive() {
+    const end = this.nativePlan?.persistent ? Infinity : this.finishedAt;
+    return !!this.nativePlan && !this.nativePlan.waitingForTrack && this.effect.time <= Math.min(end, (this.effect.stopStep ?? Infinity) / 60)
+      + this.nativePlan.tail + 1 / 60;
+  }
+
+  get renderPath() {
+    if (!this.model.enabled) return 'Disabled';
+    if (this.nativePlan?.waitingForTrack) return 'Requires an animation track';
+    if (this.nativePlan?.inactiveSources?.length) return 'Disabled source: ' + this.nativePlan.inactiveSources.join(', ');
+    if (this.nativePlan?.missingSources?.length) return 'Missing source: ' + this.nativePlan.missingSources.join(', ');
+    if (this.isLight) return 'Point light · native scene';
+    if (this.materialName === 'defaultparticle') return 'Source only';
+    if (this.isDistortion) return this.distortion ? 'Distortion · native scene' : 'Screen effect skipped';
+    if (!this.visible) return 'Hidden';
+    if (this.isMesh && !this.drawMesh) return 'Mesh unavailable';
+    if (!this.shaderId) return 'Approximation';
+    return this.effect.assets.textures[this.materialName].shader.exactVariant ? 'Game shader' : 'Nearest shader';
+  }
+
+  orderForView(camera) {
+    if (!this.geometry.instanceCount) return;
+    const transform = scratch.view.multiplyMatrices(camera.matrixWorldInverse, this.object.matrixWorld);
+    const depth = this.sortMode === 'psortmode_viewprojdepth';
+    const list = this.viewOrder ??= [];
+    list.length = this.particles.length;
+    for (let i = 0; i < list.length; i++) {
+      const p = list[i] = this.particles[i];
+      const pos = scratch.delta.copy(p.pos).applyMatrix4(transform);
+      p.distance = depth ? -pos.z : pos.lengthSq();
+    }
+    list.sort((a, b) => b.distance - a.distance);
+    this.write(true, list);
+  }
+
+  write(show = true, ordered = this.particles) {
+    this.nativeVisible = show && (this.visible || (this.isLight || !!this.distortion) && this.model.enabled) && this.nativeAlive;
+    if (this.nativePlan) {
+      this.geometry.instanceCount = this.lightCount = this.distortionCount = 0;
+      if (this.nativeVisible) this.updateUniforms();
+      return;
+    }
+    let count = show && (this.visible || ((this.isLight || this.distortion) && this.model.enabled)) ? Math.min(this.particles.length, MAX_PARTICLES,
+      this.drawLimit < 0 ? MAX_PARTICLES : this.drawLimit) : 0;
+    const connect = count > 0 && count < MAX_PARTICLES && this.ribbonHead && this.effect.active && !this.done;
+    const required = count + (connect ? 1 : 0);
+    if (required > this.capacity) this.allocate(Math.min(MAX_PARTICLES, Math.max(required, this.capacity * 2)));
     const t = this.tables;
     const frames = this.subImages[0] * this.subImages[1];
     const linearFrames = frames > 1 && (this.interpolation === 'psuvim_linear' || this.interpolation === 'psuvim_linear_blend');
     const tint = this.materialTint ?? WHITE;
     const { positions, colors, dynamics } = this;
     for (let i = 0; i < count; i++) {
-      const p = this.particles[i];
+      const p = ordered[!this.isTrail && this.sortMode === 'psortmode_age_newestfirst' ? ordered.length - 1 - i : i];
       // Settings over life read the particle's relative age; ones that never die stay at their start.
       const life = Number.isFinite(p.life) ? p.age / p.life : 0;
       const color = t.coloroverlife ? this.value(t.coloroverlife, life, p.seeds, scratch.color) : p.color;
       let alpha = t.alphaoverlife ? this.value(t.alphaoverlife, life, p.seeds) : p.alpha;
       if (t.alphaoverlife && this.clampLifeAlpha) alpha = Math.min(1, Math.max(0, alpha));
       let r = color[0] * tint[0], g = color[1] * tint[1], b = color[2] * tint[2];
-      for (const { table } of this.lists.colorscaleoverlife) {
-        const scale = this.value(table, life, p.seeds, scratch.scale);
+      for (const { table, module } of this.lists.colorscaleoverlife) {
+        const time = module.values.bemittertime || module.values.buseemittertime ? this.emitTime : life;
+        const scale = this.value(table, time, p.seeds, scratch.scale);
         r *= scale[0]; g *= scale[1]; b *= scale[2];
       }
-      for (const { table } of this.lists.alphascaleoverlife) alpha *= this.value(table, life, p.seeds);
+      for (const { table, module } of this.lists.alphascaleoverlife) {
+        const time = module.values.bemittertime || module.values.buseemittertime ? this.emitTime : life;
+        alpha *= this.value(table, time, p.seeds);
+      }
       const size = scratch.size;
       size[0] = p.size[0]; size[1] = p.size[1]; size[2] = p.size[2];
+      if (t.sizescalebytime) {
+        const scale = this.value(t.sizescalebytime, p.age, p.seeds, scratch.m);
+        for (let axis = 0; axis < 3; axis++) size[axis] *= Array.isArray(scale) ? scale[axis] : scale;
+      }
       for (const { table, module } of this.lists.lifemultiplier) {
         const m = this.value(table, life, p.seeds, scratch.m);
         const array = Array.isArray(m);
@@ -804,7 +1406,9 @@ class Emitter {
         if (p.orbit.frame) turned.applyQuaternion(p.orbit.frame).multiplyScalar(p.orbit.scale);
         positions[i4] += turned.x; positions[i4 + 1] += turned.y; positions[i4 + 2] += turned.z;
       }
-      colors[i4] = Math.max(0, r); colors[i4 + 1] = Math.max(0, g); colors[i4 + 2] = Math.max(0, b);
+      colors[i4] = this.shaderId ? r : Math.max(0, r);
+      colors[i4 + 1] = this.shaderId ? g : Math.max(0, g);
+      colors[i4 + 2] = this.shaderId ? b : Math.max(0, b);
       colors[i4 + 3] = Math.max(0, alpha);
       dynamics[i4] = p.dyn[0]; dynamics[i4 + 1] = p.dyn[1]; dynamics[i4 + 2] = p.dyn[2]; dynamics[i4 + 3] = p.dyn[3];
       if (this.drawMesh) {
@@ -819,22 +1423,57 @@ class Emitter {
         // Fractional frames: the part past a frame blends towards the next where the emitter blends frames.
         if (linearFrames) frame = Math.min(life * frames, frames - 1);
         if (t.subimageindex) frame = this.value(t.subimageindex, life, p.seeds);
-        this.sizes[i4] = size[0]; this.sizes[i4 + 1] = this.squareSprites ? size[0] : size[1]; this.sizes[i4 + 2] = frame;
+        if (this.movie && frames > 1) {
+          const time = this.movie.buseemittertime ? this.emitTime : life;
+          const rate = t.framerate ? this.value(t.framerate, time, p.seeds) : 30;
+          frame = ((p.frame + p.age * rate) % frames + frames) % frames;
+        }
+        this.nextFrames[i] = Math.min(Math.floor(frame) + 1, frames - 1);
+        if (this.movie) this.nextFrames[i] = (Math.floor(frame) + 1) % frames;
+        else if (frames > 1 && this.interpolation.startsWith('psuvim_random')) {
+          const phase = this.frameInterval > 0 ? life / this.frameInterval : this.effect.steps;
+          const index = this.frameInterval > 0 ? Math.min(Math.floor(phase), this.randomChanges) : this.effect.steps;
+          // Derive frames from the particle seed; drawing or seeking never advances the emitter RNG.
+          const pick = n => n === 0 ? p.frame : Math.floor(((Math.imul(n, 0x9e3779b1) ^
+            Math.floor(p.seeds[0] * 4294967296)) >>> 0) / 4294967296 * frames);
+          frame = pick(index);
+          this.nextFrames[i] = frame;
+          if (this.frameInterval > 0 && index < this.randomChanges) {
+            this.nextFrames[i] = pick(index + 1);
+            frame += phase - index;
+          }
+        }
+        this.sizes[i4] = size[0]; this.sizes[i4 + 1] = this.squareSprites ? size[0] : this.isDecal && !size[1] ? size[0] : size[1]; this.sizes[i4 + 2] = frame;
         this.sizes[i4 + 3] = p.cameraOffset;
         this.velocities[i3] = p.vel.x; this.velocities[i3 + 1] = p.vel.y; this.velocities[i3 + 2] = p.vel.z;
       }
     }
-    this.geometry.instanceCount = count;
-    if (this.timeRates && count > 0) {
-      const { base, rates, vectors } = this.timeRates;
-      const now = (performance.now() / 1000) % 3600;
-      for (let i = 0; i < vectors.length; i++) {
-        const at = i * 4;
-        vectors[i].set(base[at] + rates[at] * now, (base[at + 1] ?? 0) + (rates[at + 1] ?? 0) * now,
-          (base[at + 2] ?? 0) + (rates[at + 2] ?? 0) * now, (base[at + 3] ?? 0) + (rates[at + 3] ?? 0) * now);
-      }
+    if (this.isLight) {
+      this.lightCount = count;
+      this.geometry.instanceCount = 0;
+      return;
     }
-    // Only the particles drawn are sent to the graphics card.
+    if (connect) {
+      const end = count * 4;
+      this.effect.parent.getWorldPosition(this.ribbonHead).toArray(positions, end);
+      positions[end + 3] = 0;
+      for (const values of [this.sizes, colors, dynamics]) values.copyWithin(end, end - 4, end);
+      count++;
+    }
+    const instances = this.ribbon ? writeRibbon(this, count) : count;
+    this.distortionCount = this.distortion ? instances : 0;
+    this.geometry.instanceCount = this.visible ? instances : 0;
+    if (instances) {
+      const center = this.geometry.boundingSphere.center.set(0, 0, 0);
+      const points = this.ribbon ? instances + 1 : instances;
+      for (let i = 0; i < points * 4; i += 4) {
+        center.x += positions[i];
+        center.y += positions[i + 1];
+        center.z += positions[i + 2];
+      }
+      center.multiplyScalar(1 / points);
+    }
+    if (count) this.updateUniforms();
     if (count > 0 || this.lastCount > 0) {
       for (const attribute of this.instanced) {
         attribute.clearUpdateRanges();
@@ -843,6 +1482,20 @@ class Emitter {
       }
     }
     this.lastCount = count;
+  }
+
+  updateUniforms() {
+    this.distortion?.animate?.(this.effect.time);
+    if (this.animate) this.animate(this.effect.time);
+    else if (this.timeRates) {
+      const { base, rates, vectors } = this.timeRates;
+      const now = this.effect.time;
+      for (let i = 0; i < vectors.length; i++) {
+        const at = i * 4;
+        vectors[i].set(base[at] + rates[at] * now, (base[at + 1] ?? 0) + (rates[at + 1] ?? 0) * now,
+          (base[at + 2] ?? 0) + (rates[at + 2] ?? 0) * now, (base[at + 3] ?? 0) + (rates[at + 3] ?? 0) * now);
+      }
+    }
   }
 
   // (Re)creates the instance buffers for `capacity` particles.
@@ -866,7 +1519,9 @@ class Emitter {
       this.quats = instanced('iQuat', 4);
     } else {
       this.sizes = instanced('iSize', 4);
+      this.nextFrames = instanced('iNextFrame', 1);
       this.velocities = instanced('iVel', 3);
+      if (this.ribbon) this.ribbonFields = ribbonBuffers(instanced);
     }
   }
 
@@ -877,16 +1532,22 @@ class Emitter {
       this.material.dispose();
     }
     const geometry = new THREE.InstancedBufferGeometry();
+    // Both renderers sort translucent emitters by their live particles, not the unit quad at the origin.
+    geometry.boundingSphere = new THREE.Sphere(new THREE.Vector3(), Infinity);
     // A mesh emitter's type data turns its mesh (pitch, yaw, roll in degrees) before particles place it.
     const turn = this.module('typedatamesh')?.values;
-    if (meshGeometry && turn && (turn.pitch || turn.yaw || turn.roll)) {
-      meshGeometry = meshGeometry.clone().applyQuaternion(ueRotator([turn.pitch ?? 0, turn.yaw ?? 0, turn.roll ?? 0]));
-    }
-    const base = meshGeometry ?? QUAD;
+    if (meshGeometry && turn) meshGeometry = rotatedMesh(meshGeometry, turn);
+    this.meshGeometry = meshGeometry;
+    const base = meshGeometry ?? (this.ribbon ? ribbonStrip : QUAD);
     geometry.index = base.index;
     geometry.setAttribute('position', base.attributes.position);
     if (base.attributes.uv) geometry.setAttribute('uv', base.attributes.uv);
     if (base.attributes.normal) geometry.setAttribute('normal', base.attributes.normal);
+    if (base.attributes.uv1) geometry.setAttribute('arkUv1', base.attributes.uv1);
+    if (base.attributes.uv2) geometry.setAttribute('arkUv2', base.attributes.uv2);
+    if (base.attributes.uv3) geometry.setAttribute('arkUv3', base.attributes.uv3);
+    if (base.attributes.tangent) geometry.setAttribute('arkTangent', base.attributes.tangent);
+    if (base.attributes.color) geometry.setAttribute('arkColor', base.attributes.color);
     this.drawMesh = !!meshGeometry;
     this.geometry = geometry;
     this.capacity = 0;
@@ -896,6 +1557,7 @@ class Emitter {
     this.material = this.createMaterial();
     this.object = new THREE.Mesh(geometry, this.material);
     this.object.frustumCulled = false;
+    if (this.viewSorted && !this.isTrail) this.object.userData.prepareParticles = camera => this.orderForView(camera);
     this.object.layers.set(EFFECTS_LAYER);
     (this.localSpace || !this.effect.parent ? this.effect.group : this.effect.worldGroup).add(this.object);
     this.applyAssets();
@@ -903,11 +1565,11 @@ class Emitter {
 
   // The material's game shader for this kind of emitter, as the game picks its vertex factory: meshes draw with the
   // local factory, beams and trails with theirs, and sprites with the one for their flipbook and dynamic parameters.
-  pickShader() {
+  pickShader(distortion = false, screen = false) {
     const assets = this.effect.assets;
     const set = assets?.textures[this.materialName ?? '']?.shader;
-    if (!set?.factories || this.isLight || this.isDistortion) return null;
-    const factories = set.factories;
+    const factories = distortion ? set?.distortionFactories : set?.factories;
+    if (!factories || this.isLight || (!distortion && !screen && this.isDistortion)) return null;
     let names;
     if (this.drawMesh) names = ['fparticleinstancedmeshvertexfactory', 'flocalvertexfactory'];
     else if (this.isDecal) names = ['flocaldecalvertexfactory', 'flandscapedecalvertexfactory', 'fparticlevertexfactory'];
@@ -916,6 +1578,7 @@ class Emitter {
       const dynamic = this.hasDynamic ? 'dynamicparameter' : '';
       const subUv = this.interpolation !== 'psuvim_none' ? 'subuv' : '';
       names = this.isTrail ? [`fparticlebeamtrail${dynamic}vertexfactory`, 'fparticlebeamtrailvertexfactory'] : [];
+      if (this.offsetCenter) names.push(`fparticle${subUv}offsetcenter${dynamic}vertexfactory`);
       names.push(`fparticle${subUv}${dynamic}vertexfactory`, `fparticle${subUv}offsetcenter${dynamic}vertexfactory`,
         `fparticle${dynamic}vertexfactory`, `fparticleoffsetcenter${dynamic}vertexfactory`, 'fparticlevertexfactory',
         'fparticledynamicparametervertexfactory', 'fparticlesubuvvertexfactory', 'fparticlepointspritevertexfactory');
@@ -925,21 +1588,24 @@ class Emitter {
     }
     for (const name of names) {
       const id = factories[name];
-      if (id && set.shaders[id] && !assets.brokenShaders.has(id)) return { id, shader: set.shaders[id], set };
+      if (id && set.shaders[id] && !assets.brokenShaders.has(id)) return { id, factory: name, shader: set.shaders[id], set };
     }
     return null;
   }
 
   createMaterial() {
     this.timeRates = null;
+    this.animate = null;
     const picked = this.pickShader();
     this.shaderId = picked?.id ?? null;
+    this.factory = picked?.factory;
     const shared = {
+      pivotOffset: { value: this.pivotOffset },
       alignMode: { value: this.alignMode }, subImages: { value: new THREE.Vector2(this.subImages[0], this.subImages[1]) },
       lockU: { value: new THREE.Vector3(...this.lockU) }, lockV: { value: new THREE.Vector3(...this.lockV) }, lift: { value: this.lift },
       blendFrames: { value: /_blend$/.test(this.interpolation) ? 1 : 0 },
     };
-    const vertexShader = this.drawMesh ? MESH_VERTEX : SPRITE_VERTEX;
+    const vertexShader = this.drawMesh ? MESH_VERTEX : this.ribbon ? ribbonVertex(COMMON_VARYINGS) : SPRITE_VERTEX;
     if (picked) {
       const assets = this.effect.assets;
       const blend = BLEND[(picked.set.blendMode ?? '').toLowerCase()] ?? (assets.textures[this.materialName]?.blend === 'additive' ? 'additive' : 'translucent');
@@ -949,27 +1615,48 @@ class Emitter {
         for (let i = 0; i < values.length; i += 4) vectors.push(new THREE.Vector4(values[i], values[i + 1] ?? 0, values[i + 2] ?? 0, values[i + 3] ?? 0));
         uniforms[name] = { value: vectors.length ? vectors : [new THREE.Vector4()] };
         // Time-driven values (panning, scrolling) move on at their own rate as the game's clock runs.
-        if (name === 'ark_cb0' && picked.shader.timeRates?.length) this.timeRates = { base: values.slice(), rates: picked.shader.timeRates, vectors };
+        if (name === 'ark_cb0' && picked.shader.animations?.length) this.animate = animateUniforms(picked.shader.animations, vectors);
+        else if (name === 'ark_cb0' && picked.shader.timeRates?.length) this.timeRates = { base: values.slice(), rates: picked.shader.timeRates, vectors };
       }
-      let sceneDepth = false;
+      let sceneTexture = false;
+      const decal = this.isDecal && picked.factory === 'flocaldecalvertexfactory';
+      if (decal && picked.shader.firstParameter >= 3 && uniforms.ark_cb0?.value[2]) {
+        const planes = this.module('typedatadecal').values;
+        const limits = uniforms.ark_cb0.value[2];
+        limits.x = planes.nearplane ?? -200;
+        limits.y = planes.farplane ?? 300;
+      }
       for (const [name, url] of Object.entries(picked.shader.samplers)) {
-        if (url === 'scene:depth') { uniforms[name] = SCENE_DEPTH; sceneDepth = true; }
-        else uniforms[name] = { value: assets.gameTexture(url) };
+        if (url === 'scene:depth' || url === 'scene:colour') {
+          uniforms[name] = url === 'scene:depth' ? SCENE_DEPTH : SCENE_COLOUR;
+          sceneTexture = true;
+        } else uniforms[name] = { value: assets.gameTexture(url, picked.shader.sampling?.[name]) };
       }
+      const defines = {};
+      if (sceneTexture && uniforms.ark_cb1?.value.length === 4) {
+        if (!this.drawMesh && !this.ribbon && !decal && this.alignMode === 2) defines.ARK_WORLD_POSITION = 1;
+        else uniforms.ark_cb1.value.forEach((row, i) => row.set(0, 0, 0, 0).setComponent(i, 1));
+      }
+      const attributes = this.geometry.attributes;
+      if (this.drawMesh && picked.factory === 'flocalvertexfactory') defines.ARK_LOCAL_MESH = 1;
+      if (attributes.arkUv1) defines.ARK_UV1 = 1;
+      if (attributes.arkTangent) defines.ARK_TANGENT = 1;
+      if (attributes.arkColor) defines.ARK_VERTEX_COLOR = 1;
       const material = new THREE.ShaderMaterial({
-        uniforms, vertexShader, fragmentShader: gameFragment(picked.shader, assets.prelude, blend, this.drawMesh),
-        transparent: true, depthWrite: false, side: THREE.DoubleSide,
+        defines, uniforms, vertexShader, fragmentShader: gameFragment(picked.shader, assets.prelude, blend, this.drawMesh || decal),
+        transparent: true, depthWrite: false, side: this.drawMesh && picked.set.twoSided === false ? THREE.FrontSide : THREE.DoubleSide,
       });
       premultiplied(material);
       material.name = this.materialName ?? '';
-      material.userData.sceneDepth = sceneDepth;
+      material.userData.sceneTexture = sceneTexture;
+      material.userData.sceneColour = Object.values(picked.shader.samplers).includes('scene:colour');
       return material;
     }
     return premultiplied(new THREE.ShaderMaterial({
       uniforms: {
         ...shared, flipUv: { value: 1 },
         map: { value: null }, hasMap: { value: 0 }, coverage: { value: 0 },
-        roundEdge: { value: this.drawMesh ? 0 : 1 },
+        roundEdge: { value: this.drawMesh || this.ribbon ? 0 : 1 },
         texturePower: { value: 1 }, strength: { value: 1 }, fresnelPower: { value: 1 }, fresnelStrength: { value: 0 },
       },
       vertexShader,
@@ -984,10 +1671,39 @@ class Emitter {
     // Requested once: a mesh already loaded calls back at once, and its renderer applies the assets again.
     if (this.isMesh && !this.meshRequested && assets.meshes[this.meshName ?? '']) {
       this.meshRequested = true;
-      assets.mesh(this.meshName, (geometry) => { if (geometry && !this.drawMesh) this.buildRenderer(geometry); });
+      const override = this.module('typedatamesh')?.values.boverridematerial && !this.module('meshmaterial');
+      assets.mesh(this.meshName, (geometry, sections) => {
+        if (!geometry || this.drawMesh || this.disposed) return;
+        this.buildRenderer(geometry);
+        if (!sections || !this.model.meshMaterials?.length || override) return;
+        this.parts = [];
+        for (let i = 1; i < Math.min(sections.length, 64); i++) {
+          const slot = this.model.meshMaterials[i];
+          const material = slot?.name ?? this.model.meshFallback?.name;
+          if (!material) continue;
+          const model = { ...this.model, material };
+          this.parts.push(new Emitter(model, this.effect, sections[i]));
+        }
+        this.effect.drawList = null;
+      }, override);
     }
     const found = assets.textures[this.materialName ?? ''];
     if (!found) return;
+    const master = found.shader?.materialMap ?? '';
+    const post = POST_MATERIAL.test(this.materialName) || POST_MATERIAL.test(master);
+    if (post || /distort/i.test(master)) this.isDistortion = true;
+    const offset = this.isDistortion && this.pickShader(true);
+    if (post && !offset && Object.values(this.pickShader(false, true)?.shader.samplers ?? {}).includes('scene:colour')) {
+      this.isDistortion = false;
+      this.visible = this.model.enabled;
+    }
+    if (this.isDistortion && !post && this.materialName !== 'defaultparticle' &&
+        (offset?.shader.zeroOffset || (!offset && found.shader?.blendMode?.toLowerCase() === 'blend_additive')) &&
+        Object.keys(found.shader.factories).length) {
+      this.isDistortion = false;
+      this.visible = this.model.enabled && !this.isLight;
+    }
+    if (this.isDistortion) this.visible = false;
     // A shader that arrived (or broke) since the material was made replaces it.
     const picked = this.pickShader();
     if ((picked?.id ?? null) !== this.shaderId) {
@@ -997,12 +1713,22 @@ class Emitter {
     }
     this.materialTint = this.shaderId ? null : found.tint ?? null;
     const scalars = found.scalars ?? {};
-    // Distortion materials bend the image behind them; the preview leaves them out. The master material's name says so
-    // when the instance's does not (fx_k_pa_distortion_01_ad_ts draws BFX_I_Distortion_Ring_01_Ad).
-    if ((scalars.distortion > 0 && found.blend !== 'additive') || /distort/i.test(found.shader?.materialMap ?? '') ||
-        POST_MATERIAL.test(found.shader?.materialMap ?? '')) {
+    if (!this.isMesh && !this.shaderId && scalars.distortion > 0 && found.blend !== 'additive') {
       this.isDistortion = true; this.visible = false;
     }
+    if (this.isDistortion && offset) {
+      const constants = offset.shader.constantBuffers.ark_cb0 ?? [];
+      const vectors = [];
+      for (let i = 0; i < constants.length; i += 4) vectors.push(new THREE.Vector4().fromArray(constants, i));
+      const rates = offset.shader.timeRates;
+      const animate = offset.shader.animations?.length ? animateUniforms(offset.shader.animations, vectors)
+        : rates?.length ? time => {
+          for (let i = 0; i < constants.length; i++)
+            vectors[i >> 2].setComponent(i % 4, constants[i] + (rates[i] ?? 0) * time);
+        } : null;
+      this.distortion = { factory: offset.factory, vectors, animate };
+      this.materialTint = null;
+    } else this.distortion = null;
     if (this.shaderId) return;
     const uniforms = this.material.uniforms;
     uniforms.texturePower.value = scalars.power > 0 ? Math.min(scalars.power, 8) : 1;
@@ -1022,6 +1748,8 @@ class Emitter {
   }
 
   dispose() {
+    this.disposed = true;
+    this.parts?.forEach(part => part.dispose());
     this.object.removeFromParent();
     this.geometry.dispose();
     this.material.dispose();
@@ -1033,9 +1761,11 @@ export class ParticleEffect {
   // parent: the Object3D the effect follows (null for a fixed effect at the scene origin); root: where world-space
   // particles are drawn.
   // ground: the world height particles placed on the ground sit at.
-  constructor({ model, root, parent = null, assets = null, recipe = defaultRecipe(), parameters = null, ground = 0 }) {
+  constructor({ model, root, parent = null, assets = null, recipe = defaultRecipe(), parameters = null, ground = 0, surface = null, seed = 1 }) {
     this.model = model;
+    this.seed = seed;
     this.ground = ground;
+    this.surface = surface;
     this.parent = parent;
     this.assets = assets;
     this.recipe = recipe;
@@ -1045,9 +1775,57 @@ export class ParticleEffect {
     this.worldGroup = parent ? new THREE.Group() : this.group;
     if (parent) root.add(this.worldGroup);
     this.time = 0;
+    this.steps = 0;
     this.active = true;
     this.emitters = model.emitters.map((emitter) => new Emitter(emitter, this));
-    this.onAssets = () => this.emitters.forEach((emitter) => emitter.applyAssets());
+    this.updateOrder = [];
+    const sources = new Map(this.emitters.map((e) => [e.model.name.toLowerCase(), e]));
+    const visiting = new Set(), visited = new Set();
+    const visit = (emitter) => {
+      if (visited.has(emitter)) return;
+      visiting.add(emitter);
+      const link = emitter.module('locationemitter');
+      const name = link?.values.emittername?.toLowerCase();
+      let source = sources.get(name);
+      if (source === emitter) {
+        const others = this.emitters.filter(e => e !== emitter && e.model.name.toLowerCase() === name);
+        if (others.length === 1) source = others[0];
+      }
+      if (source?.model.enabled && !visiting.has(source)) {
+        visit(source);
+        emitter.source = source;
+        emitter.sourceSpec = link.values;
+        emitter.direct = link.class.includes('locationemitterdirect');
+        emitter.sourceOffset = toThree(link.values.offsetpos ?? [0, 0, 0]);
+      }
+      visiting.delete(emitter);
+      visited.add(emitter);
+      this.updateOrder.push(emitter);
+    };
+    this.emitters.forEach(visit);
+    this.spawnEvents = [];
+    const receivers = new Map();
+    for (const emitter of this.emitters) {
+      if (!emitter.model.enabled) continue;
+      for (const { class: type, values: spec } of emitter.model.modules) {
+        if (!type.endsWith('eventreceiverspawn') || !spec.eventname) continue;
+        const key = spec.eventname.toLowerCase();
+        if (!receivers.has(key)) receivers.set(key, []);
+        receivers.get(key).push({ emitter, spec });
+      }
+    }
+    for (const emitter of this.emitters) {
+      for (const event of emitter.module('eventgenerator')?.values.events ?? []) {
+        if (!['epet_spawn', 'epet_death', 'epet_collision'].includes(event.type)) continue;
+        const targets = receivers.get(event.customname?.toLowerCase())?.filter(({ spec }) =>
+          !spec.eventgeneratortype || spec.eventgeneratortype === 'epet_any' || spec.eventgeneratortype === event.type);
+        if (!targets?.length) continue;
+        (emitter.eventLinks ??= []).push({ type: event.type, targets, sequence: 0, frequency: Math.max(1, event.frequency ?? 1),
+          inherit: targets.some(({ spec }) => spec.binheritvelocity), first: event.firsttimeonly ?? event.bfirsttimeonly,
+          last: event.lasttimeonly ?? event.blasttimeonly });
+      }
+    }
+    this.onAssets = () => this.drawEmitters.forEach((emitter) => emitter.applyAssets());
     assets?.listeners.add(this.onAssets);
   }
 
@@ -1057,33 +1835,138 @@ export class ParticleEffect {
     return finite.length === ends.length && finite.length ? Math.max(...finite) : 3;
   }
 
-  get alive() { return this.emitters.some((emitter) => emitter.particles.length > 0); }
+  get drawEmitters() {
+    return this.drawList ??= this.emitters.flatMap(e => e.parts?.length ? [e, ...e.parts] : e);
+  }
+
+  useSimulation(programs, moving, generation = 0) {
+    this.nativeOnly = false;
+    this.history = null;
+    for (const e of this.drawEmitters) {
+      e.nativePlan = null;
+      e.nativeVisible = false;
+    }
+    if (!programs || (moving && !this.parent)) return;
+    if (programs.variants) {
+      const names = Object.keys(this.parameters);
+      const variant = programs.variants.find(({ values }) => names.length === Object.keys(values).length && names.every(name => {
+        const supplied = this.parameters[name], expected = values[name];
+        return Array.isArray(supplied) ? expected?.length === 3 && supplied.every((v, i) => v === expected[i])
+          : expected?.length === 1 && supplied === expected[0];
+      }));
+      if (variant) programs = variant.programs;
+    }
+    this.generation = generation;
+    for (const e of this.emitters) {
+      const plan = programs[e.model.index];
+      if (plan?.waitingForTrack) { e.nativePlan = plan; continue; }
+      const sourceOnly = !e.visible && !e.isLight && !e.distortion &&
+        (!e.materialName || /^(defaultparticle|null|none)$/i.test(e.materialName));
+      const offset = e.distortion?.factory;
+      const supportedOffset = offset && e.model.enabled && !e.isDecal && (e.isMesh
+        ? offset === 'flocalvertexfactory' || offset === 'fparticleinstancedmeshvertexfactory'
+        : offset.startsWith('fparticle') && offset.startsWith('fparticlebeamtrail') === e.isTrail);
+      if (plan && !plan.parameters?.some(name => Object.hasOwn(this.parameters, name)) &&
+          (sourceOnly || (e.isLight ? plan.light && e.light?.benabled !== false :
+            e.distortion ? supportedOffset : e.visible && e.factory && e.shaderId)) &&
+          !e.parts?.some(p => !p.visible || !p.factory || !p.shaderId || p.distortion) &&
+          e.isMesh === e.drawMesh && (!e.isTrail || (plan.ribbon && (offset ?? e.factory)?.startsWith('fparticlebeamtrail'))) &&
+          (!e.source || plan.source === e.source.model.index))
+        e.nativePlan = plan;
+    }
+    // A browser receiver needs its whole upstream chain running on the browser clock.
+    const upstream = new Map();
+    const link = (source, target) => {
+      if (!upstream.has(target)) upstream.set(target, []);
+      upstream.get(target).push(source);
+    };
+    for (const e of this.emitters) {
+      if (e.source) link(e.source, e);
+      for (const event of e.eventLinks ?? []) for (const target of event.targets) link(e, target.emitter);
+    }
+    const queue = this.emitters.filter(e => !e.nativePlan);
+    while (queue.length) for (const source of upstream.get(queue.pop()) ?? []) {
+      if (!source.nativePlan) continue;
+      source.nativePlan = null;
+      queue.push(source);
+    }
+    this.nativeOnly = this.updateOrder.every(e => !!e.nativePlan || !e.model.enabled);
+    if (moving && this.emitters.some(e => e.nativePlan && !e.nativePlan.movable)) {
+      this.history = new Float32Array(16 * 64);
+      this.recordPose(0);
+    }
+  }
+
+  recordPose(index) {
+    const slot = index % 7201;
+    if (slot * 16 >= this.history.length) {
+      const larger = new Float32Array(Math.min(this.history.length * 2, 7201 * 16));
+      larger.set(this.history);
+      this.history = larger;
+    }
+    this.parent.updateWorldMatrix(true, false);
+    this.history.set(this.parent.matrixWorld.elements, slot * 16);
+  }
+
+  get alive() {
+    return this.emitters.some(e => e.particles.length > 0 || e.nativeAlive);
+  }
 
   get particleCount() { return this.emitters.reduce((n, e) => n + (e.visible ? e.particles.length : 0), 0); }
 
   applyRecipe(recipe) {
     this.recipe = recipe;
-    this.emitters.forEach((emitter) => emitter.applyRecipe(recipe));
+    this.drawEmitters.forEach((emitter) => emitter.applyRecipe(recipe));
   }
 
   // Stops spawning; particles that would never die are cleared, the rest live out their lives.
   deactivate() {
     this.active = false;
-    for (const emitter of this.emitters) emitter.keep((p) => Number.isFinite(p.life));
+    this.stopStep ??= this.steps;
+    for (const emitter of this.emitters) {
+      if (emitter.killOnDeactivate) emitter.particles.length = 0;
+      else emitter.keep((p) => Number.isFinite(p.life));
+    }
   }
 
   reset() {
     this.time = 0;
+    this.spawnEvents.length = 0;
+    this.steps = 0;
+    this.stopStep = undefined;
     this.active = true;
     this.emitters.forEach((emitter) => emitter.reset());
   }
 
   update(dt) {
+    if (!Number.isFinite(dt) || dt < 0) return;
     this.time += dt;
-    this.emitters.forEach((emitter) => emitter.update(dt, this.time, this.active));
+    const target = Math.floor(this.time * 60 + 1e-7);
+    if (this.nativeOnly && !this.history) this.steps = target;
+    while (this.steps < target) {
+      const time = this.steps++ / 60;
+      if (this.history && this.emitters.some(e => !e.nativePlan?.movable && e.nativeAlive)) this.recordPose(this.steps);
+      if (!this.nativeOnly) for (const emitter of this.updateOrder)
+        if (!emitter.nativePlan && emitter.model.enabled) emitter.update(1 / 60, time, this.active);
+      for (const event of this.spawnEvents) {
+        for (const target of event.link.targets) target.emitter.receiveSpawn(target, event);
+      }
+      this.spawnEvents.length = 0;
+    }
   }
 
-  write() { this.emitters.forEach((emitter) => emitter.write()); }
+  write(solo = null) {
+    for (const emitter of this.emitters) {
+      const show = !solo || (solo.system === this.model.system && solo.index === emitter.model.index);
+      emitter.write(show);
+      if (emitter.parts) for (const part of emitter.parts) {
+        part.particles = emitter.particles;
+        part.nativePlan = emitter.nativePlan;
+        part.emitTime = emitter.emitTime;
+        part.write(show);
+      }
+    }
+  }
 
   dispose() {
     this.assets?.listeners.delete(this.onAssets);

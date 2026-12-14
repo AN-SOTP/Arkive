@@ -4,14 +4,15 @@ import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { ParticleEffect, EffectAssets, defaultRecipe } from './particle-sim.js';
 import { createEffectsPass } from './effects-pass.js';
+import { createEffectPreview } from './native-playback.js';
+import { createViewport } from './viewport.js';
 
 const host = window.chrome?.webview;
 const post = (message) => host?.postMessage(message);
 const $ = (id) => document.getElementById(id);
 
-const renderer = new THREE.WebGLRenderer({ canvas: $('canvas'), antialias: true });
+const renderer = createViewport({ canvas: $('canvas'), antialias: true });
 const effectsPass = createEffectsPass(renderer);
-renderer.setPixelRatio(window.devicePixelRatio);
 const scene = new THREE.Scene();
 const camera = new THREE.PerspectiveCamera(45, 1, 1, 200000);
 camera.position.set(500, 350, 700);
@@ -47,24 +48,53 @@ state.view = { renderer, camera, controls };
 let dirty = true;
 let lastDrawn = 0;
 const invalidate = () => { dirty = true; };
+const viewer = {
+  renderer, camera, grid, backdrop: () => scene.background.toArray(), state: { light: 'studio', toggles: {} },
+  requestRender: invalidate, centimetres: true, nativeCount: 0,
+  readEffectInputs: (w, h, colour, live) => effectsPass.readInputs(scene, camera, w, h, colour, live),
+};
+const player = { warm: true, revision: 0, effects: [], get time() { return state.time; } };
+const external = {
+  setSimulation(programs, force = false) {
+    if ((!force && this.programs === programs) || !state.effect) return;
+    this.programs = programs;
+    const time = state.time;
+    viewer.nativeCount = 0;
+    state.effect.useSimulation(programs?.[state.model.system], false, ++player.revision);
+    updateEmitterDetails();
+    state.effect.reset();
+    state.effect.update(time <= 120 ? time : 0);
+    invalidate();
+  },
+};
+const preview = { arkiveViewer: viewer, arkiveSkills: { external } };
+const native = createEffectPreview($('effectNative'), host, () => preview);
+window.addEventListener('change', () => player.revision++);
 controls.addEventListener('change', invalidate);
 for (const type of ['input', 'change', 'click', 'keydown', 'pointerdown', 'pointerup', 'wheel'])
   window.addEventListener(type, invalidate, { capture: true, passive: true });
 renderer.domElement.addEventListener('webglcontextrestored', invalidate);
 // Textures and meshes arrive after the effect that uses them is on screen, and shaders that fail are replaced.
-assets.listeners.add(invalidate);
+assets.listeners.add(() => {
+  player.revision++;
+  queueMicrotask(() => {
+    native.refresh();
+    invalidate();
+  });
+});
+assets.onGeometry = () => { native.refresh(); invalidate(); };
 THREE.DefaultLoadingManager.onProgress = invalidate;
 THREE.DefaultLoadingManager.onLoad = invalidate;
 THREE.DefaultLoadingManager.onError = invalidate;
 
 // ---- Playback ----
-function restart() { state.effect?.reset(); invalidate(); }
+function restart() { player.revision++; state.effect?.reset(); invalidate(); }
 
 function tick(now) {
   const dt = state.last ? Math.min(0.05, (now - state.last) / 1000) : 0;
   state.last = now;
   const effect = state.effect;
-  const playing = !!effect && state.playing;
+  const playing = !!effect && state.playing && !native.awaiting;
   if (playing) {
     effect.update(dt * state.speed);
     if (state.loop && effect.time > effect.finishedAt && !effect.alive) restart();
@@ -76,9 +106,16 @@ function tick(now) {
     lastDrawn = now;
     state.drawn++;
     effect?.write();
-    $('timeText').textContent = effect ? `${effect.time.toFixed(2)} s · ${effect.particleCount} particles` : '';
-    renderer.render(scene, camera);
-    effectsPass.render(scene, camera);
+    $('timeText').textContent = effect ? `${effect.time.toFixed(2)} s · ${effect.particleCount + viewer.nativeCount} particles` : '';
+    let drawn = false;
+    const drawScene = () => {
+      if (!drawn) renderer.render(scene, camera);
+      drawn = true;
+    };
+    if (!native.render(viewer, player, drawScene) && (!native.preferred || drawn)) {
+      drawScene();
+      effectsPass.render(scene, camera);
+    }
   }
   requestAnimationFrame(tick);
 }
@@ -94,7 +131,16 @@ function resize() {
   return true;
 }
 
-function focus() {
+async function focus() {
+  if (native.preferred && state.effect) {
+    const effect = state.effect;
+    try {
+      effect.write();
+      const { focus } = await native.capture(viewer, player, 6);
+      if (effect === state.effect) framePoints(new THREE.Vector3(...focus), focus[3]);
+      return;
+    } catch { if (effect !== state.effect) return; }
+  }
   // Frame where most particles are: a few fast ones flying off would otherwise pull the camera far away.
   const points = state.emitters.flatMap((emitter) => emitter.visible ? emitter.particles.map((p) => p.pos) : []);
   let center = new THREE.Vector3(0, 100, 0), radius = 250;
@@ -103,6 +149,10 @@ function focus() {
     const distances = points.map((p) => p.distanceTo(center)).sort((a, b) => a - b);
     radius = Math.min(3000, Math.max(80, distances[Math.floor(distances.length * 0.85)] ?? 250));
   }
+  framePoints(center, radius);
+}
+
+function framePoints(center, radius) {
   const direction = camera.position.clone().sub(controls.target).normalize();
   controls.target.copy(center);
   camera.position.copy(center).addScaledVector(direction, radius * 2.6);
@@ -156,6 +206,7 @@ function recipeChanged() {
   state.effect?.applyRecipe(state.recipe);
   invalidate();
   post({ type: 'recipe', recipe: state.recipe });
+  native.reload();
 }
 
 function buildControls() {
@@ -206,12 +257,24 @@ function buildEmitterList() {
     label.append(box, document.createTextNode(emitter.model.name));
     const detail = document.createElement('span');
     detail.className = 'detail';
-    const kind = emitter.isLight ? 'light (not drawn)' : emitter.isDistortion ? 'distortion (not drawn)' : emitter.isMesh ? 'mesh' : emitter.isDecal ? 'decal' : null;
-    detail.textContent = [kind, emitter.model.enabled ? null : 'off in game', emitter.materialName].filter(Boolean).join(' · ');
-    label.title = detail.textContent;
     label.append(detail);
     list.appendChild(label);
   }
+  updateEmitterDetails();
+}
+
+function updateEmitterDetails() {
+  const list = $('emitterList');
+  state.emitters.forEach((emitter, i) => {
+    const label = list.children[i];
+    const kind = emitter.isLight ? 'light' : emitter.isDistortion ? 'distortion' : emitter.isMesh ? 'mesh' :
+      emitter.isDecal ? 'decal' : emitter.isTrail ? 'trail' : null;
+    const note = !emitter.model.enabled ? 'off in game' : emitter.module('typedataanimtrail')
+      ? (emitter.nativePlan && !emitter.nativePlan.waitingForTrack ? 'recorded path' : 'requires skill animation')
+      : emitter.nativePlan?.missingSources?.length || emitter.nativePlan?.inactiveSources?.length ? emitter.renderPath : null;
+    label.title = [kind, note, emitter.materialName].filter(Boolean).join(' · ');
+    label.lastElementChild.textContent = label.title;
+  });
 }
 
 function load(message) {
@@ -222,6 +285,7 @@ function load(message) {
   state.recipe = { ...defaultRecipe(), ...(message.recipe ?? {}) };
   showRecipe(state.recipe);
   state.effect = new ParticleEffect({ model: message.model, root: scene, assets, recipe: state.recipe });
+  player.effects = [{ effect: state.effect }];
   buildEmitterList();
   restart();
   $('loading').style.display = 'none';
@@ -230,10 +294,40 @@ function load(message) {
   post({ type: 'loaded' });
 }
 
+let selectedTrack = -1;
+function previewTrail(index) {
+  $('findTrails').disabled = $('trailSelect').disabled = true;
+  $('trailStatus').textContent = index < 0 ? 'Checking skills and recorded animations…' : 'Loading animation path…';
+  post({ type: 'previewTrail', index });
+}
+$('findTrails').onclick = () => previewTrail(-1);
+$('trailSelect').onchange = () => previewTrail($('trailSelect').selectedIndex);
+
 host?.addEventListener('message', (event) => {
   const message = event.data;
+  if (message?.type === 'nativeResult') return;
   invalidate();
   if (message?.type === 'load') load(message);
+  else if (message?.type === 'trailAvailable') $('trailPanel').hidden = false;
+  else if (message?.type === 'trailChoices') {
+    $('findTrails').hidden = true;
+    if (message.choices.length) {
+      $('trailSelect').replaceChildren(...message.choices.map(label => new Option(label)));
+      $('trailSelect').hidden = false;
+      previewTrail(0);
+    } else $('trailStatus').textContent = 'No matching motion samples found in the indexed game files.';
+  } else if (message?.type === 'trailLoaded') {
+    selectedTrack = message.index;
+    $('trailSelect').disabled = false;
+    $('trailSelect').title = $('trailSelect').selectedOptions[0].text;
+    $('trailStatus').textContent = 'Recorded path · preview only';
+    restart();
+    setTimeout(focus, 500);
+  } else if (message?.type === 'trailError') {
+    $('findTrails').disabled = $('trailSelect').disabled = false;
+    $('trailSelect').selectedIndex = selectedTrack;
+    $('trailStatus').textContent = message.text;
+  }
   else if (message?.type === 'textures') assets.add({ textures: message.items, meshes: message.meshes, prelude: message.prelude });
   else if (message?.type === 'status') $('status').textContent = message.text;
   else if (message?.type === 'error') { $('loading').style.display = ''; $('loading').textContent = message.text; }

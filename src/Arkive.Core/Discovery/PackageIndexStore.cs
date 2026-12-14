@@ -234,10 +234,11 @@ public sealed partial class PackageIndexStore
                 : query;
         await Task.CompletedTask.ConfigureAwait(ConfigureAwaitOptions.ForceYielding);
         cancellationToken.ThrowIfCancellationRequested();
+        var parsed = new AssetQuery(query);
         var metadataSearchPlan = gameMetadata?.CreateSearchPlan(
-            metadataPlanQuery,
+            metadataPlanQuery == query ? parsed : new AssetQuery(metadataPlanQuery),
             displayNamesOnly: searchScope is PackageIndexSearchScope.InGameName,
-            archetype);
+            archetype, cancellationToken);
         IEnumerable<string> searchCacheFiles = EnumerateCacheFiles();
         var usedRoutingIndex = false;
         var routingIndexBuilt = false;
@@ -359,6 +360,7 @@ public sealed partial class PackageIndexStore
                     return;
                 }
 
+                var metadataCandidates = metadataSearchPlan?.ForPackage(document.PackageAlias, document.PhysicalPackageName) ?? default;
                 var localMatches = new List<PackageIndexMatch>();
                 var localTotalMatches = 0;
                 var physicalFilename = Path.GetFileName(document.SourcePath);
@@ -379,15 +381,12 @@ public sealed partial class PackageIndexStore
                     {
                         // Object-only searches do not need to perform millions of game-DB
                         // relationship resolutions. Metadata is attached only to final rows.
-                        matchesSearch = AssetSearch.Matches(query, asset.ObjectName);
+                        matchesSearch = parsed.Matches(asset.ObjectName);
                     }
                     else
                     {
                         metadata = gameMetadata is not null &&
-                                   metadataSearchPlan?.MayContain(
-                                       document.PackageAlias,
-                                       document.PhysicalPackageName,
-                                       asset.ObjectName) == true
+                                   metadataCandidates.MayContain(asset.ObjectName)
                             ? gameMetadata.Find(
                                 document.PackageAlias,
                                 document.PhysicalPackageName,
@@ -406,19 +405,10 @@ public sealed partial class PackageIndexStore
 
                         matchesSearch = searchScope switch
                         {
-                            PackageIndexSearchScope.ObjectName => AssetSearch.Matches(
-                                query,
-                                asset.ObjectName),
-                            PackageIndexSearchScope.InGameName => AssetSearch.MatchesDisplayNames(
-                                query,
-                                metadata.Select(item => item.DisplayName)),
-                            PackageIndexSearchScope.ObjectAndInGameName => AssetSearch.Matches(
-                                query,
-                                metadata.Select(item => item.DisplayName)
-                                    .Prepend(asset.ObjectName)
-                                    .ToArray()),
-                            _ => AssetSearch.Matches(
-                                query,
+                            PackageIndexSearchScope.ObjectName => parsed.Matches(asset.ObjectName),
+                            PackageIndexSearchScope.InGameName => parsed.MatchesNames(metadata),
+                            PackageIndexSearchScope.ObjectAndInGameName => parsed.MatchesNames(metadata, asset.ObjectName),
+                            _ => parsed.IsEmpty || parsed.Matches(
                                 document.PackageAlias,
                                 document.PhysicalPackageName,
                                 physicalFilename,
@@ -426,9 +416,10 @@ public sealed partial class PackageIndexStore
                                 asset.ObjectName,
                                 asset.ClassName,
                                 AssetTypes.IndexedKind(asset.Kind, asset.ClassName).ToString(),
-                                GameAssetMetadataIndex.BuildSearchText(metadata),
-                                asset.ExportIndex.ToString(
-                                    System.Globalization.CultureInfo.InvariantCulture)),
+                                metadata.Count == 0 ? null : GameAssetMetadataIndex.BuildSearchText(metadata),
+                                parsed.SearchesNumbers
+                                    ? asset.ExportIndex.ToString(System.Globalization.CultureInfo.InvariantCulture)
+                                    : null),
                         };
                     }
 

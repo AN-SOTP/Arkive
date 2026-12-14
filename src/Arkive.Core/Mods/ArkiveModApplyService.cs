@@ -366,14 +366,35 @@ public sealed class ArkiveModApplyService
         var resolution = ArkiveModConflictResolver.Resolve(manifest.Mods);
         var gameData = GameDataResolution.Resolve(manifest.Mods);
         var looks = OutfitLookResolution.Resolve(manifest.Mods);
-        var statuses = new List<ArkiveModStatus>(manifest.Mods.Count);
-        foreach (var mod in manifest.Mods)
+        var statuses = new ArkiveModStatus[manifest.Mods.Count];
+        // A full snapshot can require thousands of independent file reads. Limit concurrent reads
+        // and keep each mod's results in manifest order. Indexed statuses are mostly in memory.
+        if (snapshot.FromIndex || statuses.Length <= 1)
         {
+            for (var i = 0; i < statuses.Length; i++)
+                await DescribeModAsync(i, cancellationToken).ConfigureAwait(false);
+        }
+        else
+        {
+            await Parallel.ForEachAsync(Enumerable.Range(0, statuses.Length),
+                new ParallelOptions { MaxDegreeOfParallelism = 4, CancellationToken = cancellationToken },
+                DescribeModAsync).ConfigureAwait(false);
+        }
+        return statuses;
+
+        async ValueTask DescribeModAsync(int position, CancellationToken token)
+        {
+            token.ThrowIfCancellationRequested();
+            var mod = manifest.Mods[position];
+            var bindings = new Dictionary<string, ArkiveModAssetBinding>(mod.Bindings.Count, StringComparer.OrdinalIgnoreCase);
+            foreach (var item in mod.Bindings)
+                bindings.TryAdd(item.AssetId, item); // BindingFor uses the first match.
+            var revisions = new Dictionary<GuidedTexturePackageRevision, HashSet<string>>(ReferenceEqualityComparer.Instance);
             var assets = new List<ArkiveModAssetStatus>(mod.Manifest.Assets.Count);
             foreach (var asset in mod.Manifest.Assets)
             {
-                cancellationToken.ThrowIfCancellationRequested();
-                var binding = mod.BindingFor(asset.AssetId);
+                token.ThrowIfCancellationRequested();
+                bindings.TryGetValue(asset.AssetId, out var binding);
                 var edit = binding is null ? null : snapshot.Find(binding.EditId);
                 var setup = binding is null
                     ? ArkiveModSetupState.NotSetUp
@@ -382,23 +403,22 @@ public sealed class ArkiveModApplyService
                 bool? inGame = null;
                 if (edit is not null)
                 {
-                    modified = await ArkiveModAuthoringService.IsModifiedAsync(edit, binding!, cancellationToken)
-                        .ConfigureAwait(false);
+                    var (portable, built) = await ArkiveModAuthoringService.StatusHashesAsync(
+                        edit, activeRevisionsByPhysicalName is not null, token).ConfigureAwait(false);
+                    modified = ArkiveModAuthoringService.IsModified(portable, binding!);
                     if (activeRevisionsByPhysicalName is not null)
                     {
                         activeRevisionsByPhysicalName.TryGetValue(
                             ArkiveModFileService.PhysicalPackageKey(asset.Target.PhysicalPackageName), out var active);
-                        var built = await ArkiveModEditSnapshot.GetBuildContentSha256Async(edit, cancellationToken)
-                            .ConfigureAwait(false);
                         inGame = ChangesNothing(edit) || active is not null && built is not null &&
-                                 RevisionContent(active).Contains(ContentKey(edit.EditId, built));
+                                 ContentOf(active).Contains(ContentKey(edit.EditId, built));
                     }
                 }
                 assets.Add(new ArkiveModAssetStatus(
                     asset, resolution.OutcomeFor(mod.ModId, asset.AssetId),
                     resolution.StrongestCompetitor(mod.ModId, asset.AssetId), binding, edit, setup, modified, inGame));
             }
-            statuses.Add(new ArkiveModStatus(mod, !File.Exists(library.GetModFilePath(mod)), assets)
+            statuses[position] = new ArkiveModStatus(mod, !File.Exists(library.GetModFilePath(mod)), assets)
             {
                 OutsideChange = outsideChangedPackages is not null && mod.Manifest.Assets.Any(asset =>
                     outsideChangedPackages.Contains(ArkiveModFileService.NormalizePhysicalPackageName(asset.Target.PhysicalPackageName),
@@ -406,9 +426,15 @@ public sealed class ArkiveModApplyService
                 GameData = mod.Manifest.GameData is null ? null
                     : gameData.StatusFor(mod.ModId, installedGameData ?? GameDataTarget.GameOwn),
                 Looks = mod.Manifest.Looks is null ? null : looks.StatusFor(mod.ModId, installedLooks ?? []),
-            });
+            };
+
+            HashSet<string> ContentOf(GuidedTexturePackageRevision revision)
+            {
+                if (!revisions.TryGetValue(revision, out var content))
+                    revisions.Add(revision, content = RevisionContent(revision));
+                return content;
+            }
         }
-        return statuses;
     }
 
     public Task<ArkiveModApplyPlan> PlanAsync(CancellationToken cancellationToken = default) =>

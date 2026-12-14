@@ -366,16 +366,29 @@ public sealed class ArkiveModEditSnapshot
     {
         var full = Path.GetFullPath(path);
         var info = new FileInfo(full);
+        // Read the stamp before opening the file even on a cache miss. FileInfo is lazy.
+        var length = info.Length;
+        var writeTime = info.LastWriteTimeUtc;
         if (HashCache.TryGetValue(full, out var cached) &&
-            cached.Length == info.Length && cached.WriteTime == info.LastWriteTimeUtc)
+            cached.Length == length && cached.WriteTime == writeTime)
             return cached.Sha256;
-        await using var stream = new FileStream(
+        string hash;
+        long bytesRead;
+        await using (var stream = new FileStream(
             full, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete,
-            1024 * 1024, FileOptions.Asynchronous | FileOptions.SequentialScan);
-        var hash = Convert.ToHexString(await SHA256.HashDataAsync(stream, cancellationToken).ConfigureAwait(false));
-        HashCache[full] = (info.Length, info.LastWriteTimeUtc, hash);
+            1024 * 1024, FileOptions.Asynchronous | FileOptions.SequentialScan))
+        {
+            hash = Convert.ToHexString(await SHA256.HashDataAsync(stream, cancellationToken).ConfigureAwait(false));
+            bytesRead = stream.Position;
+        }
+        // Keep the long read shareable. Windows can return the old stamp while a writer is still
+        // flushing. Reopen briefly without sharing writes before publishing a new hash.
+        using var check = File.OpenHandle(full, FileMode.Open, FileAccess.Read, FileShare.Read);
+        if (bytesRead != length || RandomAccess.GetLength(check) != length || File.GetLastWriteTimeUtc(check) != writeTime)
+            throw new IOException($"The file changed while it was being verified. Try again: {full}");
+        HashCache[full] = (length, writeTime, hash);
         Interlocked.Increment(ref _filesHashed);
-        Interlocked.Add(ref _bytesHashed, info.Length);
+        Interlocked.Add(ref _bytesHashed, length);
         return hash;
     }
 
@@ -411,8 +424,13 @@ public sealed class ArkiveModEditSnapshot
         {
             if (!File.Exists(path)) return;
             foreach (var saved in JsonSerializer.Deserialize<SavedHash[]>(File.ReadAllBytes(path)) ?? [])
-                if (saved.Sha256?.Length == 64)
-                    HashCache.TryAdd(saved.Path, (saved.Length, new DateTime(saved.WriteTimeTicks, DateTimeKind.Utc), saved.Sha256));
+            {
+                if (saved is not { Sha256.Length: 64, Length: >= 0, WriteTimeTicks: >= 0 } ||
+                    saved.WriteTimeTicks > DateTime.MaxValue.Ticks || string.IsNullOrWhiteSpace(saved.Path) ||
+                    saved.Path.Contains('\0') || !saved.Sha256.All(char.IsAsciiHexDigit))
+                    continue;
+                HashCache.TryAdd(saved.Path, (saved.Length, new DateTime(saved.WriteTimeTicks, DateTimeKind.Utc), saved.Sha256));
+            }
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or JsonException) { }
     }

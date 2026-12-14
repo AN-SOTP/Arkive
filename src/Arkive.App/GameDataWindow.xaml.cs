@@ -74,10 +74,11 @@ public partial class GameDataWindow : Window
     private async void DatabaseBox_SelectionChanged(object sender, SelectionChangedEventArgs e)
     {
         if (DatabaseBox.SelectedItem is not string database || database == _database) return;
-        await OpenDatabaseAsync(database, table: null, search: null);
+        ExactKeyBox.IsChecked = false;
+        await OpenDatabaseAsync(database);
     }
 
-    private async Task OpenDatabaseAsync(string database, string? table, string? search)
+    private async Task OpenDatabaseAsync(string database, GameDataCellEdit? change = null)
     {
         IReadOnlyList<string>? tables = null;
         await RunAsync($"Reading {database} from data2.lpk…", async () =>
@@ -97,13 +98,21 @@ public partial class GameDataWindow : Window
             return $"{database}: {tables.Count:N0} table(s).";
         });
         if (tables is null) return;
-        if (search is not null) SearchTextBox.Text = search;
-        var chosen = tables.FirstOrDefault(name => name.Equals(table, StringComparison.OrdinalIgnoreCase)) ?? tables.FirstOrDefault();
+        if (change is not null)
+        {
+            await ShowChangedRowAsync(change);
+            return;
+        }
+        var chosen = tables.FirstOrDefault();
         if (Equals(TableBox.SelectedItem, chosen)) await LoadRowsAsync();
         else TableBox.SelectedItem = chosen;
     }
 
-    private async void TableBox_SelectionChanged(object sender, SelectionChangedEventArgs e) => await LoadRowsAsync();
+    private async void TableBox_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        ExactKeyBox.IsChecked = false;
+        await LoadRowsAsync();
+    }
 
     private async void SearchButton_Click(object sender, RoutedEventArgs e) => await LoadRowsAsync();
 
@@ -118,14 +127,18 @@ public partial class GameDataWindow : Window
     {
         if (_databasePath is not { } path || TableBox.SelectedItem is not string table) return;
         var search = SearchTextBox.Text;
+        var exactKey = ExactKeyBox.IsChecked == true;
         await RunAsync($"Finding {table} rows…", async () =>
         {
             var (schema, rows) = await Task.Run(() =>
             {
                 using var connection = GameDataTables.Open(path, readOnly: true);
-                return (GameDataTables.Schema(connection, table)!, GameDataTables.Rows(connection, table, search, RowLimit, CancellationToken.None));
+                return GameDataTables.SearchRows(connection, table, search, RowLimit, CancellationToken.None, exactKey);
             });
             _schema = schema;
+            ExactKeyBox.ToolTip = schema.Key is [var key]
+                ? $"Look up one row by its full {key.Name}. Leave this off to search all cells for partial matches."
+                : "Exact key requires a single primary key column.";
             _rows = rows;
             ShowRows();
             var found = rows.Count >= RowLimit ? $"Showing the first {RowLimit:N0} rows that match; narrow the search to see others." : $"{rows.Count:N0} row(s).";
@@ -142,13 +155,20 @@ public partial class GameDataWindow : Window
         _columns.Clear();
         if (_schema is null) return;
         var data = new DataTable(_schema.Name);
+        var readOnly = _schema.Key.Count == 0;
+        // Only edited columns need composite cell keys. A single page of Item can have 167,000 cells.
+        var editedColumns = _edits.Values
+            .Where(edit => edit.Database.Equals(_database, StringComparison.OrdinalIgnoreCase) &&
+                           edit.Table.Equals(_schema.Name, StringComparison.OrdinalIgnoreCase))
+            .Select(edit => edit.Column).ToHashSet(StringComparer.OrdinalIgnoreCase);
         foreach (var column in _schema.Columns)
-            data.Columns.Add(new DataColumn(column.Name, typeof(string)) { ReadOnly = column.KeyOrder > 0 || _schema.Key.Count == 0 });
+            data.Columns.Add(new DataColumn(column.Name, typeof(string)) { ReadOnly = column.KeyOrder > 0 || readOnly });
         foreach (var row in _rows)
         {
             var values = _schema.Columns.Select(column =>
             {
-                var value = _edits.TryGetValue(CellKey(row, column.Name), out var edit) ? edit.Value : row.Cells[column.Name];
+                var value = editedColumns.Contains(column.Name) && _edits.TryGetValue(CellKey(row, column.Name), out var edit)
+                    ? edit.Value : row.Cells[column.Name];
                 return (object)Display(value);
             }).ToArray();
             data.Rows.Add(values);
@@ -228,22 +248,36 @@ public partial class GameDataWindow : Window
         ShowRows();
     }
 
+    private async Task ShowChangedRowAsync(GameDataCellEdit edit)
+    {
+        var table = TableBox.Items.OfType<string>().FirstOrDefault(name => name.Equals(edit.Table, StringComparison.OrdinalIgnoreCase));
+        if (table is null)
+        {
+            StatusText.Text = $"{edit.Database} no longer contains {edit.Table}.";
+            return;
+        }
+        var search = GameDataValues.Describe(edit.Row.Values.First());
+        TableBox.SelectionChanged -= TableBox_SelectionChanged;
+        try { TableBox.SelectedItem = table; }
+        finally { TableBox.SelectionChanged += TableBox_SelectionChanged; }
+        SearchTextBox.Text = search;
+        ExactKeyBox.IsChecked = edit.Row.Count == 1 && search.Length > 0;
+        await LoadRowsAsync();
+    }
+
     // Opens the changed row so it can be seen and changed again.
     private async void ChangesGrid_MouseDoubleClick(object sender, MouseButtonEventArgs e)
     {
         if (e.ChangedButton != MouseButton.Left || ChangesGrid.SelectedItem is not ChangeRow change || _busy) return;
-        var search = GameDataValues.Describe(change.Edit.Row.Values.First());
         if (!change.Database.Equals(_database, StringComparison.OrdinalIgnoreCase))
         {
             DatabaseBox.SelectionChanged -= DatabaseBox_SelectionChanged;
             DatabaseBox.SelectedItem = change.Database;
             DatabaseBox.SelectionChanged += DatabaseBox_SelectionChanged;
-            await OpenDatabaseAsync(change.Database, change.Table, search);
+            await OpenDatabaseAsync(change.Database, change.Edit);
             return;
         }
-        SearchTextBox.Text = search;
-        if (TableBox.SelectedItem as string == change.Table) await LoadRowsAsync();
-        else TableBox.SelectedItem = change.Table;
+        await ShowChangedRowAsync(change.Edit);
     }
 
     private async void ImportButton_Click(object sender, RoutedEventArgs e)
@@ -288,7 +322,7 @@ public partial class GameDataWindow : Window
     {
         if (_busy) return;
         _busy = true;
-        foreach (var control in new Control[] { DatabaseBox, TableBox, SearchButton, ImportButton, SaveButton, RemoveButton })
+        foreach (var control in new Control[] { DatabaseBox, TableBox, ExactKeyBox, SearchButton, ImportButton, SaveButton, RemoveButton })
             control.IsEnabled = false;
         StatusText.Text = working;
         Cursor = Cursors.Wait;
@@ -307,6 +341,7 @@ public partial class GameDataWindow : Window
             _busy = false;
             foreach (var control in new Control[] { DatabaseBox, TableBox, SearchButton, ImportButton, SaveButton })
                 control.IsEnabled = true;
+            ExactKeyBox.IsEnabled = _schema?.Key.Count == 1;
             RemoveButton.IsEnabled = ChangesGrid.SelectedItems.Count > 0;
         }
     }

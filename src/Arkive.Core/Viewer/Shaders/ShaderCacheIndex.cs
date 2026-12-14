@@ -26,6 +26,9 @@ public sealed record ShaderCacheMaterialMap(
     /// such as fparticledynamicparametervertexfactory); particles need their own, as their inputs differ from meshes'.
     /// </summary>
     public IReadOnlyDictionary<string, string>? VertexFactoryPixelShaders { get; init; }
+    public IReadOnlyDictionary<string, string>? VertexFactoryVertexShaders { get; init; }
+    public IReadOnlyDictionary<string, string>? DistortionPixels { get; init; }
+    public IReadOnlyDictionary<string, string>? DistortionVertices { get; init; }
 }
 
 /// <summary>The shader map chosen for a material, and how it was matched.</summary>
@@ -41,7 +44,10 @@ public sealed record ShaderCacheIndexDocument(
     IReadOnlyList<ShaderCacheExport> Caches,
     IReadOnlyList<ShaderCacheMaterialMap> Maps,
     IReadOnlyDictionary<string, ShaderCacheRecord> PixelShaderRecords,
-    IReadOnlyDictionary<int, long[]>? BlobOffsets = null);
+    IReadOnlyDictionary<int, long[]> BlobOffsets,
+    IReadOnlyDictionary<int, ShaderGroup[]> Groups);
+
+public sealed record ShaderGroup(long Table, int Entries, int FirstBlob, int Blobs);
 
 /// <summary>Where a serialized shader object (with its parameter bindings) starts.</summary>
 public sealed record ShaderCacheRecord(int CacheIndex, long Offset);
@@ -60,7 +66,7 @@ public sealed record ShaderParameterBindings(
 /// shader map, its friendly name, uniform expression set and base-pass pixel shader.
 ///
 /// Layout (868/16 Western client), relative to a ShaderCache export:
-/// +0x1D u32 shader count, then 24-byte entries (GUID, u16 blob, u32 offset, u16 size);
+/// +0x11 group count; each group has a type name, count and 24-byte entries (GUID, u16 group-local blob, u32 offset, u16 size);
 /// u32 blob count, then blobs (u32 raw size, u32 packed size, LZ4 block);
 /// later, material shader maps: shader type/GUID pairs, a vertex factory, the
 /// length-prefixed friendly name, the material GUID, 16 bytes, then the uniform
@@ -68,10 +74,11 @@ public sealed record ShaderParameterBindings(
 /// </summary>
 public sealed class ShaderCacheIndex
 {
-    public const int CurrentSchemaVersion = 6;
-    private const int IndexOffset = 0x1D;
+    public const int CurrentSchemaVersion = 10;
+    private const int IndexOffset = 0x11;
     private const int EntrySize = 24;
     private const string BasePassPixelShader = "tbasepasspixelshaderfnolightmappolicyskylight";
+    private const string BasePassVertexShader = "tbasepassvertexshaderfnolightmappolicyfnodensitypolicy";
     private static readonly JsonSerializerOptions JsonOptions = new() { PropertyNamingPolicy = JsonNamingPolicy.CamelCase };
 
     private readonly IChunkProtectionProvider _protectionProvider;
@@ -157,8 +164,11 @@ public sealed class ShaderCacheIndex
             {
                 // Reuse the saved index while every cache package it came from is unchanged.
                 var saved = JsonSerializer.Deserialize<ShaderCacheIndexDocument>(File.ReadAllBytes(indexPath), JsonOptions);
-                if (saved is not null && saved.SchemaVersion == CurrentSchemaVersion && saved.Caches.Count > 0 &&
-                    saved.Caches.All(Unchanged))
+                var root = Path.TrimEndingDirectorySeparator(Path.GetFullPath(releasePcDirectory));
+                if (saved is { SchemaVersion: CurrentSchemaVersion, Caches.Count: > 0, Groups: not null, BlobOffsets: not null } &&
+                    saved.Caches.All(c => string.Equals(Path.GetDirectoryName(c.PackagePath), root, StringComparison.OrdinalIgnoreCase)
+                        && Unchanged(c)) && Enumerable.Range(0, saved.Caches.Count).All(i =>
+                        saved.Groups.GetValueOrDefault(i) is not null && saved.BlobOffsets.GetValueOrDefault(i) is not null))
                     return new ShaderCacheIndex(saved, protectionProvider);
             }
             catch (JsonException) { }
@@ -168,13 +178,16 @@ public sealed class ShaderCacheIndex
         var maps = new List<ShaderCacheMaterialMap>();
         var records = new Dictionary<string, ShaderCacheRecord>(StringComparer.OrdinalIgnoreCase);
         var blobOffsets = new Dictionary<int, long[]>();
+        var groups = new Dictionary<int, ShaderGroup[]>();
         for (var cacheIndex = 0; cacheIndex < caches.Count; cacheIndex++)
         {
             cancellationToken.ThrowIfCancellationRequested();
             progress?.Report($"Indexing game shaders ({cacheIndex + 1}/{caches.Count})");
             var offsets = new List<long>();
-            maps.AddRange(ScanMaterialMaps(caches[cacheIndex], cacheIndex, reader, protectionProvider, records, offsets,
+            var tables = new List<ShaderGroup>();
+            maps.AddRange(ScanMaterialMaps(caches[cacheIndex], cacheIndex, reader, protectionProvider, records, offsets, tables,
                 cancellationToken));
+            groups[cacheIndex] = tables.ToArray();
             blobOffsets[cacheIndex] = offsets.ToArray();
         }
         // Caches repeat permutations; keep one map for each, preferring one with a base-pass pixel shader.
@@ -183,12 +196,13 @@ public sealed class ShaderCacheIndex
             .ToList();
         var used = maps.Select(map => map.BasePassPixelShaderId).OfType<string>()
             .Concat(maps.SelectMany(map => map.VertexFactoryPixelShaders?.Values ?? []))
+            .Concat(maps.SelectMany(map => map.DistortionPixels?.Values ?? []))
             .ToHashSet(StringComparer.OrdinalIgnoreCase);
         records = records.Where(pair => used.Contains(pair.Key))
             .ToDictionary(pair => pair.Key, pair => pair.Value, StringComparer.OrdinalIgnoreCase);
-        var document = new ShaderCacheIndexDocument(CurrentSchemaVersion, caches, maps, records, blobOffsets);
+        var document = new ShaderCacheIndexDocument(CurrentSchemaVersion, caches, maps, records, blobOffsets, groups);
         Directory.CreateDirectory(Path.GetDirectoryName(Path.GetFullPath(indexPath))!);
-        var temporary = indexPath + ".tmp";
+        var temporary = indexPath + "." + Guid.NewGuid().ToString("N") + ".tmp";
         File.WriteAllBytes(temporary, JsonSerializer.SerializeToUtf8Bytes(document, JsonOptions));
         File.Move(temporary, indexPath, overwrite: true);
         return new ShaderCacheIndex(document, protectionProvider);
@@ -236,6 +250,7 @@ public sealed class ShaderCacheIndex
         IChunkProtectionProvider protectionProvider,
         Dictionary<string, ShaderCacheRecord> records,
         List<long> blobOffsets,
+        List<ShaderGroup> groups,
         CancellationToken cancellationToken)
     {
         var summary = (reader ?? new UpkPackageReader()).Read(cache.PackagePath);
@@ -244,22 +259,14 @@ public sealed class ShaderCacheIndex
         var nameIndex = names.Select((name, index) => (name.Value, index))
             .GroupBy(pair => pair.Value, StringComparer.Ordinal).ToDictionary(group => group.Key, group => group.First().index);
         if (!nameIndex.TryGetValue(BasePassPixelShader, out var basePassName)) basePassName = -1;
+        if (!nameIndex.TryGetValue(BasePassVertexShader, out var vertexName)) vertexName = -1;
+        var distort = nameIndex.GetValueOrDefault("tdistortionmeshpixelshader<fdistortmeshaccumulatepolicy>", -1);
+        var distortVertex = nameIndex.GetValueOrDefault("tdistortionmeshvertexshader<fdistortmeshaccumulatepolicy>", -1);
         var vertexFactoryNames = names.Select((name, index) => (name.Value, index))
             .Where(pair => pair.Value.EndsWith("vertexfactory", StringComparison.OrdinalIgnoreCase))
             .ToDictionary(pair => pair.index, pair => pair.Value.ToLowerInvariant());
 
-        // Skip the shader index and blobs; material maps follow them.
-        stream.Position = cache.Offset + IndexOffset;
-        var count = ReadUInt32(stream);
-        stream.Position = cache.Offset + IndexOffset + 4 + (long)count * EntrySize;
-        var blobs = ReadUInt32(stream);
-        for (var blob = 0; blob < blobs; blob++)
-        {
-            blobOffsets.Add(stream.Position);
-            ReadUInt32(stream);
-            var packed = ReadUInt32(stream);
-            stream.Position += packed;
-        }
+        ReadGroups(stream, cache, basePassName, vertexName, blobOffsets, groups, cancellationToken, distort, distortVertex);
 
         const int window = 8 << 20;
         const int overlap = 1 << 20;
@@ -283,10 +290,10 @@ public sealed class ShaderCacheIndex
             {
                 // A serialized base-pass pixel shader: its type name, GUID and a 20-byte hash (not the type again,
                 // which is how material maps list their shaders).
-                if (basePassName >= 0 && i + 52 <= length &&
-                    BinaryPrimitives.ReadInt32LittleEndian(buffer.AsSpan(i)) == basePassName &&
+                var type = BinaryPrimitives.ReadInt32LittleEndian(buffer.AsSpan(i));
+                if (type >= 0 && (type == basePassName || type == distort) && i + 52 <= length &&
                     BinaryPrimitives.ReadInt32LittleEndian(buffer.AsSpan(i + 4)) == 0 &&
-                    !(BinaryPrimitives.ReadInt32LittleEndian(buffer.AsSpan(i + 24)) == basePassName &&
+                    !(BinaryPrimitives.ReadInt32LittleEndian(buffer.AsSpan(i + 24)) == type &&
                       BinaryPrimitives.ReadInt32LittleEndian(buffer.AsSpan(i + 28)) == 0))
                 {
                     records.TryAdd(Convert.ToHexString(buffer, i + 8, 16), new ShaderCacheRecord(cacheIndex, bufferStart + i));
@@ -311,14 +318,24 @@ public sealed class ShaderCacheIndex
 
                 var friendly = Encoding.ASCII.GetString(buffer, i + 4, nameLength - 1);
                 var absolute = bufferStart + i;
-                string? basePass = basePassName < 0 ? null
-                    : FindLastShaderPair(buffer, Math.Max(0, (int)(previousEnd - bufferStart)), i, basePassName);
-                var perFactory = basePassName < 0 ? null
-                    : FindVertexFactoryShaders(buffer, Math.Max(0, (int)(previousEnd - bufferStart)), i, basePassName, vertexFactoryNames);
+                var from = Math.Max(0, (int)(previousEnd - bufferStart));
+                var perFactory = basePassName < 0 || i < from + 16
+                    ? null : ReadFactoryShaders(buffer.AsSpan(from, i - 16 - from), basePassName, vertexFactoryNames);
+                var vertices = vertexName < 0 || perFactory is not { Count: > 0 }
+                    ? null : ReadFactoryShaders(buffer.AsSpan(from, i - 16 - from), vertexName, vertexFactoryNames);
+                var offsets = distort < 0 || i < from + 16 ? null :
+                    ReadFactoryShaders(buffer.AsSpan(from, i - 16 - from), distort, vertexFactoryNames);
+                var geometry = distortVertex < 0 || offsets is not { Count: > 0 } ? null :
+                    ReadFactoryShaders(buffer.AsSpan(from, i - 16 - from), distortVertex, vertexFactoryNames);
+                var basePass = perFactory?.GetValueOrDefault("flocalvertexfactory") ??
+                    (basePassName < 0 ? null : FindLastShaderPair(buffer, from, i, basePassName));
                 yield return new ShaderCacheMaterialMap(parameters.BaseMaterialId, friendly, cacheIndex, bufferStart + listAt,
                     basePass, parameters.Key, parameters.OnSwitches, parameters.Switches.Count)
                 {
                     VertexFactoryPixelShaders = perFactory is { Count: > 0 } ? perFactory : null,
+                    VertexFactoryVertexShaders = vertices is { Count: > 0 } ? vertices : null,
+                    DistortionPixels = offsets is { Count: > 0 } ? offsets : null,
+                    DistortionVertices = geometry is { Count: > 0 } ? geometry : null,
                 };
                 previousEnd = absolute + 4 + nameLength;
                 i = listAt;
@@ -331,33 +348,40 @@ public sealed class ShaderCacheIndex
         }
     }
 
-    /// <summary>
-    /// A material map lists its shaders per vertex factory: the factory's type name, then (type, GUID, type) entries.
-    /// Returns the base-pass pixel shader GUID that follows each factory name in the range.
-    /// </summary>
-    private static Dictionary<string, string> FindVertexFactoryShaders(byte[] buffer, int from, int to, int typeName,
+    // Each counted shader list ends with its factory name, then the next list starts. The final
+    // factory must end exactly at the material GUID, even if an earlier map was skipped.
+    internal static Dictionary<string, string>? ReadFactoryShaders(ReadOnlySpan<byte> data, int typeName,
         IReadOnlyDictionary<int, string> vertexFactories)
     {
-        var result = new Dictionary<string, string>(StringComparer.Ordinal);
-        string? factory = null;
-        for (var i = from; i + 32 <= to; i++)
+        for (var start = data.Length - 32; start >= 0; start--)
         {
-            var index = BinaryPrimitives.ReadInt32LittleEndian(buffer.AsSpan(i));
-            if (BinaryPrimitives.ReadInt32LittleEndian(buffer.AsSpan(i + 4)) != 0) continue;
-            if (vertexFactories.TryGetValue(index, out var name))
+            if (BinaryPrimitives.ReadInt32LittleEndian(data[start..]) != 868 ||
+                BinaryPrimitives.ReadInt32LittleEndian(data[(start + 4)..]) != 16) continue;
+            var count = BinaryPrimitives.ReadInt32LittleEndian(data[(start + 16)..]);
+            if (count <= 0 || count > vertexFactories.Count) continue;
+            var remaining = data[(start + 20)..];
+            var result = new Dictionary<string, string>(StringComparer.Ordinal);
+            for (var group = 0; group < count; group++)
             {
-                factory = name;
-                i += 7;
-                continue;
+                if (remaining.Length < 12) break;
+                var entries = BinaryPrimitives.ReadInt32LittleEndian(remaining);
+                if (entries < 0 || entries > (remaining.Length - 12) / 32) break;
+                var factoryAt = 4 + entries * 32;
+                if (!vertexFactories.TryGetValue(BinaryPrimitives.ReadInt32LittleEndian(remaining[factoryAt..]), out var factory) ||
+                    BinaryPrimitives.ReadInt32LittleEndian(remaining[(factoryAt + 4)..]) != 0) break;
+                for (var at = 4; at < factoryAt; at += 32)
+                {
+                    if (BinaryPrimitives.ReadInt32LittleEndian(remaining[at..]) != typeName ||
+                        BinaryPrimitives.ReadInt32LittleEndian(remaining[(at + 4)..]) != 0 ||
+                        !remaining.Slice(at, 8).SequenceEqual(remaining.Slice(at + 24, 8))) continue;
+                    result.TryAdd(factory, Convert.ToHexString(remaining.Slice(at + 8, 16)));
+                    break;
+                }
+                remaining = remaining[(factoryAt + 8)..];
+                if (group == count - 1 && remaining.IsEmpty) return result;
             }
-            if (factory is null || index != typeName ||
-                BinaryPrimitives.ReadInt32LittleEndian(buffer.AsSpan(i + 24)) != typeName ||
-                BinaryPrimitives.ReadInt32LittleEndian(buffer.AsSpan(i + 28)) != 0) continue;
-            result.TryAdd(factory, Convert.ToHexString(buffer, i + 8, 16));
-            factory = null;
-            i += 31;
         }
-        return result;
+        return null;
     }
 
     /// <summary>The GUID of the last "type, GUID, type" pair for <paramref name="typeName"/> in a range.</summary>
@@ -487,18 +511,25 @@ public sealed class ShaderCacheIndex
     }
 
     /// <summary>Returns the DXBC bytes of a compiled shader, trying its material map's cache export first.</summary>
-    public byte[]? ReadShader(string shaderId, int preferredCache = 0)
+    public byte[]? ReadShader(string shaderId, int preferredCache = -1)
     {
-        var order = Enumerable.Range(0, Document.Caches.Count)
-            .OrderBy(index => index == preferredCache ? 0 : 1);
-        foreach (var index in order)
+        IEnumerable<int> SearchOrder()
+        {
+            var count = Document.Caches.Count;
+            if ((uint)preferredCache < count) yield return preferredCache;
+            var recorded = Document.PixelShaderRecords.GetValueOrDefault(shaderId)?.CacheIndex ?? -1;
+            if (recorded != preferredCache && (uint)recorded < count) yield return recorded;
+            for (int i = 0; i < count; i++)
+                if (i != preferredCache && i != recorded) yield return i;
+        }
+        foreach (var index in SearchOrder())
         {
             var cache = Open(index);
             lock (_gate)
             {
                 if (!cache.Entries.TryGetValue(shaderId, out var entry)) continue;
                 var blob = cache.ReadBlob(entry.Blob);
-                if (entry.Offset + entry.Size > blob.Length) return null;
+                if (entry.Offset < 0 || entry.Offset > blob.Length - entry.Size) return null;
                 return blob.AsSpan(entry.Offset, entry.Size).ToArray();
             }
         }
@@ -510,9 +541,42 @@ public sealed class ShaderCacheIndex
         lock (_gate)
         {
             if (_caches.TryGetValue(index, out var state)) return state;
-            state = new CacheState(Document.Caches[index], _protectionProvider, Document.BlobOffsets?.GetValueOrDefault(index));
+            state = new CacheState(Document.Caches[index], _protectionProvider, Document.BlobOffsets[index], Document.Groups[index]);
             _caches[index] = state;
             return state;
+        }
+    }
+
+    internal static void ReadGroups(Stream stream, ShaderCacheExport cache, int pixelName, int vertexName,
+        List<long> offsets, List<ShaderGroup> groups, CancellationToken cancellationToken, int distort = -1, int distortVertex = -1)
+    {
+        var end = checked(cache.Offset + cache.Size);
+        stream.Position = cache.Offset + IndexOffset;
+        var count = ReadUInt32(stream);
+        if (count > 65536 || end > stream.Length) throw new InvalidDataException("Invalid shader group count or size.");
+        for (var i = 0; i < count; i++)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            if (stream.Position > end - 16) throw new InvalidDataException("Incomplete shader group.");
+            var type = ReadUInt32(stream);
+            var number = ReadUInt32(stream);
+            var entries = ReadUInt32(stream);
+            var table = stream.Position;
+            if (entries > (end - table - 4) / EntrySize) throw new InvalidDataException("Invalid shader table size.");
+            stream.Position += entries * (long)EntrySize;
+            var blobs = ReadUInt32(stream);
+            if (blobs > 65536) throw new InvalidDataException("Invalid shader blob count.");
+            var keep = number == 0 && (type == pixelName || type == vertexName || type == distort || type == distortVertex);
+            if (keep) groups.Add(new ShaderGroup(table, (int)entries, offsets.Count, (int)blobs));
+            for (var b = 0; b < blobs; b++)
+            {
+                if (stream.Position > end - 8) throw new InvalidDataException("Truncated shader blob header.");
+                if (keep) offsets.Add(stream.Position);
+                ReadUInt32(stream);
+                var packed = ReadUInt32(stream);
+                if (packed > end - stream.Position) throw new InvalidDataException("Truncated shader blob.");
+                stream.Position += packed;
+            }
         }
     }
 
@@ -528,35 +592,26 @@ public sealed class ShaderCacheIndex
         private readonly List<long> _blobs = [];
         private readonly Dictionary<int, byte[]> _decoded = new();
 
-        public CacheState(ShaderCacheExport cache, IChunkProtectionProvider protectionProvider, long[]? blobOffsets)
+        public CacheState(ShaderCacheExport cache, IChunkProtectionProvider protectionProvider, long[] blobOffsets, ShaderGroup[] groups)
         {
             var summary = new UpkPackageReader().Read(cache.PackagePath);
             Stream = new LogicalPackageStream(summary, protectionProvider);
             Names = new AssetCatalogReader(null, protectionProvider).Read(summary).Names.Select(name => name.Value).ToArray();
-            Stream.Position = cache.Offset + IndexOffset;
-            var count = (int)ReadUInt32(Stream);
-            var table = new byte[checked(count * EntrySize)];
-            Stream.ReadExactly(table);
-            for (var i = 0; i < count; i++)
+            _blobs.AddRange(blobOffsets);
+            foreach (var group in groups)
             {
-                var row = table.AsSpan(i * EntrySize, EntrySize);
-                Entries[Convert.ToHexString(row[..16])] = (
-                    BinaryPrimitives.ReadUInt16LittleEndian(row[16..]),
-                    (int)BinaryPrimitives.ReadUInt32LittleEndian(row[18..]),
-                    BinaryPrimitives.ReadUInt16LittleEndian(row[22..]));
-            }
-            if (blobOffsets is not null)
-            {
-                _blobs.AddRange(blobOffsets);
-                return;
-            }
-            var blobs = (int)ReadUInt32(Stream);
-            for (var i = 0; i < blobs; i++)
-            {
-                _blobs.Add(Stream.Position);
-                ReadUInt32(Stream);
-                var packed = (int)ReadUInt32(Stream);
-                Stream.Position += packed;
+                Stream.Position = group.Table;
+                var table = new byte[checked(group.Entries * EntrySize)];
+                Stream.ReadExactly(table);
+                for (var i = 0; i < group.Entries; i++)
+                {
+                    var row = table.AsSpan(i * EntrySize, EntrySize);
+                    var blob = BinaryPrimitives.ReadUInt16LittleEndian(row[16..]);
+                    if (blob >= group.Blobs) continue;
+                    Entries[Convert.ToHexString(row[..16])] = (
+                        group.FirstBlob + blob, BinaryPrimitives.ReadInt32LittleEndian(row[18..]),
+                        BinaryPrimitives.ReadUInt16LittleEndian(row[22..]));
+                }
             }
         }
 

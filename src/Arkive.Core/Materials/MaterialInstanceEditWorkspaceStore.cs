@@ -33,7 +33,8 @@ public sealed class MaterialInstanceEditWorkspaceStore
         Diagnostics.StoreWalks.Record(Diagnostics.StoreWalks.MaterialEdits);
         await Task.CompletedTask.ConfigureAwait(ConfigureAwaitOptions.ForceYielding);
         if (!Directory.Exists(RootDirectory)) return [];
-        var paths = Directory.EnumerateFiles(RootDirectory, DocumentFileName, SearchOption.AllDirectories).ToArray();
+        var paths = await Mods.WorkingRecordReader.ManifestPathsAsync(
+            RootDirectory, DocumentFileName, cancellationToken).ConfigureAwait(false);
         // One damaged project must not hide healthy projects.
         var entries = await Mods.WorkingRecordReader.ReadAllAsync(paths,
             (path, token) => _parsed.GetAsync(path, LoadEntryAsync, token),

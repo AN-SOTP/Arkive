@@ -38,10 +38,17 @@
         </select>
       </label>
       <button id="focusButton" title="Frame the effect (F)">Focus</button>
+      <button id="effectNative" hidden>D3D11</button>
     </div>
   </header>
   <main>
     <aside id="panel">
+      <section id="trailPanel" hidden>
+        <h3>Animation trail</h3>
+        <button id="findTrails">Find recordings</button>
+        <select id="trailSelect" aria-label="Recorded animation path" hidden style="width:100%"></select>
+        <p class="hint" id="trailStatus" role="status">Preview a recorded path without changing the effect.</p>
+      </section>
       <section>
         <h3>Colour</h3>
         <label class="row"><input type="checkbox" id="tintCheck" /> Tint the effect</label>

@@ -42,6 +42,7 @@ public partial class ProportionEditorWindow : Window
     private const string SceneHost = "scenes.arkive.local";
 
     private readonly ModelViewerSceneService _scenes;
+    private readonly NativeEffectHost _native = new();
     private readonly BodyProportionPieceService _pieceService;
     private readonly IReadOnlyList<BodyProportionPieceRequest> _requests;
     private readonly string _webViewDataFolder;
@@ -119,6 +120,7 @@ public partial class ProportionEditorWindow : Window
         Loaded += async (_, _) => await StartAsync();
         Closed += (_, _) =>
         {
+            _native.Dispose();
             _closing.Cancel();
             // Ends the editor's browser processes, which otherwise live until Arkive closes and hold its work folder.
             Browser.Dispose();
@@ -175,10 +177,12 @@ public partial class ProportionEditorWindow : Window
             Directory.CreateDirectory(_workDirectory);
             var combined = BodyProportionSceneCombiner.Combine(scenes, root);
             await _pageReady.Task.WaitAsync(token);
+            await _native.PrepareModelAsync(_scenes, pieces[0].ViewerRequest, combined.SceneJson, root, token);
             PageBrowser?.PostWebMessageAsJson(
                 $"{{\"type\":\"load\",\"theme\":\"{_theme}\",\"keepView\":false,\"hasEdits\":false," +
                 $"\"baseUrl\":\"https://{SceneHost}/\",\"scene\":{combined.SceneJson}}}");
             await _sceneLoaded.Task.WaitAsync(TimeSpan.FromMinutes(5), token);
+            Post(new { type = "nativeReady", available = _native.Available });
             await SendProportionsAsync(keepTab: false);
             SaveButton.IsEnabled = true;
             PresetComboBox.IsEnabled = SavePresetButton.IsEnabled = true;
@@ -505,6 +509,7 @@ public partial class ProportionEditorWindow : Window
     {
         using var document = JsonDocument.Parse(args.WebMessageAsJson);
         var root = document.RootElement;
+        if (_native.Handle(PageBrowser, root)) return;
         switch (root.TryGetProperty("type", out var type) ? type.GetString() : null)
         {
             case "ready":

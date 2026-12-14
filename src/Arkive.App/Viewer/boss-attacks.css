@@ -45,6 +45,7 @@ input[type="checkbox"], input[type="range"], progress { accent-color: var(--acce
 .row.selected .sub, .row.selected .count { color: color-mix(in srgb, var(--sel-text) 72%, transparent); }
 /* Whether an attack's own hits have a ground warning. */
 .tag { display: inline-block; padding: 0 5px; border: 1px solid currentColor; font-size: 10px; line-height: 14px; }
+.tag.guard { color: #ffd60a; background: #302600; }
 .tag.none { color: #e5484d; } .tag.part { color: #ff8f3d; } .tag.modes { color: #c9a400; } .tag.full { color: var(--muted); }
 #warningFilter { width: 100%; }
 .badge { font-size: 11px; padding: 1px 6px; background: var(--sel); color: var(--sel-text); border-left: 2px solid var(--accent); vertical-align: middle; }
@@ -58,6 +59,9 @@ main { display: grid; grid-template-rows: auto auto minmax(120px, 1fr) 5px var(-
 #paths { padding: 4px 10px; border-bottom: 1px solid var(--line); display: flex; flex-wrap: wrap; gap: 6px; align-items: center; min-height: 30px; }
 #paths select { padding: 1px 4px; }
 #stage { position: relative; min-height: 0; }
+#arenaButton[aria-pressed="true"] { background: var(--accent); color: var(--accent-text); border-color: var(--accent); }
+#arenaLocation { max-width: 230px; }
+#arenaStatus { position: absolute; left: 8px; bottom: 8px; padding: 4px 8px; background: var(--bg); font-size: 12px; pointer-events: none; }
 #map { position: absolute; inset: 0; width: 100%; height: 100%; display: block; cursor: grab; }
 #mapNote { position: absolute; left: 10px; top: 8px; padding: 3px 8px; background: color-mix(in srgb, var(--panel) 94%, transparent); color: var(--text); border-left: 2px solid var(--accent); font-size: 12px; pointer-events: none; }
 #mapNote:empty { display: none; }
@@ -84,9 +88,19 @@ main { display: grid; grid-template-rows: auto auto minmax(120px, 1fr) 5px var(-
 .segmented { display: inline-flex; }
 .segmented button { border-radius: 0; margin-left: -1px; }
 .segmented button:first-child { margin-left: 0; }
-.segmented button.active { background: var(--accent); border-color: var(--accent); color: var(--accent-text); }
+.segmented button.active, #nativeLive.active { background: var(--accent); border-color: var(--accent); color: var(--accent-text); }
+#nativeLive.active[data-fallback] { background: var(--sel); color: var(--sel-text); }
 .segmented button.active:hover { background: var(--accent-hover); border-color: var(--accent-hover); }
 .segmented button.active:active { background: var(--accent-pressed); border-color: var(--accent-pressed); }
+#vfxPanel { position: absolute; top: 42px; bottom: 8px; right: 8px; width: min(380px, 60%); overflow: auto; background: var(--panel); border: 1px solid var(--line); padding: 8px; z-index: 1; }
+#vfxPanel .muted { margin: 6px 0; }
+#nativeDialog { max-width: 90vw; color: var(--text); background: var(--panel); border: 1px solid var(--line); }
+#nativeDialog::backdrop { background: #000a; }
+#nativeImage { display: block; max-width: 85vw; max-height: 70vh; margin: 8px auto; }
+#nativeSummary { max-width: 80vw; }
+#vfxList strong { display: block; overflow-wrap: anywhere; margin: 12px 0 4px; }
+#vfxList button { display: block; width: 100%; text-align: left; white-space: normal; overflow-wrap: anywhere; margin-bottom: 2px; }
+#vfxList button[aria-pressed="true"] { border-color: var(--accent); background: var(--sel); color: var(--sel-text); }
 #view3d { position: absolute; inset: 0; }
 #view3d iframe { width: 100%; height: 100%; border: 0; display: block; }
 #viewStatus { position: absolute; left: 50%; bottom: 14px; transform: translateX(-50%); display: flex; gap: 10px; align-items: center; max-width: 80%;

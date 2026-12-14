@@ -13,7 +13,53 @@ internal static class ZoneSmokeTests
         new("places map meshes in the 3D view's space and reads foliage instances", TestZoneScenePlacement),
         new("keeps sky domes and glow planes out of the 3D map's solid layer", TestZoneSceneLayers),
         new("reads where a placed mesh lies on its level's baked lightmaps", TestZoneSceneLightmaps),
+        new("matches movable lights to the level's authored mesh channels", TestLightingChannels),
+        new("keeps zone surface masks linear and handles missing or invalid strengths", TestZoneSurface),
+        new("zone colours decode byte and linear tags to the same display colour", TestZoneColour),
     ];
+
+    private static void TestZoneColour()
+    {
+        LevelProperty bytes = new("tint", "structproperty", "color", 0, [0, 128, 255, 255], 0);
+        LevelProperty linear = new("tint", "structproperty", "linearcolor", 0,
+            [.. BitConverter.GetBytes(1f), .. BitConverter.GetBytes(.2158605f), .. BitConverter.GetBytes(0f), .. BitConverter.GetBytes(1f)], 0);
+        var a = ZoneMapSceneBuilder.Colour([bytes], "tint");
+        var b = ZoneMapSceneBuilder.Colour([linear], "tint");
+        Assert(a is { X: 1, Z: 0 } && b.HasValue && System.Numerics.Vector3.Distance(a.Value, b.Value) < .0001f,
+            "environment colour was gamma corrected twice");
+        BitConverter.GetBytes(float.NaN).CopyTo(linear.Value, 0);
+        Assert(ZoneMapSceneBuilder.Colour([linear], "tint") == null, "invalid environment hue");
+    }
+
+    private static void TestZoneSurface()
+    {
+        var surface = ZoneSurface.From(4, 6, new Dictionary<string, float>
+        {
+            ["metallic_intensity"] = 0, ["ao_power"] = float.NaN, ["roughness_intensity"] = .535f,
+            ["detail_normal_tiling"] = 160, ["specular_pbr_intensity"] = 4, ["metallic_power"] = .05f,
+        });
+        Assert(surface is { Orm: 4, DetailNormal: 6, Occlusion: 1, OcclusionPower: 1, Roughness: .535f, Metalness: 0,
+            DetailTiling: 160, Specular: 1, MetalnessPower: .05f }, "zone material lost an override or used an invalid default");
+        var masked = ZoneSurface.From(2, -1, new Dictionary<string, float>
+        {
+            ["metallic_brightness"] = 2, ["metallicmask_diffuse_brightness"] = .125f,
+            ["metalarea_roughness_intensity"] = .35f, ["reflection_intensity"] = float.PositiveInfinity,
+        }, new System.Numerics.Vector3(.2f, 1, .8f));
+        Assert(masked is { MetalTint: [.2f, 1, .8f], MetalBrightness: .25f, MetalRoughness: .35f, Reflection: 1 }
+            && surface.MetalTint is [1, 1, 1], "metallic masks changed the base surface or discarded the authored tint");
+    }
+
+    private static void TestLightingChannels()
+    {
+        static LevelProperty Flag(string name, byte value = 1) => new(name, "boolproperty", null, 0, [], value);
+        var light = ZoneMapSceneBuilder.ChannelMask([Flag("static", 0), Flag("dynamic", 0),
+            Flag("compositedynamic", 0), Flag("cinematic_3")], 7);
+        var floor = ZoneMapSceneBuilder.ChannelMask([Flag("dynamic"), Flag("cinematic_3")], 0);
+        var other = ZoneMapSceneBuilder.ChannelMask([Flag("cinematic_10"), Flag("gameplay_3"), Flag("gameplay_4")], 1);
+        Assert((light & floor) != 0 && (light & other) == 0 && (light & 7) == 0, "a cinematic light crossed channels");
+        Assert(ZoneMapSceneBuilder.ChannelMask([Flag("cinematic_99"), Flag("unknown")], 1) == 1,
+            "an unknown channel changed the default");
+    }
 
     private static void TestLevelProperties()
     {

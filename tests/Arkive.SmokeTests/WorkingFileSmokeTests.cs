@@ -7,7 +7,56 @@ internal static class WorkingFileSmokeTests
         new("cleans up only mesh working files that nothing uses, keeping recent and hand-edited ones", TestWorkingFileCleanup),
         new("trims a finished package build to its payload, once, and leaves a changed build alone", TestPackageRevisionTrim),
         new("keeps file hashes between sessions only while each file is unchanged", TestHashCache),
+        new("walks every working folder in order and honours cancellation", TestRecordWalk),
+        new("refuses to cache a new file hash while a writer is active", TestActiveWriter),
     ];
+
+    private static void TestRecordWalk()
+    {
+        var root = Path.Combine(fixtureDirectory, "record-walk");
+        const string name = "record.json";
+        foreach (var folder in new[] { "", "_extra", "a", "a/child", "a/child/deeper", "b", "b/child" })
+        {
+            var directory = Directory.CreateDirectory(Path.Combine(root, folder));
+            File.WriteAllText(Path.Combine(directory.FullName, name), "{}");
+        }
+        var paths = WorkingRecordReader.ManifestPathsAsync(root, name, default).GetAwaiter().GetResult();
+        Assert(paths.SequenceEqual(Directory.EnumerateFiles(root, name, SearchOption.AllDirectories)),
+            "the parallel folder walk missed or reordered records");
+        var projects = WorkingRecordReader.ProjectManifestPathsAsync(root, name, default).GetAwaiter().GetResult();
+        Assert(projects.Length == paths.Length - 1 && !projects.Contains(Path.Combine(root, "_extra", name)),
+            "a project walk included a revision folder");
+        try
+        {
+            WorkingRecordReader.ManifestPathsAsync(root, name, new CancellationToken(true)).GetAwaiter().GetResult();
+            Assert(false, "a cancelled folder walk completed");
+        }
+        catch (OperationCanceledException) { }
+        Directory.Delete(root, recursive: true);
+    }
+
+    private static void TestActiveWriter()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        var path = Path.Combine(fixtureDirectory, "active-writer.bin");
+        var before = ArkiveModEditSnapshot.FilesHashed;
+        using (var writer = new FileStream(path, FileMode.Create, FileAccess.Write, FileShare.ReadWrite))
+        {
+            writer.Write([1, 2, 3]);
+            writer.Flush();
+            try
+            {
+                ArkiveModEditSnapshot.HashFileCachedAsync(path).GetAwaiter().GetResult();
+                Assert(false, "a file still open for writing supplied a new hash");
+            }
+            catch (IOException) { }
+            writer.WriteByte(4);
+        }
+        Assert(ArkiveModEditSnapshot.FilesHashed == before, "a failed verification counted as a completed hash");
+        Assert(ArkiveModEditSnapshot.HashFileCachedAsync(path).GetAwaiter().GetResult() ==
+               Convert.ToHexString(SHA256.HashData(new byte[] { 1, 2, 3, 4 })), "the next read did not verify the completed file");
+        File.Delete(path);
+    }
 
     private static void TestHashCache()
     {
@@ -25,6 +74,14 @@ internal static class WorkingFileSmokeTests
         ArkiveModEditSnapshot.LoadHashCache(saved);
         Assert(ArkiveModEditSnapshot.HashFileCachedAsync(file).GetAwaiter().GetResult() ==
                Convert.ToHexString(SHA256.HashData(new byte[] { 4, 5, 6, 7 })), "a changed file kept its old hash");
+        var other = Path.Combine(root, "other.glb");
+        File.WriteAllBytes(other, [8, 9]);
+        var ticks = File.GetLastWriteTimeUtc(other).Ticks;
+        var bad = new { Path = other, Length = 2, WriteTimeTicks = ticks, Sha256 = new string('z', 64) };
+        File.WriteAllText(saved, JsonSerializer.Serialize(new object?[] { null, bad with { WriteTimeTicks = -1, Sha256 = hash }, bad }));
+        ArkiveModEditSnapshot.LoadHashCache(saved);
+        Assert(ArkiveModEditSnapshot.HashFileCachedAsync(other).GetAwaiter().GetResult() ==
+               Convert.ToHexString(SHA256.HashData(new byte[] { 8, 9 })), "invalid saved hashes suppressed verification");
         Directory.Delete(root, recursive: true);
     }
 

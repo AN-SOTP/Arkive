@@ -127,11 +127,11 @@ public sealed class SoundCatalog
 
     private IReadOnlyList<SoundEvent> Search(IReadOnlySet<string>? names, string query, int limit)
     {
-        var expanded = ExpandWesternNames(query);
+        var parsed = new AssetQuery(ExpandWesternNames(query));
         var results = new List<SoundEvent>();
         foreach (var (name, set, id) in _events)
         {
-            if (names is not null && !names.Contains(name) || !AssetSearch.Matches(expanded, name, set)) continue;
+            if (names is not null && !names.Contains(name) || !parsed.Matches(name, set)) continue;
             var sources = SourcesFor(id);
             if (sources.Count == 0) continue;
             results.Add(new SoundEvent(name, set, id, sources));

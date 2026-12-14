@@ -73,6 +73,7 @@ public partial class ModelViewerWindow
 
     /// <summary>The folder the effects' textures and meshes are kept in, served to the page as particles.arkive.local.</summary>
     public string? ParticleAssetRoot { get; init; }
+    private readonly NativeEffectHost _nativeEffects = new();
 
     private void PostSkill(object message)
     {
@@ -128,6 +129,7 @@ public partial class ModelViewerWindow
             // The character with its weapon (and any missing outfit half) replaces the shown mesh while skills play.
             if (playback.SceneJson is { } sceneJson && sceneJson != _skillScene)
             {
+                await _nativeEffects.PrepareModelAsync(_service, request, sceneJson, SceneCacheRoot, loading.Token, ParticleAssetRoot);
                 if (_sceneLoaded.Task.IsCompleted) _sceneLoaded = new(TaskCreationOptions.RunContinuationsAsynchronously);
                 PageBrowser?.PostWebMessageAsJson(
                     $"{{\"type\":\"load\",\"theme\":\"{_theme}\",\"keepView\":true,\"skillScene\":true,\"hasEdits\":{(edits is { IsEmpty: false } ? "true" : "false")}," +
@@ -136,7 +138,9 @@ public partial class ModelViewerWindow
                 await _sceneLoaded.Task.WaitAsync(TimeSpan.FromMinutes(5), loading.Token);
                 _skillScene = sceneJson;
             }
+            _nativeEffects.SetEffects(playback.Assets);
             PostSkill(playback.Message);
+            PostSkill(new { type = "nativeReady", available = _nativeEffects.Available });
         }
         catch (OperationCanceledException) when (loading.IsCancellationRequested)
         {

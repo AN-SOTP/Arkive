@@ -8,6 +8,8 @@ internal static class ParticleSmokeTests
     public static IReadOnlyList<SmokeTestCase> Cases { get; } =
     [
         new("reads Lost Ark particle property streams with their one-byte bools and named int tags", TestPropertyStream),
+        new("validates particle bone lists as arrays of name references", TestBoneNames),
+        new("inherits particle defaults without replacing explicit false, zero or nested seed overrides", TestDefaults),
         new("tints particle colour tables by hue, keeping brightness, the header and darkening colours", TestTint),
         new("writes particle patches only over the values they were made for", TestPatches),
         new("applies particle edit settings once per value, scaling base colours but not their over-life scales", TestRecipe),
@@ -88,6 +90,31 @@ internal static class ParticleSmokeTests
         Assert(bytes[properties[1].ValueOffset] == 1 && BitConverter.ToInt32(bytes, properties[2].ValueOffset) == 1 &&
                bytes[properties[3].ValueOffset] == 3, "bool, int or byte values were read from the wrong place");
         Assert(ParticlePropertyStream.Read(bytes.AsSpan(0, bytes.Length - 1), Names) is null, "a cut-off stream was accepted");
+    }
+
+    private static void TestDefaults()
+    {
+        Assert(ParticlePropertyStream.IsDefaultOnly(new byte[12], Names) &&
+               !ParticlePropertyStream.IsDefaultOnly(new byte[11], Names), "empty module tags were not validated");
+        var original = new Dictionary<string, object> { ["randomseeds"] = new[] { 74 }, ["reset"] = true };
+        var defaults = new Dictionary<string, object> { ["spinaxis"] = "z", ["power"] = 100f, ["randomseedinfo"] = original };
+        var seed = new Dictionary<string, object> { ["reset"] = false };
+        var values = new Dictionary<string, object> { ["power"] = 0f, ["randomseedinfo"] = seed };
+        ParticleEffectModels.Inherit(values, defaults);
+        Assert(values["spinaxis"] is "z" && values["power"] is 0f, "explicit zero was lost");
+        Assert(seed["randomseeds"] is int[] { Length: 1 } seeds && seeds[0] == 74 && seed["reset"] is false &&
+               original["reset"] is true, "a partial seed override changed the inherited settings");
+    }
+
+    private static void TestBoneNames()
+    {
+        var property = new ParticleProperty("validassociatedbones", "arrayproperty", null, 0, 1, 20, []);
+        byte[] bytes = [0, 2,0,0,0, 1,0,0,0, 0,0,0,0, 2,0,0,0, 0,0,0,0];
+        UnrealNameEntry[] names = [new(0, "None", 0), new(1, "b_root", 0), new(2, "b_head", 0)];
+        Assert(ParticlePropertyStream.ReadNameArray(bytes, property, names) is ["b_root", "b_head"], "lost the bone order");
+        Assert(ParticlePropertyStream.ReadNameArray(bytes.AsSpan(0, 20), property, names) is null, "accepted truncated data");
+        bytes[13] = 3;
+        Assert(ParticlePropertyStream.ReadNameArray(bytes, property, names) is null, "accepted a missing name");
     }
 
     private static void TestTint()

@@ -293,6 +293,7 @@ public partial class MainWindow : Window
         LibraryRootTextBox.Text = _libraryRootPath;
         LibraryBuildButton.IsEnabled = _umodelBridge is not null;
         UpdateGameAssetLinkActionState();
+        _displayedLibrarySearch = null;
         LibraryGrid.ItemsSource = Array.Empty<LibraryAssetRow>();
         LibraryCountText.Text = "Existing index ready; enter a search or build/update";
         if (CreateClientSnapshotButton is not null)
@@ -505,7 +506,7 @@ public partial class MainWindow : Window
             return;
         }
 
-        var filter = AssetFilterTextBox.Text.Trim();
+        var filter = new AssetQuery(AssetFilterTextBox.Text);
         var category = (AssetKindComboBox.SelectedItem as ComboBoxItem)?.Tag?.ToString();
         var physicalPackageName = _currentPackagePath is null
             ? string.Empty
@@ -515,8 +516,7 @@ public partial class MainWindow : Window
             : LostArkPackageName.GetDisplayName(_currentPackagePath);
         var visible = _assets
             .Where(asset =>
-                AssetSearch.Matches(
-                    filter,
+                filter.Matches(
                     asset.ObjectPath,
                     asset.ClassName,
                     asset.Kind.ToString(),
@@ -683,6 +683,7 @@ public partial class MainWindow : Window
             await RefreshInterfaceNamesAsync(path);
             await RefreshSkillEffectNamesAsync(path);
             var index = await Task.Run(() => GameAssetMetadataIndex.Load(path));
+            _displayedLibrarySearch = null;
             _gameMetadataIndex = index;
             _gameMetadataPath = index.SourcePath;
             PopulateLibraryArchetypeFilter(index);

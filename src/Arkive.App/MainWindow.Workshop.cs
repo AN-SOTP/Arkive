@@ -277,6 +277,7 @@ public partial class MainWindow : Window
             return;
         }
 
+        if (sender == LibrarySortComboBox && TryUpdateResultView()) return;
         await ApplyLibraryFilterAsync("search options changed");
     }
 
@@ -284,6 +285,7 @@ public partial class MainWindow : Window
     {
         if (_suppressLibrarySearchOptionRefresh || !IsLoaded ||
             string.IsNullOrEmpty(_libraryRootPath)) return;
+        if (TryUpdateResultView()) return;
         await ApplyLibraryFilterAsync("discovery filter changed");
     }
 
@@ -414,8 +416,8 @@ public partial class MainWindow : Window
             out var selectedScope)
             ? selectedScope
             : PackageIndexSearchScope.AllFields;
+        _displayedLibrarySearch = null;
         _librarySearchCancellation?.Cancel();
-        _librarySearchCancellation?.Dispose();
         _librarySearchCancellation = null;
         if (string.IsNullOrEmpty(_libraryRootPath))
         {
@@ -438,6 +440,7 @@ public partial class MainWindow : Window
         LibraryCountText.Text = "Searching cached index...";
         var searchWatch = Stopwatch.StartNew();
         var searchCancellation = new CancellationTokenSource();
+        var token = searchCancellation.Token;
         _librarySearchCancellation = searchCancellation;
         Log(
             $"Library search started: trigger={trigger}, query={query}, scope={searchScope}, " +
@@ -445,6 +448,7 @@ public partial class MainWindow : Window
             $"workers={PackageIndexStore.RecommendedSearchParallelism}, " +
             $"resultLimit={resultLimit}, root={_libraryRootPath}.");
         PackageIndexSearchResult result;
+        LibraryResult[] prepared;
         try
         {
             var routingProgress = new Progress<PackageSearchRoutingProgress>(progress =>
@@ -464,15 +468,17 @@ public partial class MainWindow : Window
                 archetype: archetype,
                 resultLimit: resultLimit,
                 routingProgress: routingProgress,
-                cancellationToken: searchCancellation.Token);
+                cancellationToken: token);
             if (!string.IsNullOrEmpty(query) && !searchCancellation.IsCancellationRequested)
             {
                 result = await AddZoneMatchesAsync(result, query, category, archetype, searchScope, resultLimit,
-                    text => LibraryCountText.Text = text, searchCancellation.Token);
+                    text => LibraryCountText.Text = text, token);
             }
             if (!searchCancellation.IsCancellationRequested)
-                result = await AddMapNamesAsync(result, searchCancellation.Token);
+                result = await AddMapNamesAsync(result, token);
             if (!searchCancellation.IsCancellationRequested) await ShowZoneCardsAsync(query, category, archetype);
+            token.ThrowIfCancellationRequested();
+            prepared = await Task.Run(() => PrepareLibraryRows(result.Matches, query, searchScope), token);
         }
         catch (OperationCanceledException) when (searchCancellation.IsCancellationRequested)
         {
@@ -497,24 +503,48 @@ public partial class MainWindow : Window
         if (searchCancellation.IsCancellationRequested)
             return result with { WasCancelled = true };
 
-        var ranked = _assetDiscoveryService.Rank(result.Matches, query, searchScope);
-        if (LibraryLinkedOnlyCheckBox.IsChecked == true)
-            ranked = ranked.Where(item => item.Match.GameMetadata.Count > 0).ToArray();
-        var sort = (LibrarySortComboBox.SelectedItem as ComboBoxItem)?.Tag?.ToString() ??
-                   "Relevance";
-        ranked = sort switch
-        {
-            "Package" => ranked.OrderBy(item => item.Match.PackageAlias,
-                    StringComparer.OrdinalIgnoreCase)
-                .ThenBy(item => item.Match.ObjectName, StringComparer.OrdinalIgnoreCase).ToArray(),
-            "Object" => ranked.OrderBy(item => item.Match.ObjectName,
-                    StringComparer.OrdinalIgnoreCase)
-                .ThenBy(item => item.Match.PackageAlias, StringComparer.OrdinalIgnoreCase).ToArray(),
-            "Size" => ranked.OrderByDescending(item => item.Match.SerialSize)
-                .ThenByDescending(item => item.Relevance).ToArray(),
-            _ => ranked,
-        };
-        var rows = ranked.Select(item => new LibraryAssetRow(
+        _displayedLibrarySearch = new LibraryResults(query, prepared);
+        var returned = DisplayLibraryRows(prepared);
+        searchWatch.Stop();
+        var durationText = $"{searchWatch.Elapsed.TotalSeconds:N1}s";
+        LibraryCountText.Text = result.TotalMatches > resultLimit
+            ? $"Showing {resultLimit:N0} of {result.TotalMatches:N0} matches | {result.PackageCount:N0} packages scanned | {result.FailedPackageCount:N0} failed | {durationText}"
+            : $"{result.TotalMatches:N0} matches | {result.PackageCount:N0} packages scanned | {result.FailedPackageCount:N0} failed | {durationText}";
+        Log(
+            $"Library search completed in {searchWatch.Elapsed.TotalSeconds:N3}s: " +
+            $"trigger={trigger}, query={query}, scope={searchScope}, category={category ?? "all"}, " +
+            $"archetype={archetype ?? "all"}, " +
+            $"matches={result.TotalMatches}, returned={returned}, packages={result.PackageCount}, " +
+            $"sort={LibrarySort}, linkedOnly={LibraryLinkedOnlyCheckBox.IsChecked == true}, " +
+            $"usedRouting={result.UsedRoutingIndex}, routingBuilt={result.RoutingIndexBuilt}, " +
+            $"routedPackages={result.RoutedPackageCount}, " +
+            $"routingPreparationSeconds={result.RoutingPreparationSeconds:N3}, " +
+            $"routingBytes={(File.Exists(_packageIndexStore.SearchRoutingPath) ? new FileInfo(_packageIndexStore.SearchRoutingPath).Length : 0)}, " +
+            $"routingPath={_packageIndexStore.SearchRoutingPath}.");
+        UpdateLibraryActionState();
+        return result;
+    }
+
+    // Retain only the current bounded result set. Search, scope, class, category, root
+    // and database changes invalidate it. Sort and linked-only change its presentation.
+    private sealed record LibraryResult(PackageIndexMatch Match, LibraryAssetRow Row);
+    private sealed record LibraryResults(string Query, LibraryResult[] Rows);
+    private LibraryResults? _displayedLibrarySearch;
+    private string LibrarySort => (LibrarySortComboBox.SelectedItem as ComboBoxItem)?.Tag?.ToString() ?? "Relevance";
+
+    private bool TryUpdateResultView()
+    {
+        if (_displayedLibrarySearch is not { } current || current.Query != LibrarySearchTextBox.Text.Trim())
+            return false;
+        DisplayLibraryRows(current.Rows);
+        UpdateLibraryActionState();
+        return true;
+    }
+
+    private LibraryResult[] PrepareLibraryRows(IReadOnlyList<PackageIndexMatch> matches, string query, PackageIndexSearchScope scope)
+    {
+        var ranked = _assetDiscoveryService.Rank(matches, query, scope);
+        return ranked.Select(item => new LibraryResult(item.Match, new LibraryAssetRow(
             item.Match.SourcePath,
             item.Match.PackageAlias,
             item.Match.PhysicalPackageName,
@@ -527,8 +557,30 @@ public partial class MainWindow : Window
             item.Match.SerialOffset,
             item.Match.GameMetadata,
             item.Relevance,
-            item.MatchReason)).ToArray();
+            item.MatchReason))).ToArray();
+    }
+
+    private int DisplayLibraryRows(LibraryResult[] ranked)
+    {
+        if (LibraryLinkedOnlyCheckBox.IsChecked == true)
+            ranked = ranked.Where(item => item.Match.GameMetadata.Count > 0).ToArray();
+        ranked = LibrarySort switch
+        {
+            "Package" => ranked.OrderBy(item => item.Match.PackageAlias,
+                    StringComparer.OrdinalIgnoreCase)
+                .ThenBy(item => item.Match.ObjectName, StringComparer.OrdinalIgnoreCase).ToArray(),
+            "Object" => ranked.OrderBy(item => item.Match.ObjectName,
+                    StringComparer.OrdinalIgnoreCase)
+                .ThenBy(item => item.Match.PackageAlias, StringComparer.OrdinalIgnoreCase).ToArray(),
+            "Size" => ranked.OrderByDescending(item => item.Match.SerialSize)
+                .ThenByDescending(item => item.Row.Relevance).ToArray(),
+            _ => ranked,
+        };
+        var previous = LibraryGrid.SelectedItem as LibraryAssetRow;
+        var rows = ranked.Select(item => item.Row).ToArray();
         LibraryGrid.ItemsSource = rows;
+        if (previous is not null && rows.Any(row => ReferenceEquals(row, previous)))
+            LibraryGrid.SelectedItem = previous;
         var facets = _assetDiscoveryService.BuildFacets(ranked.Select(item => item.Match));
         LibraryFacetText.Text = facets.Count == 0
             ? "No result facets are available."
@@ -536,24 +588,7 @@ public partial class MainWindow : Window
                 .GroupBy(item => item.Group)
                 .Select(group => $"{group.Key}: " + string.Join(", ", group.Take(6)
                     .Select(item => $"{item.Value} {item.Count:N0}"))));
-        searchWatch.Stop();
-        var durationText = $"{searchWatch.Elapsed.TotalSeconds:N1}s";
-        LibraryCountText.Text = result.TotalMatches > resultLimit
-            ? $"Showing {resultLimit:N0} of {result.TotalMatches:N0} matches | {result.PackageCount:N0} packages scanned | {result.FailedPackageCount:N0} failed | {durationText}"
-            : $"{result.TotalMatches:N0} matches | {result.PackageCount:N0} packages scanned | {result.FailedPackageCount:N0} failed | {durationText}";
-        Log(
-            $"Library search completed in {searchWatch.Elapsed.TotalSeconds:N3}s: " +
-            $"trigger={trigger}, query={query}, scope={searchScope}, category={category ?? "all"}, " +
-            $"archetype={archetype ?? "all"}, " +
-            $"matches={result.TotalMatches}, returned={rows.Length}, packages={result.PackageCount}, " +
-            $"sort={sort}, linkedOnly={LibraryLinkedOnlyCheckBox.IsChecked == true}, " +
-            $"usedRouting={result.UsedRoutingIndex}, routingBuilt={result.RoutingIndexBuilt}, " +
-            $"routedPackages={result.RoutedPackageCount}, " +
-            $"routingPreparationSeconds={result.RoutingPreparationSeconds:N3}, " +
-            $"routingBytes={(File.Exists(_packageIndexStore.SearchRoutingPath) ? new FileInfo(_packageIndexStore.SearchRoutingPath).Length : 0)}, " +
-            $"routingPath={_packageIndexStore.SearchRoutingPath}.");
-        UpdateLibraryActionState();
-        return result;
+        return rows.Length;
     }
 
     private void LibraryGrid_SelectionChanged(object sender, SelectionChangedEventArgs e)
@@ -575,6 +610,7 @@ public partial class MainWindow : Window
     {
         var row = LibraryGrid.SelectedItem as LibraryAssetRow;
         AssetActionsButton.IsEnabled = row is not null;
+        UpdateLibraryProjectActions();
         FindInWorkshopButton.IsEnabled = row is not null && CanSendToWorkshop(row);
         UpdateLibraryExtractionActions(row);
         if (row is not null && IsLibrarySoundRow(row))

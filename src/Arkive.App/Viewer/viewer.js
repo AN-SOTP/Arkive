@@ -4,11 +4,16 @@ import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { VertexNormalsHelper } from 'three/addons/helpers/VertexNormalsHelper.js';
 import { VertexTangentsHelper } from 'three/addons/helpers/VertexTangentsHelper.js';
 import { createSkillPreview } from './skill-preview.js';
+import { wrapping } from './particle-sim.js';
+import { animateUniforms, applyPreviewLighting } from './uniform-animation.js';
 import { createEffectsPass } from './effects-pass.js';
 
 const $ = (id) => document.getElementById(id);
 // Shown in a frame of another Arkive page (Boss Attacks' 3D view), the viewer talks to Arkive through that page and
 // shows only its 3D view: the page around it has the controls.
+import { createEffectPreview } from './native-playback.js';
+import { createViewport, studio, environmentProbe } from './viewport.js';
+
 const embeddedHost = window.parent !== window ? window.parent.arkiveEmbeddedHost ?? null : null;
 if (embeddedHost) document.documentElement.classList.add('embedded');
 const host = embeddedHost ?? window.chrome?.webview;
@@ -53,10 +58,7 @@ function savePreferences(changes) {
 const canvas = $('view3d');
 const overlay = $('overlay2d');
 const overlayContext = overlay.getContext('2d');
-const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, alpha: true, preserveDrawingBuffer: true });
-renderer.setPixelRatio(window.devicePixelRatio);
-renderer.outputColorSpace = THREE.SRGBColorSpace;
-renderer.toneMapping = THREE.NoToneMapping;
+const renderer = createViewport({ canvas, antialias: true, alpha: true, preserveDrawingBuffer: true });
 const world = new THREE.Scene();
 // Skill effects are drawn in their own high-dynamic-range pass over the scene.
 const effectsPass = createEffectsPass(renderer, { ground: () => (state.model ? grid.position.y : null) });
@@ -69,8 +71,8 @@ function studioEnvironment() {
   const position = dome.attributes.position;
   for (let i = 0; i < position.count; i++) {
     const y = position.getY(i) / 10;
-    const shade = y < 0 ? 0.03 + 0.12 * (1 + y) : 0.15 + 0.3 * y;
-    colours.push(shade, shade, shade * 1.04);
+    const shade = .055 + y * (y < 0 ? .04 : .125);
+    colours.push(shade * .90, shade * .96, shade * 1.1);
   }
   dome.setAttribute('color', new THREE.Float32BufferAttribute(colours, 3));
   scene.add(new THREE.Mesh(dome, new THREE.MeshBasicMaterial({ vertexColors: true, side: THREE.BackSide })));
@@ -84,11 +86,19 @@ function studioEnvironment() {
   softbox(4, 3, 4, 5, 5, 5);
   softbox(3, 4, 1.6, -6, 2, 3);
   softbox(6, 1.2, 2.5, 0, 6, -5);
-  const texture = new THREE.PMREMGenerator(renderer).fromScene(scene, 0.03).texture;
+  const generator = new THREE.PMREMGenerator(renderer);
+  const target = generator.fromScene(scene, 0.03);
+  generator.dispose();
   dome.dispose();
-  return texture;
+  return target;
 }
-const environment = studioEnvironment();
+let environment = null;
+renderer.onFallback = backend => {
+  environment = studioEnvironment().texture;
+  pmrem = new THREE.PMREMGenerator(backend);
+  if (state.light === 'game') rebuildEnvironment().catch(console.warn);
+  applyLighting();
+};
 const camera = new THREE.PerspectiveCamera(35, 1, 0.01, 1000);
 const controls = new OrbitControls(camera, canvas);
 controls.enableDamping = true;
@@ -112,6 +122,8 @@ grid.material.opacity = 0.35;
 world.add(grid);
 
 function applyLighting() {
+  state.lightingRevision = (state.lightingRevision ?? 0) + 1;
+  markLightingPreset();
   if (state.light === 'game') { applyGameLighting(); return; }
   restoreStudioKey();
   const studio = state.light === 'studio';
@@ -134,17 +146,20 @@ function resize() {
 }
 
 // Textures are sampled as stored; recipes decode sRGB themselves.
-function texture(url) {
+function texture(url, sampling) {
   if (!url) return null;
-  if (!state.textures.has(url)) {
+  const x = wrapping(sampling?.addressX), y = wrapping(sampling?.addressY);
+  const key = x === THREE.RepeatWrapping && y === THREE.RepeatWrapping ? url : `${x}:${y}:${url}`;
+  if (!state.textures.has(key)) {
     const t = new THREE.TextureLoader().load(state.base + url, () => requestRender());
     t.colorSpace = THREE.NoColorSpace;
     t.flipY = false;
-    t.wrapS = t.wrapT = THREE.RepeatWrapping;
-    t.anisotropy = renderer.capabilities.getMaxAnisotropy();
-    state.textures.set(url, t);
+    t.wrapS = x;
+    t.wrapT = y;
+    t.anisotropy = renderer.usingWebGL ? renderer.capabilities.getMaxAnisotropy() : 8;
+    state.textures.set(key, t);
   }
-  return state.textures.get(url);
+  return state.textures.get(key);
 }
 
 function slotColor(slot) {
@@ -168,7 +183,7 @@ function gameInput(input) {
   }
 }
 
-const isTranslucent = (info) => /Translucent|Additive|Modulate/i.test(info?.blendMode ?? '');
+const isTranslucent = (info) => /Translucent|Additive|Modulate|AlphaComposite/i.test(info?.blendMode ?? '');
 
 /// Standard material whose base colour comes from a colour recipe, or from the game's own
 /// translated pixel shader when `game` is given (its roughness and metalness too, when it writes them).
@@ -211,14 +226,36 @@ function recipeMaterial(info, plan, game, bake = false, part = null) {
   if (game) {
     for (const [name, original] of Object.entries(game.constantBuffers)) {
       const values = [...original];
+      if (!bake && !state.debugOutput && name === 'ark_cb0' && game.writesSurface && !game.unlit) {
+        applyPreviewLighting(values, game);
+      }
       if (passFlag && name === 'ark_cb0') values[Number(passFlag[1]) * 4 + 'xyzw'.indexOf(passFlag[2])] = 1;
       const vectors = [];
       for (let i = 0; i < values.length; i += 4) vectors.push(new THREE.Vector4(values[i], values[i + 1], values[i + 2], values[i + 3]));
       uniforms[name] = { value: vectors };
+      if (!bake && name === 'ark_cb0') {
+        const values = new Float32Array(vectors.length * 4);
+        material.userData.nativeConstants = (_, baking) => {
+          material.onBeforeRender();
+          vectors.forEach((v, i) => v.toArray(values, i * 4));
+          if (baking) {
+            if (game.rimIntensitySlot != null) values[game.rimIntensitySlot] = original[game.rimIntensitySlot];
+            if (game.emissiveIntensitySlot != null) values[game.emissiveIntensitySlot] = original[game.emissiveIntensitySlot];
+          }
+          return values;
+        };
+      }
+      if (!albedoBake && name === 'ark_cb0' && game.animations?.length) {
+        const update = animateUniforms(game.animations, vectors);
+        material.onBeforeRender = () => {
+          const player = window.arkiveSkills?.player;
+          update(player?.data ? player.time : animation.time);
+        };
+      }
       declarations += `\nuniform vec4 ${name}[${vectors.length}];`;
     }
     for (const [name, url] of Object.entries(game.samplers)) {
-      uniforms[name] = { value: texture(url) };
+      uniforms[name] = { value: texture(url, game.sampling?.[name]) };
       declarations += `\nuniform sampler2D ${name};`;
     }
     declarations += `\n${game.declarations}\n${state.scene.glslPrelude}\n${passFlag ? game.function.replaceAll('discard;', '{}') : game.function}`;
@@ -284,6 +321,16 @@ function recipeMaterial(info, plan, game, bake = false, part = null) {
       fs = fs.replace('#include <dithering_fragment>', bake === 'surface'
         ? '#include <dithering_fragment>\ngl_FragColor = vec4(roughnessFactor, metalnessFactor, 0.0, diffuseColor.a);'
         : `#include <dithering_fragment>\ngl_FragColor = vec4(ark_encode_srgb(${albedoBake ? 'diffuseColor.rgb' : 'gl_FragColor.rgb'}), diffuseColor.a);`);
+    }
+    if (!bake && !state.debugOutput) {
+      shader.uniforms.ark_cue = { value: skillCue };
+      fs = 'uniform vec4 ark_cue;\n' + fs.replace('#include <opaque_fragment>', `
+        if (ark_cue.a > 0.0) {
+          float rim = 1.0 - clamp(abs(dot(normal,normalize(vViewPosition))),0.0,1.0);
+          float highlight = rim*rim;
+          outgoingLight += mix(ark_cue.rgb,vec3(1.0),.24*highlight) * ark_cue.a * (.42 + 3.5*highlight);
+        }
+        #include <opaque_fragment>`);
     }
     shader.fragmentShader = fs;
   };
@@ -360,6 +407,7 @@ function applyMaterials() {
       const material = materialFor(slot, layered ? 'opaque' : null);
       material.wireframe = state.toggles.wireframe;
       mesh.material = material;
+      material.userData.gameSlot = slot;
       const section = mesh.geometry.userData.arkiveSection;
       mesh.visible = state.isolatedSection === null || section === state.isolatedSection;
       if (layered || mesh.userData.companion) {
@@ -421,7 +469,9 @@ function focus() {
   camera.position.copy(center).add(new THREE.Vector3(1, 0.15, 0.35).normalize().multiplyScalar(distance * 1.05));
   controls.target.copy(center);
   controls.update();
-  grid.position.set(center.x, box.min.y, center.z);
+  // Boss attacks and arena geometry share the spawn origin. The rest-pose bounds may
+  // include hanging cloth or weapons well below the collision plane.
+  grid.position.set(center.x, embeddedHost ? 0 : box.min.y, center.z);
   grid.scale.setScalar(Math.max(0.25, radius));
   requestRender();
 }
@@ -614,15 +664,36 @@ function render() {
   renderQueued = false;
   resize();
   grid.visible = state.toggles.grid;
-  renderer.render(world, camera);
-  effectsPass.render(world, camera);
-  if (state.shading === 'game') replaceBrokenGameShaders();
+  let drawn = false;
+  const drawScene = () => {
+    if (!drawn) renderer.render(world, camera);
+    drawn = true;
+  };
+  const nativeRender = embeddedHost?.renderNative ?? effectPreview?.render;
+  const player = window.arkiveSkills?.player;
+  const preview = !embeddedHost && !player?.playing ? modelPreview : player;
+  const preferNative = embeddedHost?.preferNative ?? effectPreview?.preferred;
+  if (!nativeRender?.(window.arkiveViewer, preview, drawScene) && (!preferNative || drawn)) {
+    drawScene();
+    effectsPass.render(world, camera);
+  }
+  if (drawn && state.shading === 'game') replaceBrokenGameShaders();
   if (state.scene) {
     drawOverlay();
     $('hud').textContent = hudText();
   }
 }
-controls.addEventListener('change', requestRender);
+controls.addEventListener('change', () => {
+  if (embeddedHost) {
+    // A boss attack can span the arena. Keep depth precision as the camera backs away.
+    const near = THREE.MathUtils.clamp(controls.getDistance() / 500, 0.001, 0.2);
+    if (near !== camera.near) {
+      camera.near = near;
+      camera.updateProjectionMatrix();
+    }
+  }
+  requestRender();
+});
 (function loop() { if (controls.update()) requestRender(); requestAnimationFrame(loop); })();
 new ResizeObserver(requestRender).observe(canvas);
 
@@ -900,12 +971,34 @@ window.addEventListener('keydown', (e) => {
   if (actions[key]) { e.preventDefault(); actions[key](); }
 });
 
-function screenshot(transparent) {
+async function screenshot(transparent) {
+  if (transparent && effectPreview && host) {
+    try {
+      const player = window.arkiveSkills?.player;
+      const { width, height, pixels } = await effectPreview.capture(window.arkiveViewer, player?.playing ? player : modelPreview, 1);
+      const image = document.createElement('canvas');
+      image.width = width;
+      image.height = height;
+      image.getContext('2d').putImageData(new ImageData(pixels, width, height), 0, 0);
+      window.arkiveViewer.lastExport = 'D3D11 · transparent';
+      post({ type: 'screenshot', dataUrl: image.toDataURL('image/png'), name: `${state.scene.object.objectName}_lod${state.lod}_alpha` });
+      return;
+    } catch (error) { window.arkiveViewer.lastExport = 'WebGL · ' + error.message; }
+  }
+  const native = !transparent && $('nativeScene');
+  if (native && !native.hidden) {
+    post({ type: 'screenshot', dataUrl: native.toDataURL('image/png'), name: `${state.scene.object.objectName}_lod${state.lod}` });
+    return;
+  }
+  const external = window.arkiveSkills?.external;
+  const restore = external?.programs;
+  if (restore) external.setSimulation(null);
   const previous = grid.visible;
   if (transparent) { grid.visible = false; renderer.setClearColor(0x000000, 0); }
   renderer.render(world, camera);
   effectsPass.render(world, camera);
   const data = canvas.toDataURL('image/png');
+  if (restore) external.setSimulation(restore);
   grid.visible = previous;
   requestRender();
   post({ type: 'screenshot', dataUrl: data, name: `${state.scene.object.objectName}_lod${state.lod}${transparent ? '_alpha' : ''}` });
@@ -994,7 +1087,7 @@ async function load(message) {
     `(${games} using the game's shader; recipes: ${counts.verified ?? 0} verified, ${counts.inferred ?? 0} inferred, ${counts.fallback ?? 0} stored-texture) · ` +
     `${scene.textures.length} textures · prepared in ${scene.preparationSeconds}s`;
   // The skill preview's scene adds the outfit's other half: stand the grid at its feet.
-  if (message.skillScene && state.model) grid.position.y = new THREE.Box3().setFromObject(state.model).min.y;
+  if (!embeddedHost && message.skillScene && state.model) grid.position.y = new THREE.Box3().setFromObject(state.model).min.y;
   $('loading').hidden = true;
   requestRender();
   post({ type: 'loaded' });
@@ -1145,6 +1238,7 @@ function turnNormals(shading, positions) {
 }
 
 function applyProportions() {
+  state.geometryRevision = (state.geometryRevision ?? 0) + 1;
   const bases = proportions.bases;
   for (const { attribute, entry, shading } of proportions.targets) {
     const moved = originalPositions.get(attribute).slice();
@@ -1306,6 +1400,7 @@ function rememberRestPose() {
 }
 
 function restorePose() {
+  state.poseRevision = (state.poseRevision ?? 0) + 1;
   for (const [bone, quaternion, position, scale] of animation.rest ?? []) { bone.quaternion.copy(quaternion); bone.position.copy(position); bone.scale.copy(scale); }
   requestRender();
 }
@@ -1333,6 +1428,7 @@ const poseKey = new THREE.Matrix4(), poseLocal = new THREE.Matrix4(), poseOne = 
 const identityMatrix = new THREE.Matrix4();
 
 function poseAt(time) {
+  if (!window.arkiveSkills?.player.playing) state.poseRevision = (state.poseRevision ?? 0) + 1;
   poseClip(animation.clip, time);
 }
 
@@ -1489,9 +1585,16 @@ async function loadPartClip(baseUrl, bones, info, part) {
 }
 
 const skillAnimation = { saved: null };
+const modelPreview = { warm: true, effects: [], get time() { return animation.time; } };
+const effectPreview = embeddedHost ? null : createEffectPreview($('skillNative'), host, () => window);
+const skillCue = new THREE.Vector4(0, 0, 0, 0);
 const skillPreview = createSkillPreview({
+  flash: skillCue,
   world, $, post, requestRender, socketOffset, renderer, camera,
+  awaitingNative: () => embeddedHost?.awaitingNative ?? effectPreview?.awaiting,
+  poseUpdated: embeddedHost?.poseUpdated,
   ground: () => grid.position.y,
+  surface: () => window.arkiveViewer?.arenaSurface,
   model: () => state.model,
   scene: () => state.scene,
   animation: {
@@ -1524,12 +1627,12 @@ const lighting = {
   sunAzimuth: 45, sunElevation: 40, sunIntensity: 1.7, sunColour: '#fff4e6', texture: null, cubes: new Map(), pending: 0,
   skies: [], skyBase: '', sky: '', skyLight: false, skyHorizon: -8, skyTextures: new Map(), skyReady: false,
   // skyAuto: the sky was picked to suit the environment (it follows the environment until one is chosen by hand).
-  skyAuto: false, cubeColours: new Map(),
+  skyAuto: false, cubeColours: new Map(), target: null, skyMap: null, available: null,
 };
 // The lighting settings remembered between sessions.
 const rememberedLighting = ['name', 'background', 'blur', 'rotation', 'brightness', 'sunAzimuth', 'sunElevation', 'sunIntensity',
   'sunColour', 'sky', 'skyLight', 'skyHorizon', 'skyAuto'];
-const pmrem = new THREE.PMREMGenerator(renderer);
+let pmrem;
 const environmentScene = new THREE.Scene();
 const environmentMaterial = new THREE.ShaderMaterial({
   side: THREE.BackSide,
@@ -1639,7 +1742,22 @@ function skyFor(name) {
 
 async function rebuildEnvironment() {
   const ticket = ++lighting.pending;
+  const status = $('tab-lighting').querySelector('[role="status"]');
+  status.textContent = 'Loading environment…';
+  try {
+    await prepareEnvironment(ticket);
+    if (ticket === lighting.pending) status.textContent = '';
+  } catch {
+    if (ticket !== lighting.pending) return;
+    status.textContent = 'Could not load this environment. Select another map or switch to Studio.';
+    applyLighting();
+    requestRender();
+  }
+}
+
+async function prepareEnvironment(ticket) {
   const cube = lighting.name ? await cubeFor(lighting.name) : null;
+  if (ticket !== lighting.pending) return;
   // A sky picked to suit the environment follows it.
   if (cube && lighting.background && lighting.skyAuto) {
     const suited = skySuiting(lighting.name);
@@ -1650,7 +1768,9 @@ async function rebuildEnvironment() {
   }
   const sky = lighting.sky ? await skyFor(lighting.sky) : null;
   if (ticket !== lighting.pending) return;
-  lighting.texture?.dispose();
+  lighting.target?.dispose();
+  lighting.skyMap?.dispose();
+  lighting.skyMap = lighting.target = null;
   lighting.texture = null;
   lighting.skyReady = false;
   const rotation = THREE.MathUtils.degToRad(lighting.rotation);
@@ -1661,17 +1781,21 @@ async function rebuildEnvironment() {
     skyMaterial.uniforms.rotation.value = rotation;
     skyMaterial.uniforms.brightness.value = lighting.brightness;
     skyMaterial.uniforms.horizon.value = THREE.MathUtils.degToRad(lighting.skyHorizon);
-    skyCamera.update(renderer, skyScene);
+    if (pmrem) skyCamera.update(renderer, skyScene);
     lighting.skyReady = true;
   }
   if (sky && lighting.skyLight) {
-    lighting.texture = pmrem.fromScene(skyScene, 0, 0.1, 100).texture;
+    lighting.target = pmrem?.fromScene(skyScene, 0, 0.1, 100);
   } else if (cube) {
     environmentMaterial.uniforms.map.value = cube;
     environmentMaterial.uniforms.rotation.value = rotation;
     environmentMaterial.uniforms.brightness.value = lighting.brightness;
-    lighting.texture = pmrem.fromScene(environmentScene, 0, 0.1, 100).texture;
+    lighting.target = pmrem?.fromScene(environmentScene, 0, 0.1, 100);
   }
+  lighting.skyProbe = sky && environmentProbe(sky, rotation, lighting.brightness,
+    skyMaterial.uniforms.horizon.value, skyMaterial.uniforms.ground.value.toArray());
+  lighting.probe = sky && lighting.skyLight ? lighting.skyProbe : cube && environmentProbe(cube, rotation, lighting.brightness);
+  lighting.texture = lighting.target?.texture ?? null;
   applyLighting();
   requestRender();
 }
@@ -1711,12 +1835,21 @@ function setLighting(changes, source) {
   else { applyLighting(); requestRender(); }
 }
 
+function markLightingPreset() {
+  for (const button of $('tab-lighting').querySelectorAll('[data-preset]')) {
+    const id = button.dataset.preset;
+    const active = state.light === 'game' ? !!lightingPresets[id] &&
+      Object.entries(lightingPresets[id]).every(([key, value]) => key === 'label' || lighting[key] === value) : state.light === id;
+    button.setAttribute('aria-pressed', String(active));
+  }
+}
+
 function renderLighting(source) {
   const tab = $('tab-lighting');
   if (source === 'input' && tab.innerHTML) {
     for (const [key, value] of Object.entries(lighting)) {
-      const input = tab.querySelector(`[data-light="${key}"]`);
-      if (input && document.activeElement !== input) input.type === 'checkbox' ? (input.checked = value) : (input.value = value);
+      for (const input of tab.querySelectorAll(`[data-light="${key}"]`))
+        if (document.activeElement !== input) input.type === 'checkbox' ? (input.checked = value) : (input.value = value);
     }
     return;
   }
@@ -1725,10 +1858,11 @@ function renderLighting(source) {
   const slider = (key, label, min, max, step, unit) => `<div class="zone"><label>${label}</label>
       <input type="number" data-light="${key}" min="${min}" max="${max}" step="${step}" value="${lighting[key]}" aria-label="${label}${unit ? ` (${unit})` : ''}">
       <input type="range" data-light="${key}" min="${min}" max="${max}" step="${step}" value="${lighting[key]}"></div>`;
-  tab.innerHTML = `<h3>Game environment</h3>
-    <div class="muted">${lighting.environments.length ? 'The game’s own environment maps light the model and its reflections.' : 'Preparing the game’s environment maps…'}</div>
+  tab.innerHTML = `<h3>Lighting</h3>
+    <div class="muted">${lighting.environments.length ? 'Game reflection maps with adjustable sun presets, not a specific raid’s lighting.' : lighting.available === false ? 'Game maps unavailable. Check the package index. Studio and sun controls still work.' : 'Preparing the game’s environment maps…'}</div>
     <div class="proportionActions">${Object.entries(lightingPresets).map(([id, preset]) => `<button data-preset="${id}">${preset.label}</button>`).join('')}
-      <button data-preset="studio">Studio</button></div>
+      <button data-preset="studio">Studio</button>${embeddedHost ? '<button data-preset="headlight">Headlight</button><button data-preset="flat">Unlit</button>' : ''}</div>
+    <div role="status" class="muted"></div>
     <label class="row">Environment <select data-light="name">${options}</select></label>
     <label class="row"><input type="checkbox" data-light="background" ${lighting.background ? 'checked' : ''}> Show a background</label>
     <div class="muted">The environment maps are small reflection captures; the background is one of the backdrops below.</div>
@@ -1761,15 +1895,19 @@ function renderLighting(source) {
       }
       if (key === 'background' && !changes.background) changes.sky = '';
       if (key === 'background') changes.skyAuto = !!changes.background;
-      if (key === 'sky') changes.skyAuto = false;
+      if (key === 'sky') {
+        changes.skyAuto = false;
+        changes.background = !!changes.sky;
+      }
       setLighting(changes, 'input');
     });
   });
+  markLightingPreset();
   tab.querySelectorAll('[data-preset]').forEach((button) => button.addEventListener('click', () => {
     const id = button.dataset.preset;
-    if (id === 'studio') {
-      state.light = 'studio';
-      $('lightSelect').value = 'studio';
+    if (['studio', 'headlight', 'flat'].includes(id)) {
+      state.light = id;
+      $('lightSelect').value = id;
       savePreferences({ light: state.light });
       restoreStudioKey();
       applyLighting();
@@ -1804,6 +1942,7 @@ canvas.addEventListener('pointerup', () => { if (sunDrag) { sunDrag = null; cont
 host?.addEventListener('message', (event) => {
   if (event.data?.type !== 'environments') return;
   lighting.environments = event.data.environments;
+  lighting.available = lighting.environments.length > 0;
   lighting.base = event.data.baseUrl;
   lighting.skies = event.data.skies ?? [];
   lighting.skyBase = event.data.skyBaseUrl ?? '';
@@ -1815,6 +1954,33 @@ host?.addEventListener('message', (event) => {
 });
 renderLighting();
 window.arkiveLighting = { lighting, setLighting, rebuildEnvironment };
+
+let arenaTarget, arenaRevision = 0;
+async function arenaLighting(name, angle) {
+  const revision = ++arenaRevision;
+  arenaTarget = null;
+  if (!name) return;
+  const match = lighting.environments.find(item => item.name.toLowerCase() === name.toLowerCase());
+  const cube = await cubeFor(match?.name ?? 'pbr_cubemap_00').catch(() => null);
+  if (!cube || revision !== arenaRevision) return;
+  arenaTarget = environmentProbe(cube, THREE.MathUtils.degToRad(angle ?? 0));
+  state.lightingRevision = (state.lightingRevision ?? 0) + 1;
+  requestRender();
+}
+
+function nativeLighting() {
+  if (window.arkiveViewer.arena) return { target: arenaTarget ?? studio, background: arenaTarget ? 1 : 0 };
+  const game = state.light === 'game';
+  const target = game && lighting.probe || studio;
+  const sky = game && lighting.skyReady;
+  return {
+    target, sky: sky && !lighting.skyLight ? lighting.skyProbe : null,
+    background: sky ? (lighting.skyLight ? 1 : 2) : game && lighting.background && lighting.probe ? 1 : 0,
+    blur: lighting.blur,
+    sun: lights.key.position.clone().normalize().toArray(),
+    colour: lights.key.color.clone().multiplyScalar(lights.key.intensity).toArray(),
+  };
+}
 
 // Applies the remembered choices once, when the first object loads (the host says by then whether to remember).
 function restorePreferences() {
@@ -1910,7 +2076,8 @@ function renderBake(meshes, material, size, lit = false) {
 // Pads UV islands outwards so mip-mapping and filtering never sample the empty background.
 function dilate(pixels, coverage, size, passes) {
   let covered = new Uint8Array(size * size);
-  for (let i = 0; i < covered.length; i++) covered[i] = coverage[i * 4] > 0 ? 1 : 0;
+  const stride = coverage.length === covered.length ? 1 : 4;
+  for (let i = 0; i < covered.length; i++) covered[i] = coverage[i * stride] > 0 ? 1 : 0;
   for (let pass = 0; pass < passes; pass++) {
     const next = covered.slice();
     for (let y = 0; y < size; y++) {
@@ -1985,11 +2152,21 @@ async function bakeTextures(requestId, kind = 'colour') {
     const info = state.scene.materials[slot];
     if (!info || !meshes.some((mesh) => mesh.geometry.attributes.uv)) continue;
     const game = state.shading === 'game' && info.gameShader && !info.gameShaderBroken ? info.gameShader : null;
-    const material = recipeMaterial(info, info.recipe, game, kind === 'colour' ? true : kind);
     const size = bakeSize(info);
-    const colour = renderBake(meshes, material, size, lit);
-    const coverage = renderBake(meshes, coverageMaterial, size);
-    material.dispose();
+    let colour, coverage;
+    if (effectPreview && host) {
+      try {
+        const output = lit ? 4 : kind === 'surface' ? 3 : 2;
+        ({ pixels: colour, coverage } = await effectPreview.capture(window.arkiveViewer, modelPreview, output, slot, size, lod));
+        window.arkiveViewer.lastExport = 'D3D11 · ' + kind;
+      } catch (error) { window.arkiveViewer.lastExport = 'WebGL · ' + error.message; }
+    }
+    if (!colour) {
+      const material = recipeMaterial(info, info.recipe, game, kind === 'colour' ? true : kind);
+      colour = renderBake(meshes, material, size, lit);
+      coverage = renderBake(meshes, coverageMaterial, size);
+      material.dispose();
+    }
     dilate(colour, coverage, size, 8);
     const normalDataUrl = await bakeNormal(info).catch(() => null);
     post({ type: 'baked', requestId, slot, material: info.reference ?? info.name, name: info.name, source: game ? 'game shader' : info.recipe.familyId,
@@ -2007,8 +2184,13 @@ host?.addEventListener('message', (event) => {
 // Diagnostics handle for Arkive's host and tests.
 window.arkiveViewer = {
   state,
+  grid,
+  nativeLighting,
+  arenaLighting,
+  backdrop: effectsPass.backdrop,
   renderer,
   camera,
+  readEffectInputs: (width, height, colour, live) => effectsPass.readInputs(world, camera, width, height, colour, live),
   controls,
   requestRender,
   // Automated check: renders each material alone from the front and reports its pixel statistics
@@ -2152,7 +2334,7 @@ window.arkiveViewer = {
     for (let i = 0; i < pixels.length; i += 4) if (pixels[i]) covered++;
     return { covered, error: renderer.getContext().getError(), programs: renderer.info.programs.length };
   },
-  programErrors: () => renderer.info.programs
+  programErrors: () => !renderer.usingWebGL ? [] : renderer.info.programs
     .filter((program) => program.diagnostics && !program.diagnostics.runnable)
     .map((program) => `${program.name}: ${program.diagnostics.fragmentShader.log || program.diagnostics.programLog}`.slice(0, 600)),
 };

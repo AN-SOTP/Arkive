@@ -155,6 +155,103 @@ public static partial class DxbcGlslTranslator
             throw new DxbcTranslationException("Immediate constant buffers are not supported yet.");
     }
 
+    // The viewport maps (-1,1) to zero UV. An offset shader that tests this constant
+    // against the displacement threshold discards every fragment, not its colour pass.
+    internal static bool DiscardsZeroOffset(string disassembly)
+    {
+        var instructions = disassembly.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+        for (int i = 0; i + 4 < instructions.Length; i++)
+        {
+            if (!instructions[i].StartsWith("mad ", StringComparison.Ordinal)) continue;
+            var (_, op) = SplitInstruction(instructions[i]);
+            if (op.Count != 4 || op[1] != "cb2[0].xyxy" || op[2] != "l(-1.000000, 1.000000, -1.000000, 1.000000)" ||
+                op[3] != "cb2[0].wzwz" || !op[0].EndsWith(".xyzw", StringComparison.Ordinal)) continue;
+            var xy = op[0][..^4] + "zwzz";
+            var (code, dot) = SplitInstruction(instructions[i+1]);
+            if (code != "dp2" || dot.Count != 3 || dot[1] != xy || dot[2] != xy) continue;
+            var r = dot[0];
+            return instructions[i+2] == $"add {r}, {r}, l(-0.100000)" &&
+                   instructions[i+3] == $"lt {r}, {r}, l(0.000000)" && instructions[i+4] == $"discard_nz {r}";
+        }
+        return false;
+    }
+
+    public static IReadOnlyDictionary<uint, uint[]> SamplerSlots(string disassembly)
+    {
+        var bindings = new Dictionary<uint, HashSet<uint>>();
+        foreach (var raw in disassembly.Split('\n'))
+        {
+            var line = raw.Trim();
+            if (!line.StartsWith("sample", StringComparison.Ordinal)) continue;
+            var (_, operands) = SplitInstruction(line);
+            if (operands.Count < 4 || !operands[3].StartsWith('s') ||
+                !uint.TryParse(operands[3].AsSpan(1), out var sampler) || sampler >= 16) continue;
+            var match = ResourceOperandRegex().Match(operands[2]);
+            if (!match.Success || !uint.TryParse(match.Groups["t"].Value, out var texture)) continue;
+            if (!bindings.TryGetValue(texture, out var slots)) bindings[texture] = slots = [];
+            slots.Add(sampler);
+        }
+        return bindings.ToDictionary(pair => pair.Key, pair => pair.Value.ToArray());
+    }
+
+    public static int? EnvironmentBrdfSlot(string disassembly)
+    {
+        if (!disassembly.Contains("div ", StringComparison.Ordinal)) return null;
+        var lines = disassembly.Split('\n', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries);
+        for (int i = 0; i < lines.Length; i++)
+        {
+            if (!lines[i].StartsWith("sample_indexable(texture2d)", StringComparison.Ordinal)) continue;
+            var (_, sample) = SplitInstruction(lines[i]);
+            if (sample.Count != 4 || !sample[0].StartsWith('r')) continue;
+            var dot = sample[0].IndexOf('.');
+            if (dot < 0 || sample[0].Length != dot + 3) continue;
+            var resource = ResourceOperandRegex().Match(sample[2]);
+            if (!resource.Success) continue;
+            var swizzle = resource.Groups["s"].Success ? resource.Groups["s"].Value : "xyzw";
+            var red = "xyzw".IndexOf(sample[0][dot + 1]);
+            var green = "xyzw".IndexOf(sample[0][dot + 2]);
+            if (red < 0 || green < 0 || swizzle[red] != 'x' || swizzle[green] != 'y') continue;
+
+            // RealPBR uses 1 / LUT.g - 1 for multiple scattering. Track the actual lane through register packing.
+            var register = sample[0][..dot];
+            var divisor = register + "." + sample[0][^1];
+            for (int j = i + 1; j <= i + 8 && j + 1 < lines.Length; j++)
+            {
+                var (op, args) = SplitInstruction(lines[j]);
+                if (op == "div" && args.Count == 3 && args[2] == divisor &&
+                    args[1] is "l(1.000000, 1.000000, 1.000000, 1.000000)" or "l(1.000000)")
+                {
+                    var (next, add) = SplitInstruction(lines[j + 1]);
+                    if (next == "add" && add.Count == 3 && add[1] == args[0] && add[2] == "l(-1.000000)")
+                        return int.Parse(resource.Groups["t"].Value, CultureInfo.InvariantCulture);
+                }
+                if (args.Count == 0 || args[0] == register ||
+                    (args[0].StartsWith(register + ".", StringComparison.Ordinal) && args[0].AsSpan(dot + 1).Contains(divisor[^1]))) break;
+            }
+        }
+        return null;
+    }
+
+    internal static HashSet<int> ColourSamples(string disassembly)
+    {
+        var slots = new HashSet<int>();
+        foreach (var raw in disassembly.Split('\n'))
+        {
+            var line = raw.Trim();
+            if (!line.StartsWith("sample", StringComparison.Ordinal)) continue;
+            var (_, operands) = SplitInstruction(line);
+            if (operands.Count < 3) continue;
+            var resource = ResourceOperandRegex().Match(operands[2]);
+            if (!resource.Success) continue;
+            var swizzle = resource.Groups["s"].Success ? resource.Groups["s"].Value : "xyzw";
+            var destination = operands[0];
+            var mask = destination.Contains('.') ? destination[(destination.LastIndexOf('.') + 1)..] : "xyzw";
+            if (mask.Any(lane => "xyzw".IndexOf(lane) is var index && index >= 0 && swizzle[index] is 'y' or 'z'))
+                slots.Add(int.Parse(resource.Groups["t"].Value, CultureInfo.InvariantCulture));
+        }
+        return slots;
+    }
+
     private static (string Opcode, List<string> Operands) SplitInstruction(string line)
     {
         var space = line.IndexOf(' ');

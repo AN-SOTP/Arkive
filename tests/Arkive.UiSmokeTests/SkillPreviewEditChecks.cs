@@ -8,7 +8,8 @@ internal static class SkillPreviewEditChecks
     public static void Verify()
     {
         var shader = new ParticleShader("ps", string.Empty, string.Empty, new Dictionary<string, float[]>(),
-            new Dictionary<string, string> { ["ark_gt0"] = "fx/export/FX_TEX_01/Texture2D/fx_c_cloud_015.png", ["ark_gt1"] = ParticleShaderPlanner.SceneDepth },
+            new Dictionary<string, string> { ["ark_gt0"] = "fx/export/FX_TEX_01/Texture2D/fx_c_cloud_015.png", ["ark_gt1"] = ParticleShaderPlanner.SceneDepth,
+                ["ark_gt2"] = ParticleShaderPlanner.SceneColour },
             [], 1);
         var found = new ParticleEditorAssets(
             new Dictionary<string, ParticleEditorTexture>
@@ -31,6 +32,7 @@ internal static class SkillPreviewEditChecks
         var samplers = edited.Textures["fx_mi"].Shader!.Shaders["ps"].Samplers;
         Program.Check(edited.Textures["fx_mi"].RelativePath == "edits/1/fx_c_cloud_015.png" &&
                       samplers["ark_gt0"] == "edits/1/fx_c_cloud_015.png" && samplers["ark_gt1"] == ParticleShaderPlanner.SceneDepth &&
+                      samplers["ark_gt2"] == ParticleShaderPlanner.SceneColour &&
                       edited.Textures["other_mi"].RelativePath == "other/export/fx_d_noise_014.png" &&
                       edited.Meshes.SequenceEqual(found.Meshes),
             "The skill preview did not swap the edited texture into the effect and its shader, or changed something else.");

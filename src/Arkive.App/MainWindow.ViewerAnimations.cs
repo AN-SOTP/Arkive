@@ -27,6 +27,43 @@ public partial class MainWindow
     private Task<ModelViewerEnvironmentSet?> FindViewerEnvironmentsAsync(CancellationToken cancellationToken) =>
         _viewerEnvironmentSet ??= PrepareViewerEnvironmentsAsync();
 
+    private readonly SemaphoreSlim _zoneProbes = new(1);
+
+    private async Task<ModelViewerEnvironmentSet?> ZoneEnvironmentsAsync(IEnumerable<string?> names, CancellationToken token)
+    {
+        var shared = await FindViewerEnvironmentsAsync(token);
+        if (_viewerEnvironments is not { } service || string.IsNullOrEmpty(_libraryRootPath)) return shared;
+        var sets = new List<ModelViewerEnvironmentSet>();
+        if (shared != null) sets.Add(shared);
+        foreach (var name in names.OfType<string>().Distinct(StringComparer.OrdinalIgnoreCase))
+        {
+            if (string.IsNullOrWhiteSpace(name) || shared?.Environments.Any(e => e.Name.Equals(name, StringComparison.OrdinalIgnoreCase)) == true)
+                continue;
+            try
+            {
+                var found = await _packageIndexStore.SearchAsync(_libraryRootPath, name, null, _gameMetadataIndex,
+                    PackageIndexSearchScope.ObjectName, null, resultLimit: 50, cancellationToken: token);
+                var match = found.Matches.FirstOrDefault(m => m.ObjectName.Equals(name, StringComparison.OrdinalIgnoreCase) &&
+                    m.ClassName.Equals("TextureCube", StringComparison.OrdinalIgnoreCase));
+                if (match == null || match.ObjectName.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0 || match.ObjectName is "." or "..") continue;
+                await _zoneProbes.WaitAsync(token);
+                try { sets.Add(await service.PrepareAsync(match.SourcePath, [match.ObjectName], token)); }
+                finally { _zoneProbes.Release(); }
+            }
+            catch (Exception ex) when (ex is IOException or InvalidDataException or UnauthorizedAccessException or Arkive.Core.External.UmodelBridgeException)
+            {
+                Log($"Zone cubemap {name} unavailable: {ex.Message}");
+            }
+        }
+        if (sets.Count == 0 || sets.Count == 1 && shared != null) return shared;
+        var cubes = sets.SelectMany(set => set.Environments.Select(cube => cube with
+        {
+            Faces = cube.Faces.Select(face => Path.GetRelativePath(service.CacheRoot, Path.Combine(set.Directory, face))
+                .Replace('\\', '/')).ToArray()
+        })).ToArray();
+        return new ModelViewerEnvironmentSet(service.CacheRoot, cubes, shared?.Skies);
+    }
+
     private async Task<ModelViewerEnvironmentSet?> PrepareViewerEnvironmentsAsync()
     {
         try

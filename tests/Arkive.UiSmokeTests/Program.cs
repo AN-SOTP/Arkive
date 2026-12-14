@@ -33,6 +33,8 @@ internal static class Program
             {
                 if (args is ["--public-screenshots", var destination])
                     await PublicScreenshotCapture.RunAsync(root, destination);
+                else if (args is ["--particles", ..])
+                    await ParticlePreviewChecks.VerifyAsync(root, args);
                 else if (args is ["--zone-viewer", ..])
                     await ZoneViewerChecks.VerifyAsync(root, args.ElementAtOrDefault(1));
                 else if (args is ["--release-screenshots", var shots])
@@ -237,7 +239,9 @@ internal static class Program
             "An empty draft became a portable mod.");
         Console.WriteLine("PASS: incomplete authoring produces an inline actionable message");
         if (screenshotDirectory is not null) Capture(window, screenshotDirectory, "authoring.png");
-        WorkspaceChecks.Workshop(window, screenshotDirectory);
+        await UntilAsync(() => Control<Panel>(window, "WorkspaceTabs").IsEnabled);
+        await WorkspaceChecks.WorkshopAsync(window, screenshotDirectory);
+        await WorkspaceChecks.GameTablesAsync(root);
         var firstLog = TweakBusChecks.SessionLogPath(window);
         window.Close();
         await UntilAsync(() => !window.IsVisible, () => "The initial test window did not finish closing.");
@@ -513,8 +517,11 @@ internal static class Program
     {
         Directory.CreateDirectory(directory);
         window.UpdateLayout();
-        var bitmap = new RenderTargetBitmap((int)window.ActualWidth, (int)window.ActualHeight, 96, 96, PixelFormats.Pbgra32);
-        bitmap.Render(window);
+        // WPF renders only the client area. Avoid an empty strip for the native frame and title bar.
+        var visual = window.Content as FrameworkElement ?? window;
+        var bitmap = new RenderTargetBitmap((int)Math.Ceiling(visual.ActualWidth), (int)Math.Ceiling(visual.ActualHeight),
+            96, 96, PixelFormats.Pbgra32);
+        bitmap.Render(visual);
         var encoder = new PngBitmapEncoder();
         encoder.Frames.Add(BitmapFrame.Create(bitmap));
         using var stream = File.Create(Path.Combine(directory, name));

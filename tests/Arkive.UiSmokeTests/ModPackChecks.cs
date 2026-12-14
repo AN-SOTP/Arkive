@@ -70,7 +70,15 @@ internal static class ModPackChecks
         Check(Texts(header).Contains("UI pack") && Texts(header).Contains("Pack of 2 mods · all off") && view.Groups.Count == 2,
             "The pack heading does not show the pack's name and state: " + string.Join(" | ", Texts(header)));
 
-        var toggle = FindVisual<CheckBox>(header)!;
+        var pages = Control<Panel>(window, "WorkspacePages");
+        var packFilter = FindVisual<Button>(pages, button => button.Content as string == "UI pack")!;
+        packFilter.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
+        Check(grid.Items.Count == 2 && Rows(grid).All(row => packIds.Contains(Id(row))) && packFilter.Tag as string == "Current",
+            "The sidebar pack filter did not isolate the pack.");
+        FindVisual<Button>(pages, button => button.Content as string == "All mods")!.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
+        window.UpdateLayout();
+        Check(grid.Items.Count == 3, "All mods did not restore the full library after filtering by pack.");
+        var toggle = FindVisual<CheckBox>(Header(grid)!)!;
         toggle.IsChecked = true;
         toggle.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
         await UntilAsync(() => Rows(grid).Where(row => packIds.Contains(Id(row))).All(Enabled) && banner.IsVisible &&
@@ -83,7 +91,7 @@ internal static class ModPackChecks
         Check(Text(overlap).Contains("same priority", StringComparison.Ordinal) && !Control<Button>(window, "ModOverlapHideButton").IsVisible,
             "Two mods tied on the same asset did not get a warning that cannot be hidden: " + Text(overlap));
         await UntilAsync(() => Control<Panel>(window, "BusyOverlay").Visibility != Visibility.Visible);
-        if (screenshotDirectory is not null) Capture(window, screenshotDirectory, "mod-pack.png");
+        if (screenshotDirectory is not null) await WorkspaceChecks.CaptureAtAsync(window, screenshotDirectory, "mod-pack.png", 1366, 768);
         Console.WriteLine("PASS: a mod pack is one heading with one switch that turns all its mods on");
 
         var details = Control<Expander>(window, "ModOverlapDetails");
@@ -142,7 +150,7 @@ internal static class ModPackChecks
         Check(Rows(grid).Single(row => Id(row) == outsideId) is var outside && Enabled(outside) && banner.IsVisible,
             "The Mods list went back to showing the enabled mod as off once Arkive had finished: " +
             string.Join(", ", Rows(grid).Select(row => $"{Name(row)} {(Enabled(row) ? "on" : "off")}")) + $", banner={banner.IsVisible}.");
-        if (screenshotDirectory is not null) Capture(window, screenshotDirectory, "mod-pack-overlap.png");
+        if (screenshotDirectory is not null) await WorkspaceChecks.CaptureAtAsync(window, screenshotDirectory, "mod-pack-overlap.png", 1536, 960);
         var packHeader = (Border)Header(grid)!;
         packHeader.ContextMenu!.PlacementTarget = packHeader; // as opening it by right-click does
         packHeader.ContextMenu.RaiseEvent(new RoutedEventArgs(ContextMenu.OpenedEvent, packHeader.ContextMenu));
@@ -161,6 +169,10 @@ internal static class ModPackChecks
         foreach (var row in Rows(grid).Where(row => packIds.Contains(Id(row))).ToArray()) grid.SelectedItems.Add(row);
         rowMenu.RaiseEvent(new RoutedEventArgs(ContextMenu.OpenedEvent, rowMenu));
         MenuItem Item(string name) => rowMenu.Items.OfType<MenuItem>().Single(item => item.Name == name);
+        Check(Item("ModMenuHeading").Header as string == "2 SELECTED" &&
+              Control<TextBlock>(window, "ModGroupEnabled").Text == "2" &&
+              Control<TextBlock>(window, "ModGroupDisabled").Text == "0",
+            "The inspector totals or menu selection do not match the two enabled mods.");
         Check(Item("ModLibraryRowEnableItem").Header as string == "Disable 2 mods" &&
               Item("ModLibraryRowUpdateItem").Header as string == "Update 2 mods for this game version" &&
               Item("ModLibraryRowEditItem").Visibility == Visibility.Collapsed &&
@@ -171,6 +183,15 @@ internal static class ModPackChecks
               Control<Button>(window, "ModLibraryRemoveButton").Content as string == "Delete 2 mods",
             "Right-clicking two chosen mods does not offer to act on both: " +
             string.Join(", ", rowMenu.Items.OfType<MenuItem>().Where(item => item.Visibility == Visibility.Visible).Select(item => item.Header)));
+        window.UpdateLayout();
+        var selected = Control<ItemsControl>(window, "SelectedMods");
+        Check(selected.Items.Count == 2 && selected.IsVisible, "The inspector did not list both selected mods.");
+        if (screenshotDirectory is not null) await WorkspaceChecks.CaptureAtAsync(window, screenshotDirectory, "selected-mods.png", 1480, 920);
+        var first = selected.Items[0];
+        Invoke(window, "DeselectMod_Click", new Button { DataContext = first }, new RoutedEventArgs());
+        Check(grid.SelectedItems.Count == 1 && !grid.SelectedItems.Contains(first) &&
+              Control<Panel>(window, "ModSelectionActions").IsVisible, "Removing one mod from the selection lost the other mod.");
+        grid.SelectedItems.Add(first);
         bool BothOff() => Rows(grid).Where(row => packIds.Contains(Id(row))).All(row => !Enabled(row)) && grid.SelectedItems.Count == 2;
         // A click while the list is still refreshing in the background is ignored, as a user's would be; click again.
         for (var attempt = 0; attempt < 6 && !BothOff(); attempt++)

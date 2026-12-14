@@ -40,12 +40,32 @@ public partial class MainWindow
     private CancellationTokenSource? _bossViewLoading;
     private string? _bossViewerModel;
     private string? _bossViewerSkillScene;
+    private ParticleEditorAssets? _bossParticleAssets;
+    private bool _drawingNativeFrame;
+    private NativePlayback? _bossPlayback;
+    private NativeSceneSource? _bossScene;
+    private int _playbackSession;
+
+    private void StopBossPlayback(bool switchingAttack = false)
+    {
+        _playbackSession = 0;
+        if (switchingAttack) _bossPlayback?.SwitchAttack();
+        else _bossPlayback?.Dispose();
+        _bossPlayback = null;
+    }
+
     private readonly Dictionary<string, ModelViewerRequest> _bossModels = new(StringComparer.OrdinalIgnoreCase);
 
     private void ResetBossModels()
     {
+        ClearBossArena();
+        _bossPlacements = null;
+        StopBossPlayback();
         _bossViewLoading?.Cancel();
         _bossModels.Clear();
+        _bossParticleAssets = null;
+        _bossScene?.Dispose();
+        _bossScene = null;
         _bossViewerModel = null;
     }
 
@@ -75,7 +95,12 @@ public partial class MainWindow
                 core.SetVirtualHostNameToFolderMapping("particles.arkive.local", ParticleTextureRoot, CoreWebView2HostResourceAccessKind.Allow);
             }
             ViewerTheme.Connect(this, core);
-            core.WebMessageReceived += (_, args) => _ = OnBossAttacksMessageAsync(args.WebMessageAsJson);
+            core.WebMessageReceived += (_, args) =>
+            {
+                if (Uri.TryCreate(args.Source, UriKind.Absolute, out var source) && source.Scheme == "https" &&
+                    source.Host == BossAttacksViewerHost && source.AbsolutePath == "/boss-attacks.html")
+                    _ = OnBossAttacksMessageAsync(args.WebMessageAsJson);
+            };
             core.NewWindowRequested += (_, args) => args.Handled = true;
             BossAttacksBrowser.Visibility = Visibility.Visible;
             BossAttacksMessage.Visibility = Visibility.Collapsed;
@@ -131,8 +156,12 @@ public partial class MainWindow
             switch (type)
             {
                 case "ready":
+                    ClearBossArena();
                     _bossAttacksReady = true;
                     // A page that has just loaded has no 3D view yet: whatever an earlier one showed is gone.
+                    StopBossPlayback();
+                    _bossScene?.Dispose();
+                    _bossScene = null;
                     _bossViewLoading?.Cancel();
                     _bossViewerReady = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
                     _bossViewerModel = null;
@@ -141,6 +170,7 @@ public partial class MainWindow
                     break;
                 case "attacks":
                 {
+                    ClearBossArena();
                     var file = root.GetProperty("actionFile").GetString() ?? string.Empty;
                     if (BossAttackData() is not { } loading) return;
                     var data = await loading;
@@ -156,6 +186,77 @@ public partial class MainWindow
                         case "ready": _bossViewerReady.TrySetResult(); break;
                         case "loaded": _bossViewerLoaded.TrySetResult(); break;
                     }
+                    break;
+                case "arena":
+                    await SetBossArenaAsync(root);
+                    break;
+                case "lighting":
+                {
+                    var set = await FindViewerEnvironmentsAsync(CancellationToken.None);
+                    var folder = set == null ? string.Empty : ModelViewerService().Cache.RootDirectory;
+                    PostBossViewer(JsonSerializer.Serialize(ModelViewerWindow.EnvironmentMessage(folder, set), BossViewerJson));
+                    break;
+                }
+                case "nativeStart":
+                case "nativeDraw":
+                case "nativeStop":
+                {
+                    int session = root.GetProperty("session").GetInt32();
+                    if (session <= 0 || type != "nativeStart" && session != _playbackSession) return;
+                    try
+                    {
+                        if (type == "nativeStop")
+                            StopBossPlayback(root.TryGetProperty("switchingAttack", out var switching) && switching.ValueKind == JsonValueKind.True);
+                        else if (type == "nativeDraw")
+                        {
+                            if (_bossPlayback is { } playback) await playback.DrawAsync(root.GetProperty("size").GetInt32());
+                        }
+                        else
+                        {
+                            StopBossPlayback();
+                            _playbackSession = session;
+                            if (_bossParticleAssets is not { } liveAssets || _libraryRootPath is not { } liveRoot)
+                                throw new InvalidDataException("No 3D attack is ready.");
+                            var loading = _bossViewLoading?.Token ?? CancellationToken.None;
+                            var liveIndex = await ModelViewerService().ShaderIndexAsync(liveRoot, null, loading)
+                                ?? throw new InvalidDataException("No game shader cache available.");
+                            if (session != _playbackSession || loading.IsCancellationRequested) return;
+                            _bossPlayback = new NativePlayback(BossAttacksBrowser.CoreWebView2, liveAssets, liveIndex,
+                                ParticleTextureRoot, session, _bossScene, _bossArena);
+                        }
+                    }
+                    catch (Exception ex) when (ex is not OutOfMemoryException)
+                    {
+                        if (session != _playbackSession) return;
+                        StopBossPlayback();
+                        Log($"D3D11 playback: {ex}");
+                        PostBossAttacks(new { type = "nativeResult", session, error = ex.Message });
+                    }
+                    break;
+                }
+                case "nativeFrame":
+                    request = root.GetProperty("request").GetInt32();
+                    if (_drawingNativeFrame) return;
+                    _drawingNativeFrame = true;
+                    try
+                    {
+                        if (_bossParticleAssets is not { } assets || _libraryRootPath is not { } packages || json.Length > 24_000_000)
+                            throw new InvalidDataException("This frame is unavailable or too large.");
+                        var token = _bossViewLoading?.Token ?? CancellationToken.None;
+                        var index = await ModelViewerService().ShaderIndexAsync(packages, null, token)
+                            ?? throw new InvalidDataException("The game shader cache is unavailable.");
+                        var snapshot = root.GetProperty("snapshot");
+                        var result = await Task.Run(() => NativeParticleRenderer.Render(
+                            snapshot.Deserialize<NativeParticleFrame>(BossViewerJson)!, assets, index, ParticleTextureRoot, token), token);
+                        token.ThrowIfCancellationRequested();
+                        PostBossAttacks(new { type, request, png = result.Png, text = result.Summary });
+                    }
+                    catch (Exception ex) when (ex is not OutOfMemoryException)
+                    {
+                        Log($"D3D11 effect snapshot: {ex}");
+                        PostBossAttacks(new { type, request, text = ex.Message });
+                    }
+                    finally { _drawingNativeFrame = false; }
                     break;
                 case "view3d":
                     request = root.GetProperty("request").GetInt32();
@@ -201,6 +302,7 @@ public partial class MainWindow
     private async Task ShowBossAttackIn3DAsync(int request, string actionFile, string model, int skill,
         IReadOnlyList<int> stages, IReadOnlyList<float> seconds)
     {
+        NativeParticleRenderer.Warmup();
         // What the 3D view is doing, with a bar: of unknown length without a fraction, none once it has stopped.
         void Status(string text, double? progress = null, bool done = false) =>
             PostBossAttacks(new { type = "view3dStatus", request, text, progress, done });
@@ -209,6 +311,7 @@ public partial class MainWindow
             Status("The 3D view needs the game's Packages folder, its index in the Asset Library and UModel.", done: true);
             return;
         }
+        StopBossPlayback(switchingAttack: true);
         _bossViewLoading?.Cancel();
         var loading = _bossViewLoading = new CancellationTokenSource();
         var token = loading.Token;
@@ -235,7 +338,7 @@ public partial class MainWindow
         Step("find");
         var playback = await SkillPreview().PrepareAsync(viewerRequest, actionFile, skill, 0, null,
             (text, fraction) => Dispatcher.InvokeAsync(() => { if (!token.IsCancellationRequested) Status(text, fraction); }),
-            token, stages, seconds);
+            token, stages, seconds, model);
         token.ThrowIfCancellationRequested();
         Step("skill");
         var sameModel = string.Equals(_bossViewerModel, model, StringComparison.OrdinalIgnoreCase);
@@ -260,6 +363,7 @@ public partial class MainWindow
         }
         var message = await Task.Run(() => JsonSerializer.Serialize(playback.Message, BossViewerJson), token);
         token.ThrowIfCancellationRequested();
+        _bossParticleAssets = playback.Assets;
         PostBossViewer(message);
         PostBossAttacks(new { type = "view3dReady", request });
         // How long each part took and what Arkive holds in memory, so a slow or heavy session can be read from the log.
@@ -280,6 +384,10 @@ public partial class MainWindow
                        $"\"skillScene\":{(skillScene ? "true" : "false")},\"hasEdits\":false,\"remember\":false," +
                        $"\"baseUrl\":{JsonSerializer.Serialize(baseUrl)},\"scene\":{sceneJson}}}");
         await _bossViewerLoaded.Task.WaitAsync(TimeSpan.FromMinutes(5), token);
+        var folder = ModelViewerService().Cache.RootDirectory;
+        _bossScene?.Dispose();
+        _bossScene = new NativeSceneSource(sceneJson, skillScene ? folder :
+            Path.Combine(folder, Uri.UnescapeDataString(new Uri(baseUrl).AbsolutePath.Trim('/'))));
     }
 
     /// <summary>

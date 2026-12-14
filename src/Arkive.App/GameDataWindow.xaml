@@ -28,8 +28,11 @@
                 <TextBlock Text="Table" VerticalAlignment="Center" Margin="12,0,6,0" />
                 <ComboBox x:Name="TableBox" Width="180" SelectionChanged="TableBox_SelectionChanged" />
                 <TextBlock Text="Find" VerticalAlignment="Center" Margin="12,0,6,0" />
-                <TextBox x:Name="SearchTextBox" Width="230" KeyDown="SearchTextBox_KeyDown"
+                <TextBox x:Name="SearchTextBox" Width="204" KeyDown="SearchTextBox_KeyDown" AutomationProperties.Name="Find in table"
                          ToolTip="Shows rows where any cell contains this text, such as an item number or model name." />
+                <CheckBox x:Name="ExactKeyBox" Content="Exact key" IsEnabled="False" VerticalAlignment="Center"
+                          Margin="2,0,12,0" ToolTipService.ShowOnDisabled="True"
+                          ToolTip="Enter a complete ID or text key to look up one row. Requires a table with a single key column."/>
                 <Button x:Name="SearchButton" Content="Find rows" Click="SearchButton_Click" />
             </WrapPanel>
         </StackPanel>

@@ -65,11 +65,10 @@ public partial class MainWindow : Window
         }
 
         var previousId = (EntityBrowserEntitiesGrid.SelectedItem as EntityBrowserEntityRow)?.EntityId;
-        var query = EntityBrowserSearchTextBox.Text.Trim();
+        var query = new AssetQuery(EntityBrowserSearchTextBox.Text);
         var kind = (EntityBrowserKindComboBox.SelectedItem as ComboBoxItem)?.Tag?.ToString() ?? string.Empty;
         var visible = _entityBrowserEntities
-            .Where(entity => MatchesEntityKind(entity, kind) && AssetSearch.Matches(
-                query,
+            .Where(entity => MatchesEntityKind(entity, kind) && query.Matches(
                 entity.DisplayName,
                 entity.NameKey,
                 entity.EntityType,

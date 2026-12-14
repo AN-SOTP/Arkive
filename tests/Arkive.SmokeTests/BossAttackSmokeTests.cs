@@ -1,3 +1,4 @@
+using System.Numerics;
 using Arkive.Core.BossAttacks;
 using Arkive.Core.Skills;
 
@@ -8,11 +9,90 @@ internal static class BossAttackSmokeTests
 {
     public static IReadOnlyList<SmokeTestCase> Cases { get; } =
     [
+        new("boss arena placements validate the zone, actor names, coordinates and NPC count", TestArena),
+        new("boss arena platform sections require all four distinct rotations at one origin", TestPlatform),
+        new("boss arena alternates preserve spawn offsets and require matching geometry in different lighting", TestAlternates),
         new("boss attacks read a monster action's hits, ground warnings and conditional stage moves", TestAttack),
+        new("boss attacks continue held casts via stage links without overriding timed moves", TestStageLinks),
+        new("boss attack variants keep their own branch targets and Just Guard warnings", TestVariants),
         new("boss attacks read a projectile's timers, repeats and flight and place its hits where it lands", TestProjectile),
+        new("boss attacks place timed nested particle systems in the projectile frame", TestProjectileEffects),
         new("boss attack titles put the developers' Korean names into English", TestTitles),
         new("a monster's look gives each socketed part its socket and its own animations", TestLookParts),
     ];
+
+    private static void TestAlternates()
+    {
+        var spawn = new BossPlacement(9, 10, new Vector3(3, 1, -2));
+        Arkive.Core.Discovery.ZoneSceneArena[] arenas =
+        [
+            new([0, 1, 0], 97, 14, 0), new([500, 2, 600], 97.2f, 14, 2),
+            new([200, 1, 400], 97, 14, 0), new([300, 1, 300], 97, 15, 1),
+            new([400, 1, 200], 99, 14, 1), new([2, 1, 4], 97, 14, 2)
+        ];
+        var choices = BossArenas.AlternatePlatforms(spawn, arenas);
+        Assert(choices.Length == 1 && choices[0] == (spawn with { Origin = new Vector3(503, 2, 598) }), "incorrect alternate");
+        Assert(BossArenas.AlternatePlatforms(spawn with { Origin = new Vector3(0, 4, 0) }, arenas).Length == 0, "unrelated floor");
+        Assert(BossArenas.AlternatePlatforms(spawn, []).Length == 0, "missing arena");
+        var floor = new Vector3(-2, .8f, 3);
+        Assert(BossArenas.CombatCentre(spawn, [(1, floor), (2, floor), (3, floor)]).Origin == new Vector3(-2, 1, 3), "shared floor centre");
+        Assert(BossArenas.CombatCentre(spawn, [(1, floor), (1, floor)]) == spawn, "duplicate floor");
+        Assert(BossArenas.CombatCentre(spawn, [(1, floor), (2, floor + Vector3.UnitY)]) == spawn, "other floor height");
+    }
+
+    private static void TestPlatform()
+    {
+        var sections = new[] { 1, 1, 3, 0, 2 }.Select(i => Matrix4x4.CreateRotationY(i * MathF.PI / 2) *
+            Matrix4x4.CreateScale(-1, 1, 1)).ToArray();
+        var quarters = BossArenas.PlatformQuarters(sections);
+        Assert(quarters.Length == 4 && quarters.Distinct().Count() == 4 && !quarters.Contains(1), "duplicate platform section");
+        Assert(BossArenas.PlatformQuarters(sections[..4]).Length == 0, "accepted missing platform section");
+        sections[4].Translation = Vector3.UnitX;
+        Assert(BossArenas.PlatformQuarters(sections).Length == 0, "combined different platform origins");
+        sections[4] = Matrix4x4.CreateRotationY(2.9f) * Matrix4x4.CreateScale(-1, 1, 1);
+        Assert(BossArenas.PlatformQuarters(sections).Length == 0, "accepted misaligned platform section");
+    }
+
+    private static void TestArena()
+    {
+        static byte[] Record(int count, int actors = 1, float x = 150)
+        {
+            using var stream = new MemoryStream();
+            using var writer = new BinaryWriter(stream);
+            writer.Write(1f);
+            writer.Write(3);
+            writer.Write(999);
+            writer.Write(999);
+            writer.Write(19);
+            writer.Write("CEFDeployActor_NPC\0"u8);
+            writer.Write(x);
+            writer.Write(-200f);
+            writer.Write(300f);
+            writer.Write(new byte[32]);
+            writer.Write(count);
+            if (count == -2) writer.Write("A\0\0\0"u8);
+            if (count == 2) writer.Write("A\0"u8);
+            writer.Write(new byte[48]);
+            writer.Write(actors);
+            writer.Write(1001);
+            return stream.ToArray();
+        }
+
+        foreach (int count in new[] { 0, -2, 2 })
+        {
+            var data = Record(count);
+            var location = BossArenas.Parse(data, 999).Single();
+            Assert(location.NpcId == 1001 && location.ZoneId == 999 &&
+                location.Origin == new Vector3(1.5f, 3, -2), "wrong actor or viewer-space position");
+            Assert(BossArenas.Parse(data, 998).Count == 0, "accepted another zone's placement");
+            for (int end = 0; end < data.Length; end++)
+                Assert(BossArenas.Parse(data.AsSpan(0, end), 999).Count == 0, "accepted truncated placement");
+        }
+        var badName = Record(-2);
+        badName[16 + 23 + 51] = 1;
+        foreach (var invalid in new[] { badName, Record(int.MinValue), Record(0, 2), Record(0, x: float.NaN) })
+            Assert(BossArenas.Parse(invalid, 999).Count == 0, "accepted ambiguous or malformed placement");
+    }
 
     private sealed class Writer
     {
@@ -48,6 +128,54 @@ internal static class BossAttackSmokeTests
         [430630314] = new(430630314, 12, BossHitKind.Projectile, 430630311, 430630311, new BossHitArea(BossAreaShape.None, 0, 0, 0, 0, 500, 90, 0), 1),
         [430630312] = new(430630312, 2, BossHitKind.Damage, 13050, 0, new BossHitArea(BossAreaShape.Circle, 100, 0, 0, 200, 0, 0, 0), 5),
     };
+
+    private static void TestVariants()
+    {
+        var writer = new Writer().Text("CEFActionObject").Ints(0, 4306516).Wide("wings").Zeros(20);
+        void Stage(int next) =>
+            writer.Text("CEFActionStage").Zeros(48).Text("Main").Floats(2, 1).Zeros(28).Ints(next).Zeros(16)
+                .Notify("Anim", 0, 2).Text("Anim").Zeros(8).Text("Cast").Zeros(24);
+
+        writer.Ints(2, 1, 1);
+        Stage(-1);
+        writer.Combat("Effect", 1, .1f, 1, 1, 430630601);
+        writer.Ints(1, 3, 3);
+        Stage(1);
+        Stage(-1);
+        writer.Combat("MonsterMoveNextStageConditionChangeTarget", .3f, .1f, 100, 2, -1, 2);
+        Stage(-1);
+        writer.Combat("PlayDecalEffect", 0, 1, 6002, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 430630601, 0, 0, 0, 0, 0, 0, 0);
+        var attack = BossAttackReader.Read(SkillActionReader.Read(writer.Bytes), id => Hits.GetValueOrDefault(id),
+            _ => ("저스트 가드 전용데칼", "FanShape"), _ => null).Single();
+        Assert(attack.VariantStarts is [0, 1] && attack.Stages[0].Events.Single().Warned == false, "variants shared warnings");
+        Assert(attack.Stages[1].Exit?.Stages is [2] && attack.Stages[2].Exit?.Stages is [-1, 3] &&
+            attack.Stages[3].Events.Single().JustGuard, "missed the second variant's guard");
+        Stage(-1);
+        Assert(SkillActionReader.Read(writer.Bytes).Single().VariantStarts is [0], "trusted invalid variant counts");
+    }
+
+    private static void TestStageLinks()
+    {
+        var writer = new Writer().Text("CEFActionObject").Ints(0, 4265112).Wide("cast").Zeros(32);
+        void Stage(string clip, float duration, int next) =>
+            writer.Text("CEFActionStage").Zeros(48).Text("Main").Floats(duration, 1).Zeros(28).Ints(next).Zeros(16)
+                .Notify("Anim", 0, duration).Text("Anim").Zeros(8).Text(clip).Zeros(24);
+
+        Stage("Att_Battle_4_01", 1.2f, 2);
+        writer.Combat("MonsterMoveNextStage", 1.1f, 0);
+        Stage("Att_Battle_4_02", 1.5f, 2);
+        writer.Combat("Effect", .1f, .2f, 1, 1, 430630314);
+        Stage("Att_Battle_4_03", 3.4f, -1);
+        Stage("alternate", 1, 99);
+        Stage("loop", 1, 0);
+        var attack = BossAttackReader.Read(SkillActionReader.Read(writer.Bytes), id => Hits.GetValueOrDefault(id),
+            _ => null, _ => null).Single();
+        var stages = attack.Stages;
+        Assert(stages[0] is { End: 1.1f, Exit.Stages: [1] } && stages[0].Events.Count == 1, "overrode a timed move");
+        Assert(stages[1] is { End: 1.5f, Exit.Stages: [2] } && stages[1].Events[0] is { Kind: "projectile", Start: .1f },
+            "lost the release motion or changed the launch time");
+        Assert(stages.Skip(2).All(stage => stage.Exit is null), "continued into an alternate, invalid stage or loop");
+    }
 
     private static void TestAttack()
     {
@@ -105,9 +233,57 @@ internal static class BossAttackSmokeTests
         Assert(ground.Single() is { Kind: "warning", Angle: 67 }, "the warning's ground area was not placed");
     }
 
+    private static void TestProjectileEffects()
+    {
+        var bytes = new Writer().Text("CEFSequenceSummonsProjectileFixArea").Zeros(60)
+            .Text("CEFSequenceSummonsActionTimer").Ints(1)
+            .Text("CEFSequenceSummonsActionCreateFX").Text("CEFProjectileParticleData").Text("CEFParticleData")
+            .Text("ParticleSystem'FX_Test.Group.Pulse-1'").Zeros(68).Floats(1, 1, 250, 0, 10).Zeros(48).Floats(1, 1, 1)
+            .Ints(0, 1, 1, 1, 1, 0).Floats(0.5f).Ints(2).Floats(0.25f).Ints(0)
+            .Text("CEFSequenceSummonsActionCreateFX").Text("CEFProjectileParticleData").Text("ParticleSystem'FX_Post.Flash'").Bytes;
+        var child = BossAttackReader.ReadProjectile(430630311, bytes, _ => null)!;
+        Assert(child.Effects is [{ Particle: { Asset: "FX_Test.Pulse-1", Offset: [250, 0, 10] }, Delay: 0.5f, Repeats: 2, Interval: 0.25f }],
+            "a timed particle system was lost, or a screen effect was included");
+        var row = Hits[430630314];
+        var root = new BossProjectile(1, "FixArea", [new BossProjectileHit(1, row)], true);
+        var placed = ProjectileEffects.Place(root, row.Area, _ => child);
+        Assert(placed is [{ Delay: 1.5f, Angle: 180 }, { Delay: 1.75f }] &&
+               Math.Abs(placed[0].X + 500) < 0.01 && Math.Abs(placed[0].Y + 500) < 0.01,
+            "a child effect did not inherit its parent's delay, facing and position");
+        Assert(ProjectileEffects.Place(root, row.Area, _ => root).Count == 0, "recursive projectile loop was not stopped");
+        Assert(ProjectileEffects.Place(child with { Lifetime = .5f }, row.Area, _ => null) is [{ Delay: .5f }],
+            "expiry should include the impact but not a later repeat");
+        Assert(ProjectileEffects.Place(root with { Lifetime = .5f }, row.Area, _ => child).Count == 0,
+            "a child was launched by an expired area");
+        Assert(ProjectileEffects.Place(child with { Effects = [new(child.Effects[0].Particle, 0, 100_000, 0)] }, row.Area, _ => null).Count <= 256,
+            "unbounded projectile effect expansion");
+
+        var missile = BossAttackReader.ReadProjectile(2, new Writer()
+            .Text("CEFSequenceSummonsProjectileMissile")
+            .Text("CEFProjectileParticleData").Text("ParticleSystem'FX.Launch'")
+            .Text("CEFProjectileParticleData").Text("ParticleSystem'FX.Impact'")
+            .Text("CEFProjectileParticleData").Zeros(60)
+            .Floats(1, 50).Ints(300, 1000, 1000).Floats(2).Ints(1500, 0, 0, 0).Ints(1)
+            .Text("CEFSequenceSummonsActionSkillEffect").Zeros(40)
+            .Text("CEFProjectileParticleData").Text("ParticleSystem'FX.Flight'").Bytes, _ => null)!;
+        var flight = ProjectileEffects.Place(missile, row.Area, _ => null);
+        Assert(flight.Count == 3 && flight.Any(f => f.Particle.Asset == "FX.Flight" && f.Speed == 1500 && f.Duration == 2) &&
+            flight.Any(f => f.Particle.Asset == "FX.Impact" && f.Delay == 2 && f.Speed == 0 && Math.Abs(f.Y - 3000) < 0.01),
+            "the missile lost its flight effect or its expiry point");
+    }
+
     private static void TestProjectile()
     {
         static int[] Hit(int index, int row, int flag) => [0, 0, 1, 1, 1, 1, 0, index, row, flag];
+        var overlapping = new Writer().Text("CEFSequenceSummonsProjectileFixArea").Zeros(60)
+            .Text("CEFSequenceSummonsActionTimer").Ints(1)
+            .Text("CEFSequenceSummonsActionTimer").Ints(1)
+            .Text("CEFSequenceSummonsActionSkillEffect").Ints(Hit(1, 430630312, 0))
+            .Ints(0, 1, 1, 1, 1, 0).Floats(.25f).Ints(3).Floats(.1f).Ints(0)
+            .Ints(0, 1, 1, 1, 1, 0).Floats(.5f).Ints(2).Floats(1).Ints(0).Bytes;
+        Assert(BossAttackReader.ReadProjectile(3, overlapping, id => Hits.GetValueOrDefault(id))?.Hits is
+            [{ Delay: .75f, Repeats: 3, Interval: .1f }, { Delay: 1.75f, Repeats: 3, Interval: .1f }],
+            "a nested timer lost the outer repeat or inner cadence");
         // A FixArea that lives 3 seconds: ten values, then its list of three actions. A timer plays its hit three
         // times from 0.6 s, 0.4 s apart; a hit outside any timer lands at once; a second timer holds a hit and an
         // action whose length Arkive does not know, so its own values are found by their shape.
@@ -159,6 +335,9 @@ internal static class BossAttackSmokeTests
         [
             "EFDLChar_MN_TEST_00.MN_TEST_00", "CEFData_DefaultMesh", "SkeletalMesh'MN_TEST_00.Mesh.MN_TEST_00_SK'",
             "AnimSet'MN_TEST_00.Ani.MN_TEST_00_Ani'", "WP_1", "WP_2", "wp_4",
+            "CEFParticleData", "ParticleSystem'FX_MN_TEST_00.Glow'", "Core",
+            "CEFParticleData", "ParticleSystem'FX_MN_TEST_00.Glow'", "Core",
+            "CEFParticleData", "ParticleSystem'FX_MN_TEST_00.Face'", "B_Head",
             "CEFData_MeshLookInfo", "CEFData_PartsMesh", "SkeletalMesh'WP_MN_TEST_00.Mesh.WP_MN_TEST_00_SK'",
             "MaterialInstanceConstant'WP_MN_TEST_00.Mat.WP_MN_TEST_00_MI'", "WP_1",
             "CEFData_MeshLookInfo", "CEFData_PartsMesh", "SkeletalMesh'WP_MN_TEST_00.Mesh.WP_MN_TEST_00_SK'", "WP_2",
@@ -170,6 +349,16 @@ internal static class BossAttackSmokeTests
         Assert(look.Parts.Count == 0 && parts == "WP_MN_TEST_00_SK@WP_1:, WP_MN_TEST_00_SK@WP_2:, WP_MN_TEST_01_SK@wp_4:WP_MN_TEST_01_Ani",
             $"the socketed parts were not read with their sockets and animations: {parts} (and {look.Parts.Count} joined to the body)");
         Assert(look.Weapons[2].AnimSetPackage == "WP_MN_TEST_01", "the part's AnimSet package was not read");
+        Assert(look.Attachments is [{ Socket: "Core", Attach: true }, { Socket: "Core" }, { Socket: "B_Head", Asset: "FX_MN_TEST_00.Face" }],
+            "the repeated socket bindings or head effect were lost");
+        var bytes = new Writer().Text("CEFParticleData").Text("ParticleSystem'FX_TEST.Face'").Text("B_Head")
+            .Zeros(8).Floats(1, 1, 7, -12, -4).Zeros(48).Floats(.1f, .1f, .1f)
+            .Text("CEFParticleData").Text("ParticleSystem'FX_TEST.Glow'").Text("Core").Zeros(8)
+            .Text("CEFParticleData").Text("ParticleSystem'FX_TEST.Glow'").Text("Core")
+            .Zeros(8).Floats(1, 1).Zeros(60).Floats(.5f, .5f, .5f).Bytes;
+        var attached = CharacterLooks.ReadLookData("test", bytes).Attachments;
+        Assert(attached is [{ Offset: [7, -12, -4], Scale: [.1f, .1f, .1f] }, { Scale: null }, { Scale: [.5f, .5f, .5f] }],
+            "a look particle lost its socket transform or borrowed the next one's scale");
     }
 
     private static void TestTitles()

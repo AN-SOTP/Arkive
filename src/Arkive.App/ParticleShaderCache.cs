@@ -3,6 +3,7 @@ using System.IO;
 using System.Text.Json;
 using Arkive.Core.Archives;
 using Arkive.Core.Assets;
+using Arkive.Core.External;
 using Arkive.Core.Materials;
 using Arkive.Core.Packages;
 using Arkive.Core.Particles;
@@ -16,11 +17,12 @@ public sealed record LocatedObject(string PackagePath, AssetCatalog Catalog, Ass
 
 /// <summary>
 /// Effect materials' own compiled shaders (see <see cref="ParticleShaderPlanner"/>), built once from the game's shader
-/// cache and kept next to the material's exported textures (shader7.json), for the particle window and skill preview.
+/// cache and kept next to the material's exported textures, for the particle window and skill preview.
 /// Thread-safe: materials can be prepared side by side.
 /// </summary>
-public sealed class ParticleShaderCache(UpkPackageReader packageReader, IChunkProtectionProvider provider)
+public sealed class ParticleShaderCache(UpkPackageReader packageReader, IChunkProtectionProvider provider, UmodelBridge umodel)
 {
+    internal const string RecordName = "shader12.json";
     private const int MaximumParents = 8;
 
     /// <summary>
@@ -37,14 +39,20 @@ public sealed class ParticleShaderCache(UpkPackageReader packageReader, IChunkPr
     public async Task<ParticleShaderSet?> GetAsync(ShaderCacheIndex index, string material, string? materialPackage, string folder,
         string root, Locate locate, Action<string> log, CancellationToken cancellationToken)
     {
-        var record = Path.Combine(folder, "shader7.json");
+        var record = Path.Combine(folder, RecordName);
         try
         {
             if (File.Exists(record))
-                return JsonSerializer.Deserialize<Record>(await File.ReadAllTextAsync(record, cancellationToken))?.Shader;
+            {
+                var cached = JsonSerializer.Deserialize<Record>(await File.ReadAllTextAsync(record, cancellationToken))?.Shader;
+                if (cached is null || (cached.VertexPrograms != null || !NeedsVertexSelection(index, cached)) &&
+                    (cached.DistortionFactories?.Values.All(id => cached.Shaders.GetValueOrDefault(id)?.ZeroOffset != null)
+                        ?? !index.FindMapsByName(cached.MaterialMap).Any(m => m.DistortionPixels != null)))
+                    return cached;
+            }
             var exportRoot = Path.Combine(folder, "export");
             var exported = Directory.Exists(exportRoot)
-                ? MaterialInstanceDescriptionReader.ReadExportFolder(exportRoot).Values.ToArray()
+                ? MaterialInstanceDescriptionReader.ReadExportFolder(exportRoot, particleDefaults: true).Values.ToArray()
                 : [];
             // UModel exports nothing for materials without textures (glows and rings drawn by their shader alone);
             // those are read from the game package instead.
@@ -77,21 +85,57 @@ public sealed class ParticleShaderCache(UpkPackageReader packageReader, IChunkPr
                 near = found.PackagePath;
                 packages.Add(found.PackagePath);
             }
-            var srgb = new Dictionary<string, bool>(StringComparer.OrdinalIgnoreCase);
-            foreach (var name in pngs.Keys)
+            var sampling = new Dictionary<string, TextureSamplingInfo>(StringComparer.OrdinalIgnoreCase);
+            async Task<LocatedObject?> FindTextureAsync(string name)
             {
-                LocatedObject? texture = null;
                 foreach (var package in packages.Append(null))
-                    if ((texture = await locate(name, "texture", package, cancellationToken)) is not null) break;
-                srgb[name] = texture is not null && Read(texture) is { } textureBytes
-                    ? TexturePropertyProbe.SamplesSrgb(TexturePropertyProbe.Read(textureBytes, texture.Catalog.Names))
-                    : !name.EndsWith("_n", StringComparison.OrdinalIgnoreCase);
+                    if (await locate(name, "texture", package, cancellationToken) is { } texture) return texture;
+                return null;
             }
+            void ReadSampling(string name, LocatedObject texture)
+            {
+                if (Read(texture) is { } data) sampling[name] = TexturePropertyProbe.Read(data, texture.Catalog.Names);
+            }
+            foreach (var name in pngs.Keys)
+                if (await FindTextureAsync(name) is { } texture) ReadSampling(name, texture);
             string? failure = null;
-            var shader = await Task.Run(() => ParticleShaderPlanner.Build(index, description,
+            var missing = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            string? TextureReference(string name)
+            {
+                if (pngs.TryGetValue(name, out var png)) return Path.GetRelativePath(root, png);
+                missing.Add(name);
+                return null;
+            }
+            Task<ParticleShaderSet?> PlanAsync() => Task.Run(() => ParticleShaderPlanner.Build(index, description,
                 name => bytes.GetValueOrDefault(name),
-                name => pngs.TryGetValue(name, out var png) ? Path.GetRelativePath(root, png) : null,
-                name => srgb.GetValueOrDefault(name, true), out failure), cancellationToken);
+                TextureReference,
+                name => sampling.TryGetValue(name, out var info) ? info : TexturePropertyProbe.Default(name),
+                out failure), cancellationToken);
+            var shader = await PlanAsync();
+            // UModel can omit inherited defaults. Only fetch textures the selected shader actually samples.
+            if (shader is not null && missing.Count > 0)
+            {
+                var recovered = false;
+                foreach (var name in missing)
+                {
+                    if (await FindTextureAsync(name) is not { } texture ||
+                        !texture.Entry.ClassName.Equals("Texture2D", StringComparison.OrdinalIgnoreCase)) continue;
+                    try
+                    {
+                        var files = await umodel.ExportNamedObjectAsync(texture.PackagePath, texture.Entry.ObjectName, exportRoot, cancellationToken);
+                        var png = files.FirstOrDefault(path => Path.GetFileName(path).Equals(name + ".png", StringComparison.OrdinalIgnoreCase));
+                        if (png is null) continue;
+                        ReadSampling(name, texture);
+                        pngs[name] = png;
+                        recovered = true;
+                    }
+                    catch (Exception exception) when (exception is UmodelBridgeException or IOException or UnauthorizedAccessException or InvalidDataException)
+                    {
+                        log($"Particle shader texture unavailable: material={material}, texture={name}, error={exception.Message}");
+                    }
+                }
+                if (recovered) shader = await PlanAsync();
+            }
             if (shader is null) log($"Particle material shader not used: material={material}, reason={failure}");
             await File.WriteAllTextAsync(record, JsonSerializer.Serialize(new Record(shader, failure)), cancellationToken);
             return shader;
@@ -194,6 +238,25 @@ public sealed class ParticleShaderCache(UpkPackageReader packageReader, IChunkPr
         {
             return null;
         }
+    }
+
+    // Older cache entries only retain pixel IDs. Re-plan when those IDs leave multiple possible vertex programs.
+    private static bool NeedsVertexSelection(ShaderCacheIndex index, ParticleShaderSet cached)
+    {
+        var maps = index.FindMapsByName(cached.MaterialMap);
+        if (maps.Count < 2) return false;
+        foreach (var (factory, pixel) in cached.Factories)
+        {
+            string? selected = null;
+            foreach (var map in maps)
+            {
+                if (map.VertexFactoryPixelShaders?.GetValueOrDefault(factory) != pixel ||
+                    map.VertexFactoryVertexShaders?.GetValueOrDefault(factory) is not { } vertex) continue;
+                if (selected != null && selected != vertex) return true;
+                selected = vertex;
+            }
+        }
+        return false;
     }
 
     private sealed record Record(ParticleShaderSet? Shader, string? Failure);

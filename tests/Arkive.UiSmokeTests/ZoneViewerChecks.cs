@@ -295,6 +295,9 @@ internal static class ZoneViewerChecks
             }
             Check(idle.ForChanges == rested.ForChanges && idle.Drawn - rested.Drawn is >= 1 and <= 5,
                 $"A 3D map left alone was drawn {idle.Drawn - rested.Drawn} times in 2.5 seconds, {idle.ForChanges - rested.ForChanges} of them for a change.");
+            var nativeTitle = await browser.CoreWebView2.ExecuteScriptAsync("document.getElementById('mapNative').title");
+            Check(nativeTitle.Contains("native scene") && await browser.CoreWebView2.ExecuteScriptAsync(
+                "!!document.querySelector('#nativeScene:not([hidden])')") == "true", $"Expected a native map: {nativeTitle}");
             await browser.CoreWebView2.ExecuteScriptAsync("arkiveMap.baked(false)");
             var changed = idle;
             for (var attempt = 0; attempt < 100 && changed.ForChanges == idle.ForChanges; attempt++)

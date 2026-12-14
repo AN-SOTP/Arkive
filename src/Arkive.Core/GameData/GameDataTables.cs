@@ -101,12 +101,27 @@ public static class GameDataTables
     /// Rows of <paramref name="table"/> where any text or number column contains <paramref name="search"/> (every row when
     /// it is empty), in table order, at most <paramref name="limit"/>.
     /// </summary>
-    public static IReadOnlyList<GameDataRow> Rows(SqliteConnection connection, string table, string? search, int limit, CancellationToken cancellationToken)
+    public static IReadOnlyList<GameDataRow> Rows(SqliteConnection connection, string table, string? search, int limit, CancellationToken cancellationToken) =>
+        SearchRows(connection, table, search, limit, cancellationToken).Rows;
+
+    /// <summary>Return the schema used to read the rows. A single exact primary key can use SQLite's index directly.</summary>
+    public static (GameDataTableSchema Schema, IReadOnlyList<GameDataRow> Rows) SearchRows(
+        SqliteConnection connection, string table, string? search, int limit, CancellationToken cancellationToken, bool exactKey = false)
     {
+        cancellationToken.ThrowIfCancellationRequested();
         var schema = Schema(connection, table) ?? throw new InvalidDataException($"There is no table {table}.");
         using var command = connection.CreateCommand();
         var where = string.Empty;
-        if (!string.IsNullOrWhiteSpace(search))
+        if (exactKey)
+        {
+            if (schema.Key is not [var key] || !GameDataValues.IsIdentifier(key.Name))
+                throw new InvalidDataException("Exact key search requires a table with one key column.");
+            if (string.IsNullOrEmpty(search))
+                throw new InvalidDataException($"Enter a value for {key.Name}, or turn off Exact key to browse all rows.");
+            where = $" WHERE [{key.Name}] = $search";
+            command.Parameters.AddWithValue("$search", search);
+        }
+        else if (!string.IsNullOrWhiteSpace(search))
         {
             command.Parameters.AddWithValue("$search", "%" + search.Trim().Replace("\\", "\\\\").Replace("%", "\\%").Replace("_", "\\_") + "%");
             where = " WHERE " + string.Join(" OR ", schema.Columns.Select(column => $"CAST([{column.Name}] AS TEXT) LIKE $search ESCAPE '\\'"));
@@ -117,7 +132,7 @@ public static class GameDataTables
         while (reader.Read())
         {
             cancellationToken.ThrowIfCancellationRequested();
-            var cells = new Dictionary<string, JsonElement>(StringComparer.OrdinalIgnoreCase);
+            var cells = new Dictionary<string, JsonElement>(reader.FieldCount, StringComparer.OrdinalIgnoreCase);
             for (var index = 0; index < reader.FieldCount; index++)
             {
                 var value = reader.GetValue(index);
@@ -125,7 +140,7 @@ public static class GameDataTables
             }
             rows.Add(new GameDataRow(cells));
         }
-        return rows;
+        return (schema, rows);
     }
 
     private static GameDataTableSchema? SchemaCached(SqliteConnection connection, string table, Dictionary<string, GameDataTableSchema?>? schemas)

@@ -78,7 +78,8 @@ public sealed class ModelViewerCache
                 : [directory]);
         foreach (var directory in children)
         {
-            if (IsWorkFolder(directory.Name))
+            if (IsWorkFolder(directory.Name) ||
+                directory.Parent?.FullName == root.FullName && !File.Exists(Path.Combine(directory.FullName, ReadyMarker)))
             {
                 // A running export keeps writing files somewhere inside its folder.
                 var files = directory.EnumerateFiles("*", SearchOption.AllDirectories).ToArray();

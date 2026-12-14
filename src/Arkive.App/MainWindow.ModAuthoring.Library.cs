@@ -49,8 +49,8 @@ public partial class MainWindow : Window
         if (!ModLibraryEditAssetButton.IsEnabled || ModLibraryGrid.SelectedItem is not ModLibraryRow mod ||
             ModLibraryAssetsGrid.SelectedItem is not ModAssetRow asset) return;
         await RunAuthoringOperationAsync(() => OpenModForAuthoringAsync(mod.Entry.ModId, prepare: true));
-        AuthoringAssetsGrid.SelectedItem = (AuthoringAssetsGrid.ItemsSource as IEnumerable<AuthoringAssetRow>)?
-            .FirstOrDefault(row => row.AssetId == asset.Status.Asset.AssetId);
+        WorkingFilter.Clear();
+        AuthoringAssetsGrid.SelectedItem = AllWorkingAssets.FirstOrDefault(row => row.AssetId == asset.Status.Asset.AssetId);
         AuthoringOpenButton_Click(sender, e);
     }
 

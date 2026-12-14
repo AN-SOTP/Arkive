@@ -23,6 +23,21 @@ public partial class MainWindow : Window
     private readonly ArkiveModApplyService _arkiveModApply;
     private ArkiveModLibraryManifest _arkiveModLibraryManifest =
         new(ArkiveModLibrary.CurrentSchemaVersion, DateTimeOffset.UtcNow, null, []);
+    // Loaded manifests are immutable snapshots. A refresh replaces the snapshot, while
+    // scrolling or selecting rows in one list can reuse the resolution used for grouping.
+    private ArkiveModLibraryManifest? _resolvedLibrary;
+    private ArkiveModResolution? _libraryResolution;
+
+    private ArkiveModResolution ResolveModLibrary(ArkiveModLibraryManifest library)
+    {
+        if (_libraryResolution is null || !ReferenceEquals(_resolvedLibrary, library))
+        {
+            _libraryResolution = ArkiveModConflictResolver.Resolve(library.Mods);
+            _resolvedLibrary = library;
+        }
+        return _libraryResolution;
+    }
+
     private bool _modLibraryBusy;
 
     /// <summary>
@@ -437,7 +452,7 @@ public partial class MainWindow : Window
         ModLibraryAssetsGrid.ItemsSource = assetRows;
         foreach (var asset in assetRows.Where(asset => selectedAssets.Contains(asset.Status.Asset.AssetId)))
             ModLibraryAssetsGrid.SelectedItems.Add(asset);
-        ModLibraryConflictsGrid.ItemsSource = ArkiveModConflictResolver.Resolve(_arkiveModLibraryManifest.Mods)
+        ModLibraryConflictsGrid.ItemsSource = ResolveModLibrary(_arkiveModLibraryManifest)
             .ConflictsFor(row.Entry.ModId).Select(conflict => new ModConflictRow(conflict)).ToArray();
         var manifest = row.Entry.Manifest;
         ModDetailsNameTextBox.Text = manifest.Name;
@@ -731,9 +746,14 @@ public partial class MainWindow : Window
         var rows = SelectedModRows();
         var several = rows.Length > 1;
         var enabled = ModLibraryIdle && row is not null;
+        ModMenuHeading.Header = several ? $"{rows.Length:N0} SELECTED" : row?.DisplayName.ToUpperInvariant();
         ModLibraryRowEnableItem.Header = several
             ? $"{(rows.Any(item => !item.Enabled) ? "Enable" : "Disable")} {rows.Length:N0} mods"
             : row?.Enabled == true ? "Disable" : "Enable";
+        ModLibraryRowDisableItem.Visibility = several && rows.Any(item => !item.Enabled) && rows.Any(item => item.Enabled)
+            ? Visibility.Visible : Visibility.Collapsed;
+        ModLibraryRowDisableItem.Header = $"Disable {rows.Length:N0} mods";
+        ModLibraryRowDisableItem.IsEnabled = enabled;
         ModLibraryRowPriorityItem.IsEnabled = ModLibraryRowEnableItem.IsEnabled = ModLibraryRowPriorityUpItem.IsEnabled =
             ModLibraryRowPriorityDownItem.IsEnabled = enabled;
         ModLibraryRowRenameItem.IsEnabled = ModLibraryRowAuthorItem.IsEnabled = enabled && !row!.Status.FileMissing;
@@ -836,7 +856,7 @@ public partial class MainWindow : Window
     {
         if (ModLibraryGrid.SelectedItem is not ModLibraryRow row) return;
         var priority = Math.Max(
-            ArkiveModConflictResolver.Resolve(_arkiveModLibraryManifest.Mods).PriorityToWinAll(row.Entry.ModId),
+            ResolveModLibrary(_arkiveModLibraryManifest).PriorityToWinAll(row.Entry.ModId),
             GameDataResolution.PriorityToWinAll(_arkiveModLibraryManifest.Mods, row.Entry.ModId));
         if (priority <= row.Priority)
         {
@@ -1135,7 +1155,7 @@ public partial class MainWindow : Window
             {
                 await OpenModForAuthoringAsync(row.Entry.ModId, prepare: false);
                 await LoadAuthoringAssetsAsync();
-                var workingRows = AuthoringAssetsGrid.Items.OfType<AuthoringAssetRow>().ToArray();
+                var workingRows = AllWorkingAssets.ToArray();
                 await RemoveAuthoringAssetsAsync(assets.Select(asset =>
                     workingRows.FirstOrDefault(working => working.AssetId == asset.Status.Asset.AssetId) ??
                     new AuthoringAssetRow(asset.DisplayName, asset.Kind, asset.Package, asset.ObjectName,

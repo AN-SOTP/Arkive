@@ -95,6 +95,10 @@ internal static class UpdateSmokeTests
         Assert(ArkiveRuntimePaths.ResolveDataRoot(null, app, "project", data, "current") == Path.Combine(data, "Arkive"), "installed data used the application folder");
         Assert(ArkiveRuntimePaths.ResolveDataRoot(fixtureDirectory, app, null, data, "current") == fixtureDirectory, "explicit existing data root was ignored");
         Assert(ArkiveRuntimePaths.ResolveDataRoot(null, fixtureDirectory, fixtureDirectory, data, "current") == fixtureDirectory, "source checkout compatibility changed");
+        var preview = Directory.CreateDirectory(Path.Combine(fixtureDirectory, "preview-app")).FullName;
+        File.WriteAllText(Path.Combine(preview, ArkiveRuntimePaths.LocalDataMarker), "");
+        Assert(ArkiveRuntimePaths.ResolveDataRoot(null, preview, "project", data, "current") == Path.Combine(data, "Arkive"), "preview ignored local data opt-in");
+        Assert(ArkiveRuntimePaths.ResolveDataRoot(fixtureDirectory, preview, null, data, "current") == fixtureDirectory, "preview ignored explicit data root");
     }
 
     private static void TestUpdateDownloadCleanup()

@@ -1,0 +1,962 @@
+using System.Collections.Concurrent;
+using System.IO;
+using System.Numerics;
+using System.Text.Json;
+using Arkive.Core.Particles;
+using Arkive.Core.Viewer;
+using Arkive.Core.Viewer.Shaders;
+using Vortice.D3DCompiler;
+using Vortice.Direct3D;
+using Vortice.Direct3D11;
+using Vortice.DXGI;
+using Vortice.Mathematics;
+
+namespace Arkive.App;
+
+public sealed class NativeSceneSource(string json, string directory) : IDisposable
+{
+    public string Json { get; } = json;
+    public string Directory { get; } = directory;
+    private NativeParticleRenderer? _idle;
+    private bool _disposed;
+
+    internal NativeParticleRenderer? Take(ShaderCacheIndex? index, string root, NativeArena? arena)
+    {
+        var renderer = _idle;
+        _idle = null;
+        if (renderer == null || renderer.Matches(index, root, arena)) return renderer;
+        renderer.Dispose();
+        return null;
+    }
+
+    internal void Return(NativeParticleRenderer renderer)
+    {
+        if (_disposed || _idle != null) renderer.Dispose();
+        else _idle = renderer;
+    }
+
+    public void Dispose()
+    {
+        _disposed = true;
+        _idle?.Dispose();
+        _idle = null;
+    }
+}
+internal sealed class NativeSceneException(string message, Exception inner) : Exception(message, inner);
+
+public sealed partial class NativeParticleRenderer
+{
+    private sealed partial class Pass
+    {
+        private const string SceneShader = """
+            cbuffer Pose : register(b0) {
+                row_major float4x4 model, bindPose;
+            };
+            Buffer<float4> joints : register(t8);
+            cbuffer Frame : register(b1) {
+                row_major float4x4 viewProjection, inverseVP;
+                float4 eye;
+                float4 bg;
+                float4 viewport;
+                float4 lights[64];
+                float4 sun;
+                float4 sunColour;
+                float4 zoneAmbient, zoneFog, zoneFogColour, oppositeFog, cue;
+            };
+            struct Vertex {
+                float3 pos : POSITION;
+                float3 n : NORMAL;
+                float4 t : TANGENT;
+                float4 uv : TEXCOORD0;
+                float4 uv2 : TEXCOORD1;
+                float4 colour : COLOR0;
+                float4 indices : BLENDINDICES;
+                float4 weights : BLENDWEIGHT;
+            };
+            cbuffer Export : register(b7) { float4 bakeTile; };
+            float4 projectVertex(Vertex i, float4 w) {
+                return bakeTile.z > 0 ? float4((i.uv.xy + bakeTile.xy)*2-1,.5,1) : mul(w,viewProjection);
+            }
+            void skin(Vertex i, out float4 w, out float3 n, out float3 t) {
+                float4x4 bones = 0;
+                [unroll] for (int j=0; j<4; j++) {
+                    uint k = (uint)i.indices[j] * 4;
+                    bones += float4x4(joints[k], joints[k+1], joints[k+2], joints[k+3]) * i.weights[j];
+                }
+                float4x4 transform = mul(mul(bindPose, bones), model);
+                w = mul(float4(i.pos,1), transform);
+                float3x3 a = (float3x3)transform;
+                float3x3 cofactor = float3x3(cross(a[1],a[2]),cross(a[2],a[0]),cross(a[0],a[1]));
+                n = normalize(mul(i.n,cofactor) * (dot(a[0],cofactor[0]) < 0 ? -1 : 1));
+                t = mul(i.t.xyz, a);
+                t = normalize(t-n*dot(n,t));
+            }
+            struct Flat { float4 pos : SV_Position; float4 c : COLOR; };
+            Flat Overlay(float3 p : POSITION, float4 c : COLOR) {
+                Flat o;
+                o.pos = mul(float4(p,1),viewProjection);
+                o.c = c;
+                return o;
+            }
+            float4 Paint(Flat p) : SV_Target { return p.c; }
+            float4 Quad(uint id : SV_VertexID) : SV_Position {
+                return float4(float2((id<<1)&2,id&2)*float2(2,-2)+float2(-1,1),0,1);
+            }
+            Texture2D emission : register(t0);
+            Texture2D surface : register(t1);
+            Texture2D albedo : register(t2);
+            Texture2D depth : register(t3);
+            Texture2D environment : register(t4);
+            Texture2D backdrop : register(t5);
+            Texture2D bakedPosition : register(t24);
+            SamplerState filtered : register(s0);
+            cbuffer ShadowFrame : register(b5) { row_major float4x4 lightProjection; };
+            Texture2D<float> shadowDepth : register(t15);
+            SamplerComparisonState shadowFilter : register(s2);
+            float visibility(float3 world, float3 n) {
+                float3 p = mul(float4(world+n*.035,1),lightProjection).xyz;
+                float edge = max(abs(p.x),abs(p.y));
+                if (edge>=1 || p.z<=0 || p.z>=1) return 1;
+                float2 uv = p.xy*float2(.5,-.5)+.5;
+                float bias = .00025+.00055*(1-saturate(dot(n,sun.xyz)));
+                float lit = 0;
+                [unroll] for (int y=-1; y<=1; ++y)
+                    [unroll] for (int x=-1; x<=1; ++x)
+                        lit += shadowDepth.SampleCmpLevelZero(shadowFilter,uv,p.z-bias,int2(x,y));
+                return lerp(lit/9,1,smoothstep(.90,1,edge));
+            }
+            // Three r160 PMREM: 256px faces, then smaller levels and six extra roughness bands.
+            float3 radiance(Texture2D atlas, float3 d, float level) {
+                float3 a = abs(d);
+                float2 uv;
+                float face, lower;
+                if (a.y >= max(a.x,a.z)) {
+                    uv = float2(-d.x, d.y > 0 ? -d.z : d.z) / max(a.y,1e-7);
+                    face = 1; lower = d.y < 0;
+                } else if (a.x > a.z) {
+                    uv = float2(d.x > 0 ? d.z : -d.z, d.y) / a.x;
+                    face = 0; lower = d.x < 0;
+                } else {
+                    uv = float2(d.z > 0 ? -d.x : d.x, d.y) / a.z;
+                    face = 2; lower = d.z < 0;
+                }
+                float size = exp2(max(4,level));
+                float2 tile = float2(face,lower)*size + float2(48*max(0,4-level),1024-4*size);
+                return atlas.SampleLevel(filtered, (tile + 1 + (uv*.5+.5)*(size-2)) / float2(768,1024), 0).rgb;
+            }
+            float3 probe(Texture2D atlas, float3 dir, float r) {
+                float mip = r >= .8 ? 3-5*r : r >= .4 ? 5-7.5*r :
+                            r >= .21 ? 2+(.4-r)/.095 : min(8,-2*log2(max(.001,1.16*r)));
+                float level = floor(mip);
+                return lerp(radiance(atlas,dir,level),radiance(atlas,dir,min(8,level+1)),frac(mip));
+            }
+            float3 decode(float2 oct) {
+                float2 xy = oct * 2 - 1;
+                float3 n = float3(xy, 1 - abs(xy.x) - abs(xy.y));
+                n.xy -= sign(xy)*saturate(-n.z);
+                return normalize(n);
+            }
+            float3 envSpecular(float3 f0, float r, float nv) {
+                float4 c = r*float4(-1,-.0275,-.572,.022)+float4(1,.0425,1.04,-.04);
+                float a = min(c.x*c.x,exp2(-9.28*nv))*c.x+c.y;
+                float2 ab = float2(-1.04,1.04)*a+c.zw;
+                float3 singleBounce = saturate(f0*ab.x+ab.y*saturate(50*f0.g));
+                float lost = saturate(1-ab.x-ab.y);
+                float3 average = f0+(1-f0)/21;
+                return saturate(singleBounce / max(.001,1-lost*average));
+            }
+            float filteredRoughness(float r, float3 n) {
+                float3 dx = ddx(n), dy = ddy(n);
+                return sqrt(saturate(r*r+min(.08,.125*(dot(dx,dx)+dot(dy,dy)))));
+            }
+            float3 direct(float3 base, float rough, float metal, float3 n, float3 v, float3 light, float specular = .5) {
+                float3 l = normalize(light);
+                float3 h = normalize(v+l);
+                float nh = saturate(dot(n,h)), nl = saturate(dot(n,l)), nv = saturate(dot(n,v));
+                float a = max(.005,rough*rough), a2=a*a;
+                float x = nh*nh*(a2-1)+1;
+                float d = a2/max(1e-6,x*x);
+                float k = (rough+1)*(rough+1)/8;
+                float vis = 1/(4*lerp(nv,1,k)*lerp(nl,1,k));
+                float3 f = lerp(.08*specular,base,metal);
+                f += (1-f)*pow(1-saturate(dot(h,v)),5);
+                return ((1-metal)*base*(1-f)+d*vis*f)*nl/3.14159;
+            }
+            float3 particleLighting(float3 pos, float3 base, float r, float metal, float3 n, float3 v, float specular = .5) {
+                float3 sum = 0;
+                for (int j=0; j<(int)viewport.z; j++) {
+                    float4 light = lights[j*2];
+                    float3 dir = light.xyz-pos;
+                    float d2 = dot(dir,dir);
+                    if (d2 < 1e-8 || d2 >= light.w*light.w || dot(n,dir) <= 0) continue;
+                    float attenuation = 1-d2/(light.w*light.w);
+                    float4 colour = lights[j*2+1];
+                    float falloff = colour.w == 2 ? attenuation * attenuation : pow(attenuation, max(.001, colour.w));
+                    sum += colour.rgb * falloff * direct(base,r,metal,n,v,dir,specular);
+                }
+                return sum;
+            }
+            struct MapLight { float4 position, colour, axis, cone; };
+            cbuffer MapLights : register(b3) { float4 lightCount; MapLight lamps[32]; };
+            float3 mapLighting(float3 pos, float3 base, float r, float metal, float3 n, float3 v, uint channels, float specular = .5) {
+                float3 sum = 0;
+                [loop] for (int i=0; i<(int)lightCount.x; i++) {
+                    MapLight lamp = lamps[i];
+                    if ((asuint(lamp.cone.z) & channels) == 0) continue;
+                    float3 l = -lamp.axis.xyz;
+                    float intensity = 1;
+                    if (lamp.position.w > 0) {
+                        float3 delta = lamp.position.xyz-pos;
+                        float d2 = dot(delta,delta);
+                        float range = 1-d2*lamp.position.w;
+                        if (range<=0 || d2<1e-8) continue;
+                        l = delta*rsqrt(d2);
+                        intensity = pow(range,lamp.colour.w);
+                        if (lamp.cone.y > 0) {
+                            float spot = saturate((dot(l,-lamp.axis.xyz)-lamp.cone.x)*lamp.cone.y);
+                            intensity *= spot*spot;
+                        }
+                    }
+                    if (intensity>0 && dot(n,l)>0)
+                        sum += direct(base,r,metal,n,v,l,specular)*lamp.colour.rgb*intensity;
+                }
+                return sum;
+            }
+            float3 fogColour(float3 ray) {
+                float toward = smoothstep(oppositeFog.w-.15,oppositeFog.w+.15,dot(ray,sun.xyz));
+                return lerp(oppositeFog.rgb,zoneFogColour.rgb,toward);
+            }
+            float3 fogged(float3 lit, float3 world) {
+                float3 delta = world-eye.xyz;
+                float dist = max(.0001,length(delta));
+                float travel = max(0,dist-zoneFog.z);
+                float start = eye.y + delta.y*(1-travel/dist);
+                float slope = max(0,zoneFog.y)*.05;
+                float a = clamp((zoneFogColour.w-start)*slope,-15,10);
+                float b = clamp((zoneFogColour.w-world.y)*slope,-15,10);
+                float density = abs(b-a)<.001 ? exp(a) : (exp(b)-exp(a))/(b-a);
+                float amount = min(1-exp(-zoneFog.x*.003*travel*density),zoneFog.w);
+                return lerp(lit,fogColour(delta/dist),saturate(amount));
+            }
+            float4 Shade(float4 p : SV_Position, out float z : SV_Depth) : SV_Target {
+                int3 at = int3(p.xy,0);
+                float2 ndc = p.xy * viewport.xy * float2(2,-2) + float2(-1,1);
+                z = depth.Load(at).x;
+                float4 wp = mul(float4(ndc,z,1),inverseVP);
+                float3 pos = bakeTile.z > 0 ? bakedPosition.Load(at).xyz : wp.xyz / wp.w;
+                float3 v = normalize(eye.xyz-pos);
+                if (z >= 1) {
+                    if (eye.w < 0) return 0;
+                    float3 c = bg.rgb;
+                    if (zoneAmbient.w > 0 && sun.w == 1) {
+                        float3 horizon = probe(environment,-v,.18);
+                        float height = saturate(-v.y);
+                        float3 skyLight = lerp(fogColour(-v),zoneAmbient.rgb*3.14159,sqrt(height));
+                        float scatter = pow(saturate(dot(-v,sun.xyz)),16);
+                        float3 sky = any(horizon) ? horizon : skyLight;
+                        return float4(fogged(sky+sunColour.rgb*scatter*.025,eye.xyz-v*800),1);
+                    }
+                    if (sun.w == 1) c = probe(environment,-v,sunColour.w);
+                    if (sun.w == 2) c = probe(backdrop,-v,sunColour.w);
+                    float dist = (eye.y-bg.w)/v.y;
+                    if (dist>0 && zoneAmbient.w == 0) {
+                        pos = eye.xyz - v*dist;
+                        float4 clip = mul(float4(pos,1),viewProjection);
+                        if (clip.z > 0 && clip.z < clip.w) z = clip.z/clip.w;
+                    }
+                    return float4(c,1);
+                }
+                float4 m = surface.Load(at);
+                if (eye.w > 1) {
+                    int channel = int(eye.w)-2;
+                    float4 output = channel < 4 ? emission.Load(at) : channel < 8 ? m : albedo.Load(at);
+                    return float4(saturate(output[channel % 4]).xxx,1);
+                }
+                float3 n = decode(m.xy).xzy;
+                float3 base = max(0, albedo.Load(at).rgb);
+                float r = filteredRoughness(clamp(m.z,.04,1),n), metal = saturate(m.w);
+                float3 lit = base;
+                if (viewport.w != 2) {
+                    float3 ambient = radiance(environment,n,-2);
+                    if (zoneAmbient.w > 0) {
+                        float3 indirect = ambient+zoneAmbient.rgb*(.725+.275*n.y);
+                        ambient = max(0,lerp(zoneAmbient.rgb*.725,indirect,bg.w))*sunColour.w;
+                    }
+                    if (viewport.w != 3) ambient += lerp(float3(.051,.051,.065),1,.5+.5*n.y)*1.2/3.14159;
+                    float3 reflected = normalize(lerp(reflect(-v,n), n, r*r));
+                    float3 f0 = lerp(.04,base,metal);
+                    float3 fresnel = envSpecular(f0,r,saturate(dot(n,v)));
+                    lit = base*(1-metal)*(1-fresnel)*ambient + particleLighting(pos,base,r,metal,n,v);
+                    lit += probe(environment,reflected,r)*fresnel;
+                    if (viewport.w == 1) lit += direct(base,r,metal,n,v,v)*2.6;
+                    else {
+                        float shadow = zoneAmbient.w > 0 && any(sunColour.rgb) ? visibility(pos,n) : 1;
+                        lit += direct(base,r,metal,n,v,sun.xyz)*sunColour.rgb*shadow;
+                    }
+                    if (zoneAmbient.w > 0) lit += mapLighting(pos,base,r,metal,n,v,6u);
+                    if (viewport.w == 0) {
+                        lit += direct(base,r,metal,n,v,float3(-4,1,2))*float3(.59,.65,.8);
+                        lit += direct(base,r,metal,n,v,float3(0,3,-4));
+                    }
+                }
+                float3 glow = max(0,emission.Load(at).rgb);
+                if (cue.a > 0) {
+                    float rim = 1 - saturate(abs(dot(n,v)));
+                    float edge = max(max(depth.Load(at, int2(-1,0)).x, depth.Load(at, int2(1,0)).x),
+                                     max(depth.Load(at, int2(0,-1)).x, depth.Load(at, int2(0,1)).x)) >= 1 ? 1 : 0;
+                    float highlight = max(edge,rim*rim);
+                    glow += lerp(cue.rgb,1,.24*highlight) * cue.a * (.42 + 3.5*highlight);
+                }
+                if (zoneAmbient.w > 0) return float4(fogged(lit+glow,pos),1);
+                return float4(lit+glow,1);
+            }
+            float4 ShadeLayer(float4 p : SV_Position, out float z : SV_Depth) : SV_Target {
+                float opacity = saturate(abs(emission.Load(int3(p.xy,0)).w));
+                clip(depth.Load(int3(p.xy,0)).x < 1 ? 1 : -1);
+                return float4(Shade(p,z).rgb,opacity);
+            }
+            """;
+
+        private readonly List<IDisposable> _sceneResources = [], _geometry = [], _sceneTargets = [];
+        private readonly Dictionary<string, ID3D11VertexShader> _skinShaders = [];
+        private readonly Dictionary<(int Slot, int Mode), Surface> _materials = [];
+        private int _flags;
+        private ID3D11Buffer? _gameProjection;
+        private ID3D11Buffer? _sceneLighting;
+        private ID3D11DepthStencilState? _onTop;
+        private ModelViewerMaterial[]? _slots;
+        private ID3D11Buffer[] _streams = [];
+        private Section[] _sections = [];
+        private ID3D11VertexShader? _quad, _overlay;
+        private ID3D11PixelShader? _paint, _shade, _layer;
+        private ID3D11DepthStencilView? _layerView;
+        private ID3D11ShaderResourceView? _layerInput;
+        private ID3D11Texture2D? _layerDepth;
+        private ID3D11InputLayout? _layout, _flatLayout;
+        private ID3D11RenderTargetView? _sceneView;
+        private ID3D11RenderTargetView[] _gbuffer = [];
+        private ID3D11ShaderResourceView[] _inputs = [];
+        private ID3D11ShaderResourceView? _environment, _sky;
+        private ID3D11SamplerState? _filtered;
+        private ID3D11BlendState? _alpha, _noEmission;
+        private ID3D11DepthStencilState? _always;
+        private sealed record Section(int Stream, int Slot, ID3D11Buffer Indices, uint Count, float[] Samples);
+        private sealed record Surface(ModelViewerMaterial? Info, ID3D11VertexShader Vertex, ID3D11PixelShader Pixel,
+            IReadOnlyDictionary<uint, uint[]> Slots, bool Transparent, int PassFlag, Preview? Preview = null)
+        {
+            public bool Deferred => Preview != null || Info?.GameShader?.AlbedoOutput == 3;
+            public uint? GlossSlot { get; init; }
+            public Vector4[]? Hair { get; init; }
+        }
+        private T Keep<T>(T resource) where T : IDisposable
+        {
+            _sceneResources.Add(resource);
+            return resource;
+        }
+
+        private void ReleaseSceneTargets()
+        {
+            foreach (var resource in _sceneTargets) resource.Dispose();
+            _sceneTargets.Clear();
+            _sceneView = null;
+        }
+
+        private void PrepareMaterials()
+        {
+            if (source == null) throw new InvalidDataException("Missing model.");
+            if (_slots == null)
+            {
+                using var json = JsonDocument.Parse(source.Json);
+                _slots = json.RootElement.GetProperty("materials").Deserialize<ModelViewerMaterial[]>(ModelViewerSceneService.JsonOptions)!;
+                byte[] Compile(string entry, string type = "ps_5_0") =>
+                    NativeShaders.Compile(SceneShader, entry, type);
+                _quad = Keep(device.CreateVertexShader(Compile("Quad", "vs_5_0")));
+                _filtered = Keep(device.CreateSamplerState(SamplerDescription.LinearClamp));
+                var flat = Compile("Overlay", "vs_5_0");
+                _overlay = Keep(device.CreateVertexShader(flat));
+                _flatLayout = Keep(device.CreateInputLayout([
+                    new("POSITION", 0, Format.R32G32B32_Float, 0, 0),
+                    new("COLOR", 0, Format.R32G32B32A32_Float, 12, 0)], flat));
+                _paint = Keep(device.CreatePixelShader(Compile("Paint")));
+                _shade = Keep(device.CreatePixelShader(Compile("Shade")));
+                _layer = Keep(device.CreatePixelShader(Compile("ShadeLayer")));
+                _alpha = Keep(device.CreateBlendState(BlendDescription.NonPremultiplied));
+                // Suppress the base pass's own lighting without discarding opacity or leaving glow from a previous surface.
+                var noEmission = BlendDescription.Opaque;
+                noEmission.IndependentBlendEnable = true;
+                var zeroRgb = new BlendDescription(Blend.Zero, Blend.Zero, Blend.One, Blend.Zero);
+                noEmission.RenderTarget[0] = zeroRgb.RenderTarget[0];
+                _noEmission = Keep(device.CreateBlendState(noEmission));
+                var always = DepthStencilDescription.Default;
+                always.DepthFunc = ComparisonFunction.Always;
+                _always = Keep(device.CreateDepthStencilState(always));
+            }
+        }
+
+        private void PrepareScene()
+        {
+            PrepareMaterials();
+            if (_sceneView != null) return;
+            var outputs = new ID3D11RenderTargetView[4];
+            var inputs = new ID3D11ShaderResourceView[3];
+            for (var i = 0; i < 3; i++)
+            {
+                using var tex = device.CreateTexture2D(Hdr, _width, _height, mipLevels: 1,
+                    bindFlags: BindFlags.ShaderResource | BindFlags.RenderTarget);
+                var slot = i == 0 ? 0 : i + 1;
+                _sceneTargets.Add(outputs[slot] = device.CreateRenderTargetView(tex));
+                _sceneTargets.Add(inputs[i] = device.CreateShaderResourceView(tex));
+            }
+            _gbuffer = outputs;
+            _inputs = inputs;
+            _sceneTargets.Add(_sceneView = device.CreateRenderTargetView(_colour!));
+            _sceneTargets.Add(_layerDepth = device.CreateTexture2D(Format.R32_Typeless, _width, _height, mipLevels: 1,
+                bindFlags: BindFlags.DepthStencil | BindFlags.ShaderResource));
+            _sceneTargets.Add(_layerView = device.CreateDepthStencilView(_layerDepth,
+                new DepthStencilViewDescription(DepthStencilViewDimension.Texture2D, Format.D32_Float)));
+            _sceneTargets.Add(_layerInput = device.CreateShaderResourceView(_layerDepth,
+                new ShaderResourceViewDescription(ShaderResourceViewDimension.Texture2D, Format.R32_Float, 0, 1)));
+        }
+
+        private Surface Resolve(int slot)
+        {
+            var shading = _flags & 7;
+            if (_materials.TryGetValue((slot, shading), out var cached)) return cached;
+            var info = _slots!.ElementAtOrDefault(slot);
+            if (shading != 0 || info?.GameShader is not { } plan || index?.ReadShader(plan.ShaderId) is not { } bytes ||
+                DxbcStageSignature.Read(bytes, false) is not { } inputs)
+                return _materials[(slot, shading)] = PreviewSurface(info, slot, shading);
+            var key = string.Join(",", inputs.Select(p => $"{p.Name}{p.Index}:{p.Mask}"));
+            if (!_skinShaders.TryGetValue(key, out var vertex))
+            {
+                var fields = new List<string>();
+                var assign = new List<string>();
+                foreach (var p in inputs)
+                {
+                    if (p.Name.StartsWith("SV_", StringComparison.Ordinal)) continue;
+                    var semantic = p.Name + p.Index;
+                    var value = semantic switch
+                    {
+                        "TEXCOORD10" => "float4(t.xzy,0)",
+                        "TEXCOORD11" => "float4(n.xzy,-i.t.w)",
+                        "TEXCOORD0" => "i.uv",
+                        "TEXCOORD1" => "i.uv2",
+                        "TEXCOORD4" => "float4(0,0,0,1)",
+                        "TEXCOORD5" => "float4(w.xzy*100,1)",
+                        "TEXCOORD6" => "float4(dot(v,t),dot(v,cross(n,t))*i.t.w,dot(v,n),0)",
+                        "TEXCOORD7" => "float4(v.xzy,0)",
+                        "COLOR0" => "i.colour",
+                        "COLOR1" => "float4(0,0,0,0)",
+                        _ => throw new InvalidDataException("Unsupported scene input " + semantic)
+                    };
+                    fields.Add($"float4 f{p.Register} : {semantic};");
+                    assign.Add($"o.f{p.Register} = {value};");
+                }
+                var vs = SceneShader + "\nstruct Result { " + string.Join(" ", fields) + """
+                     float4 pos : SV_Position; };
+                    Result VS(Vertex i) {
+                        float4 w; float3 n,t;
+                        skin(i,w,n,t);
+                        float3 v = (eye.xyz-w.xyz)*100;
+                        Result o;
+                        o.pos = projectVertex(i,w);
+                    """ + string.Join(" ", assign) + " return o; }";
+                var code = Compiler.Compile(vs, "VS", "NativeSkin", "vs_5_0", ShaderFlags.OptimizationLevel0).ToArray();
+                if (DxbcStageSignature.Read(code, true) is not { } signature || !DxbcStageSignature.Covers(signature, inputs))
+                    throw new InvalidDataException($"Unsupported vertex signature for {info.Name}.");
+                _skinShaders[key] = vertex = Keep(device.CreateVertexShader(code));
+                EnsureLayout(code);
+            }
+            var assembly = DxbcDisassembler.Disassemble(bytes);
+            var flag = -1;
+            if (plan.MaterialMap.Contains("AutoSorting", StringComparison.OrdinalIgnoreCase))
+            {
+                var match = System.Text.RegularExpressions.Regex.Match(assembly, @"eq r\d+\.\w+, cb0\[(\d+)\]\.([xyzw])\2{3}, l\(0(?:\.0+)?\)");
+                if (match.Success) flag = int.Parse(match.Groups[1].Value) * 4 + "xyzw".IndexOf(match.Groups[2].Value, StringComparison.Ordinal);
+            }
+            var mode = info.BlendMode.ToLowerInvariant();
+            var forward = mode is "blend_additive" or "blend_alphacomposite" or "blend_modulate" or "blend_modulateandadd";
+            var transparent = mode.Contains("translucent", StringComparison.Ordinal) || forward;
+            var slots = DxbcGlslTranslator.SamplerSlots(assembly);
+            // Older cached plans omit the engine LUT. A zero read poisons even the independent emissive term.
+            if (DxbcGlslTranslator.EnvironmentBrdfSlot(assembly) is int brdf && !plan.Samplers.ContainsKey($"ark_gt{brdf}") &&
+                plan.Defaults?.ContainsKey(brdf) != true)
+            {
+                var defaults = plan.Defaults?.ToDictionary() ?? [];
+                defaults[brdf] = TextureDefault.NeutralBrdf;
+                info = info with { GameShader = plan with { Defaults = defaults } };
+            }
+            return _materials[(slot, shading)] = new(info, vertex, Keep(device.CreatePixelShader(bytes)),
+                slots, transparent, flag) { GlossSlot = GlossSlot(info, slots.Keys), Hair = HairLighting(info) };
+        }
+
+        private void Upload(NativeSceneFrame scene)
+        {
+            foreach (var item in _geometry) item.Dispose();
+            _geometry.Clear();
+            ID3D11Buffer UploadBuffer<T>(T[] data, BindFlags flags) where T : unmanaged
+            {
+                var buffer = device.CreateBuffer<T>(data, flags);
+                _geometry.Add(buffer);
+                return buffer;
+            }
+            _streams = scene.Streams.Select(data => UploadBuffer(data, BindFlags.VertexBuffer)).ToArray();
+            _sections = scene.Sections.Select(s =>
+            {
+                var count = Math.Min(32, s.Indices.Length);
+                var samples = new float[count * 30];
+                for (int i = 0; i < count; i++)
+                    Array.Copy(scene.Streams[s.Stream], s.Indices[i * s.Indices.Length / count] * 30, samples, i * 30, 30);
+                return new Section(s.Stream, s.Slot, UploadBuffer(s.Indices, BindFlags.IndexBuffer), (uint)s.Indices.Length, samples);
+            }).ToArray();
+        }
+
+        private static float SectionDepth(Section section, NativePose pose, Matrix4x4 view)
+        {
+            var matrices = System.Runtime.InteropServices.MemoryMarshal.Cast<float, Matrix4x4>(pose.Transform);
+            var bones = System.Runtime.InteropServices.MemoryMarshal.Cast<float, Matrix4x4>(pose.Bones);
+            var transform = matrices[0] * view;
+            var data = section.Samples;
+            float z = 0;
+            for (int i = 0; i < data.Length; i += 30)
+            {
+                var point = new Vector3(data[i], data[i + 1], data[i + 2]);
+                if (!bones.IsEmpty)
+                {
+                    var bind = Vector3.Transform(point, matrices[1]);
+                    point = Vector3.Zero;
+                    for (int j = 0; j < 4; j++)
+                    {
+                        var bone = (int)data[i + 22 + j];
+                        if ((uint)bone < bones.Length) point += Vector3.Transform(bind, bones[bone]) * data[i + 26 + j];
+                    }
+                }
+                z += Vector3.Transform(point, transform).Z;
+            }
+            return data.Length == 0 ? 0 : z / (data.Length / 30);
+        }
+
+        private void PrepareTextures(NativeSceneFrame scene, CancellationToken token, Action? prepareArena = null)
+        {
+            _flags = scene.Lighting.Flags;
+            PrepareMaterials();
+            var pending = new HashSet<(string Path, bool Srgb)>();
+            for (int i = 0; i < scene.Sections.Length; i++)
+            {
+                if (scene.Poses[i] == null) continue;
+                var material = Resolve(scene.Sections[i].Slot);
+                if (material.Preview != null) continue;
+                var plan = material.Info!.GameShader!;
+                foreach (var slot in material.Slots.Keys)
+                {
+                    var name = "ark_gt" + slot;
+                    if (!plan.Samplers.TryGetValue(name, out var path)) continue;
+                    var sampling = plan.Sampling?.GetValueOrDefault(name);
+                    var srgb = sampling != null && TexturePropertyProbe.SamplesSrgb(sampling);
+                    var relative = Uri.UnescapeDataString(path);
+                    if (!_textures.ContainsKey(("model:" + relative, srgb))) pending.Add((relative, srgb));
+                }
+            }
+            if (pending.Count == 0)
+            {
+                prepareArena?.Invoke();
+                return;
+            }
+            using var stop = CancellationTokenSource.CreateLinkedTokenSource(token);
+            using var ready = new BlockingCollection<((string Path, bool Srgb) Key, ImageData Image)>(6);
+            var options = new ParallelOptions
+            {
+                MaxDegreeOfParallelism = Math.Clamp(Environment.ProcessorCount / 2, 1, 4),
+                CancellationToken = stop.Token
+            };
+            var decode = Task.Run(() =>
+            {
+                try
+                {
+                    Parallel.ForEach(pending, options, key =>
+                    {
+                        if (Decode(key.Path, true, 2048) is { } image)
+                            ready.Add((("model:" + key.Path, key.Srgb), image), stop.Token);
+                    });
+                }
+                finally { ready.CompleteAdding(); }
+            });
+            try
+            {
+                prepareArena?.Invoke();
+                foreach (var (key, image) in ready.GetConsumingEnumerable(token))
+                    UploadTexture(key, image);
+            }
+            finally
+            {
+                stop.Cancel();
+                try { decode.GetAwaiter().GetResult(); }
+                catch (OperationCanceledException) when (stop.IsCancellationRequested) { }
+            }
+            token.ThrowIfCancellationRequested();
+        }
+
+        private void UpdateMap(ref ID3D11ShaderResourceView? view, NativeProbe? probe)
+        {
+            if (probe == null) return;
+            using var map = device.CreateTexture2D(Hdr, NativeLighting.Width, NativeLighting.Height, mipLevels: 1,
+                bindFlags: BindFlags.ShaderResource | BindFlags.RenderTarget);
+            FilterEnvironment(probe, map);
+            var next = device.CreateShaderResourceView(map);
+            view?.Dispose();
+            view = next;
+        }
+
+        private void DrawSolidEmitters(NativeParticleFrame frame, ParticleEditorAssets assets,
+            HashSet<NativeParticleGroup>? solids, CancellationToken token, ID3D11Buffer? camera = null)
+        {
+            foreach (var group in frame.Groups)
+            {
+                if (!group.Mesh || assets.Textures.GetValueOrDefault(group.Material)?.Shader is not { } material ||
+                    !(material.BlendMode.Equals("blend_masked", StringComparison.OrdinalIgnoreCase) ||
+                      material.BlendMode.Equals("blend_opaque", StringComparison.OrdinalIgnoreCase)) ||
+                    !material.Factories.TryGetValue(group.Factory, out var id) ||
+                    !material.Shaders.TryGetValue(id, out var shader) || !shader.WritesSurface ||
+                    shader.Samplers.Values.Any(ParticleShaderPlanner.IsSceneTexture)) continue;
+                token.ThrowIfCancellationRequested();
+                // The surface normal must be in the same world space as the character, not particle view space.
+                camera ??= Buffer(frame.ViewConstants(true), BindFlags.ConstantBuffer, 17);
+                if (DrawGroup(group, frame, assets, Matrix4x4.CreateScale(100) * NativeParticleFrame.UnrealAxes, camera, camera) == null)
+                    solids?.Add(group);
+            }
+        }
+
+        private void DrawScene(NativeParticleFrame frame, NativeSceneFrame scene, ParticleEditorAssets assets,
+            HashSet<NativeParticleGroup> solids, CancellationToken token)
+        {
+            PrepareScene();
+            if (scene.Streams.Length > 0) Upload(scene);
+            _flags = scene.Lighting.Flags;
+            if (scene.Poses.Length != _sections.Length) throw new InvalidDataException("Missing model geometry.");
+            if (scene.Streams.Length > 0) PrepareTextures(scene, token);
+            var view = NativeParticleFrame.Matrix(frame.View);
+            var projection = NativeParticleFrame.Matrix(frame.Projection);
+            projection.M33 = (projection.M33 - 1) / 2;
+            projection.M43 *= 0.5f;
+            var vp = view * projection;
+            if (!Matrix4x4.Invert(vp, out var inverse) || !Matrix4x4.Invert(view, out var cam))
+                throw new InvalidDataException("Invalid native scene camera.");
+            var light = scene.Lighting;
+            UpdateMap(ref _environment, light.Environment);
+            UpdateMap(ref _sky, light.Sky);
+            if (_environment == null && scene.Poses.Length > 0 || light.Background == 2 && _sky == null)
+                throw new InvalidDataException("Missing native environment map.");
+            var values = new Vector4[82];
+            var matrices = System.Runtime.InteropServices.MemoryMarshal.Cast<Vector4, Matrix4x4>(values.AsSpan(0, 8));
+            matrices[0] = vp;
+            matrices[1] = inverse;
+            values[8] = new(cam.Translation, frame.Output == NativeOutput.Transparent ? -1 : 1 + light.Channel);
+            values[9] = new(scene.Background[0], scene.Background[1], scene.Background[2], scene.Ground - 0.005f);
+            values[10] = new(1f / _width, 1f / _height, scene.Lights.Length / 8, light.Mode);
+            scene.Lights.CopyTo(System.Runtime.InteropServices.MemoryMarshal.Cast<Vector4, float>(values.AsSpan(11)));
+            values[75] = new(light.Sun[0], light.Sun[1], light.Sun[2], light.Background);
+            values[76] = new(light.Colour[0], light.Colour[1], light.Colour[2], light.Blur);
+            if (scene.Overlays.FirstOrDefault(o => o.Kind == 3)?.Vertices is { Length: 4 } flash)
+                values[81] = new Vector4(flash);
+            if (arena != null)
+            {
+                if (arena.FullMap) UpdateMapView(arena, light.Map, token);
+                PrepareArena(arena, values, token);
+            }
+            if ((_flags & 7) is 3 or 4) values[10].W = 2;
+            _poseViews.Clear();
+            _gameProjection = scene.Poses.Length == 0 ? null : Buffer(frame.ViewConstants(true), BindFlags.ConstantBuffer, 18);
+            if (frame.Baking)
+            {
+                _bakeConstants = Buffer(values, BindFlags.ConstantBuffer, 20);
+                return;
+            }
+            DrawShadows(scene, values, frame, assets, token);
+            var constants = _sceneLighting = Buffer(values, BindFlags.ConstantBuffer, 20);
+            context.VSSetConstantBuffer(1, constants);
+            context.RSSetViewport(0, 0, _width, _height);
+            context.ClearDepthStencilView(_depthView!, DepthStencilClearFlags.Depth, 1, 0);
+            foreach (var target in _gbuffer)
+                if (target != null) context.ClearRenderTargetView(target, new Color4(0, 0, 0, 0));
+            context.OMSetRenderTargets(_gbuffer, _depthView);
+            context.IASetPrimitiveTopology(PrimitiveTopology.TriangleList);
+            DrawSections(scene, SurfacePass.Opaque);
+            DrawSolidEmitters(frame, assets, solids, token);
+            context.VSSetConstantBuffer(1, constants);
+            context.OMSetBlendState(null);
+            ShadeScene(constants);
+            if (arena != null) DrawArena(constants, vp);
+            var layers = _layers;
+            layers.Clear();
+            _forwardLayers.Clear();
+            for (int i = 0; i < _sections.Length; i++)
+            {
+                if (scene.Poses[i] is not { } pose || Resolve(_sections[i].Slot) is not { Transparent: true } material) continue;
+                var list = material.Deferred ? layers : _forwardLayers;
+                list.Add((SectionDepth(_sections[i], pose, view), i));
+            }
+            layers.Sort();
+            _forwardLayers.Sort();
+            int next = 0;
+            void DrawForward(float until)
+            {
+                if (next >= _forwardLayers.Count || _forwardLayers[next].Depth > until) return;
+                context.OMSetDepthStencilState(_depthState ??= device.CreateDepthStencilState(DepthStencilDescription.DepthRead));
+                while (next < _forwardLayers.Count && _forwardLayers[next].Depth <= until)
+                    DrawSections(scene, SurfacePass.Emissive, _forwardLayers[next++].Index);
+            }
+            foreach (var layer in layers)
+            {
+                DrawForward(layer.Depth);
+                context.OMSetRenderTargets(_gbuffer, _layerView);
+                context.ClearDepthStencilView(_layerView!, DepthStencilClearFlags.Depth, 1, 0);
+                context.OMSetDepthStencilState(null);
+                context.OMSetBlendState(null);
+                foreach (var target in _gbuffer)
+                    if (target != null) context.ClearRenderTargetView(target, new Color4(0, 0, 0, 0));
+                DrawSections(scene, SurfacePass.Layer, layer.Index);
+                ShadeScene(constants, Resolve(_sections[layer.Index].Slot).Info?.BlendMode ?? "blend_translucent");
+            }
+            DrawForward(float.PositiveInfinity);
+            context.OMSetDepthStencilState(_depthState ??= device.CreateDepthStencilState(DepthStencilDescription.DepthRead));
+            DrawOverlays(scene);
+            context.ClearState();
+            context.CopyResource(_sampled!, _depth!);
+        }
+
+        private void ShadeScene(ID3D11Buffer constants, string? mode = null)
+        {
+            bool layer = mode != null;
+            BindShadows();
+            if (_mapLights != null) context.PSSetConstantBuffer(3, _mapLights);
+            context.OMSetRenderTargets(_sceneView!, _depthView);
+            if (!layer) context.CopyResource(_sampled!, _depth!);
+            context.OMSetDepthStencilState(layer ? _depthState ??= device.CreateDepthStencilState(DepthStencilDescription.DepthRead) : _always);
+            if (layer) context.OMSetBlendState(BlendFor(mode!));
+            context.RSSetState(_raster ??= device.CreateRasterizerState(RasterizerDescription.CullNone));
+            context.IASetInputLayout(null);
+            context.VSSetShader(_quad);
+            context.PSSetShader(layer ? _layer : _shade);
+            context.PSSetConstantBuffer(1, constants);
+            for (uint i = 0; i < 3; i++) context.PSSetShaderResource(i, _inputs[i]);
+            context.PSSetShaderResource(3, layer ? _layerInput! : _textures[(ParticleShaderPlanner.SceneDepth, false)]);
+            if (_environment != null) context.PSSetShaderResource(4, _environment);
+            if (_sky != null) context.PSSetShaderResource(5, _sky);
+            context.PSSetSampler(0, _filtered!);
+            context.Draw(3, 0);
+            context.PSUnsetShaderResources(0, 16);
+        }
+
+        private void DrawOverlays(NativeSceneFrame scene)
+        {
+            context.IASetInputLayout(_flatLayout);
+            context.VSSetShader(_overlay);
+            context.RSSetState(_raster);
+            foreach (var overlay in scene.Overlays)
+            {
+                if (overlay.Kind == 3 || overlay.Vertices.Length == 0) continue;
+                context.PSSetShader(_paint);
+                context.OMSetBlendState(_alpha);
+                context.OMSetDepthStencilState(overlay.Kind == 4
+                    ? _onTop ??= Keep(device.CreateDepthStencilState(DepthStencilDescription.None)) : _depthState);
+                context.IASetPrimitiveTopology(overlay.Kind switch { 1 or 4 => PrimitiveTopology.LineList, 2 => PrimitiveTopology.LineStrip, _ => PrimitiveTopology.TriangleList });
+                context.IASetVertexBuffer(0, Buffer(overlay.Vertices, BindFlags.VertexBuffer), 28);
+                context.Draw((uint)overlay.Vertices.Length / 7, 0);
+            }
+        }
+
+        private readonly Dictionary<ID3D11Buffer, ID3D11ShaderResourceView> _bones = [];
+        private readonly Dictionary<float[], ID3D11ShaderResourceView> _poseViews = [];
+        private readonly List<(float Depth, int Index)> _layers = [];
+        private readonly List<(float Depth, int Index)> _forwardLayers = [];
+        private static readonly float[] Identity = [1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1];
+        private enum SurfacePass { Opaque, Layer, Emissive, Bake, Coverage }
+
+        private void DrawSections(NativeSceneFrame scene, SurfacePass pass, int only = -1)
+        {
+            var baking = pass is SurfacePass.Bake or SurfacePass.Coverage;
+            int end = only < 0 ? scene.Poses.Length : only + 1;
+            for (int i = Math.Max(0, only); i < end; i++)
+            {
+                if (scene.Poses[i] is not { } pose) continue;
+                var section = _sections[i];
+                var material = Resolve(section.Slot);
+                var translucent = baking ? material.Transparent : pass != SurfacePass.Opaque;
+                if (!baking && translucent != material.Transparent && (translucent || material.PassFlag < 0)) continue;
+                if (!baking && translucent && material.Deferred != (pass == SurfacePass.Layer)) continue;
+                if (pass == SurfacePass.Coverage) context.OMSetBlendState(null);
+                else if (pass == SurfacePass.Emissive) context.OMSetBlendState(BlendFor(material.Info!.BlendMode));
+                else context.OMSetBlendState(material.Preview == null && material.Info?.GameShader is
+                    { AlbedoOutput: 3, Unlit: false, EmitsSceneColour: false } ? _noEmission : null);
+                context.VSSetConstantBuffer(0, Buffer(pose.Transform, BindFlags.ConstantBuffer, 21));
+                var bones = pose.Bones.Length > 0 ? pose.Bones : Identity;
+                if (!_poseViews.TryGetValue(bones, out var view))
+                {
+                    var joints = Buffer(bones, BindFlags.ShaderResource, (uint)_poseViews.Count);
+                    if (!_bones.TryGetValue(joints, out view))
+                        _bones[joints] = view = Keep(device.CreateShaderResourceView(joints,
+                            new ShaderResourceViewDescription(ShaderResourceViewDimension.Buffer, Format.R32G32B32A32_Float,
+                                0, joints.Description.ByteWidth / 16)));
+                    _poseViews.Add(bones, view);
+                }
+                context.VSSetShaderResource(8, view);
+                context.PSUnsetConstantBuffers(0, 14);
+                context.PSUnsetShaderResources(0, 16);
+                context.PSUnsetSamplers(0, 16);
+                if (pass != SurfacePass.Coverage)
+                {
+                    if (material.Preview is { } preview) BindPreview(preview);
+                    else BindGame(material, pose, translucent);
+                }
+                var twoSided = baking || material.Info?.TwoSided == true || (_flags & 16) != 0 || (_flags & 7) >= 3;
+                context.RSSetState(ModelRaster(twoSided));
+                context.IASetInputLayout(_layout);
+                context.IASetVertexBuffer(0, _streams[section.Stream], 120);
+                context.IASetIndexBuffer(section.Indices, Format.R32_UInt, 0);
+                context.VSSetShader(pass == SurfacePass.Coverage ? _coverageVertex : material.Vertex);
+                context.PSSetShader(pass == SurfacePass.Coverage ? _coveragePixel : material.Pixel);
+                context.DrawIndexed(section.Count, 0, 0);
+                if (pass != SurfacePass.Coverage && (material.GlossSlot != null || (!baking && material.Hair != null)))
+                    DrawGloss(material, section.Count, baking);
+            }
+        }
+
+        private ID3D11BlendState? _glossWrite;
+        private ID3D11BlendState? _hairWrite;
+        private ID3D11PixelShader? _hairShader;
+        private ID3D11DepthStencilState? _glossDepth;
+        private ID3D11VertexShader? _glossVertex;
+        private readonly Dictionary<(uint Texture, uint Sampler), ID3D11PixelShader> _glossShaders = [];
+
+        private static Vector4[]? HairLighting(ModelViewerMaterial info)
+        {
+            if (info.GameShader is not { WritesSurface: true, Unlit: false, EmitsSceneColour: false } ||
+                !info.RootMaterial.Contains("hair", StringComparison.OrdinalIgnoreCase) ||
+                !info.Scalars.TryGetValue("specular_power", out var power) ||
+                !info.Vectors.TryGetValue("rimlight_color", out var rim) || rim.Length < 3) return null;
+            return [new Vector4(rim[0], rim[1], rim[2], info.Scalars.GetValueOrDefault("rimlight_power", 2)),
+                new Vector4(power, info.Scalars.GetValueOrDefault("specular_intensity", 1),
+                    info.Scalars.GetValueOrDefault("subspecular_power", power), info.Scalars.GetValueOrDefault("subspecular_intensity"))];
+        }
+
+        private void DrawGloss(Surface material, uint count, bool baking)
+        {
+            if (_glossVertex == null)
+            {
+                var sourceCode = SceneShader + PreviewInput + PreviewVertex;
+                _glossVertex = Keep(device.CreateVertexShader(Compiler.Compile(sourceCode, "PreviewVS", "NativeGloss",
+                    "vs_5_0", ShaderFlags.OptimizationLevel0).ToArray()));
+                var depth = DepthStencilDescription.DepthRead;
+                depth.DepthFunc = ComparisonFunction.Equal;
+                _glossDepth = Keep(device.CreateDepthStencilState(depth));
+                var blend = BlendDescription.Opaque;
+                blend.IndependentBlendEnable = true;
+                for (int i = 0; i < 4; i++)
+                    blend.RenderTarget[i].RenderTargetWriteMask = i == 2 ? ColorWriteEnable.Blue : ColorWriteEnable.None;
+                _glossWrite = Keep(device.CreateBlendState(blend));
+                blend.RenderTarget[2].RenderTargetWriteMask = ColorWriteEnable.None;
+                blend.RenderTarget[0].RenderTargetWriteMask = ColorWriteEnable.Red | ColorWriteEnable.Green | ColorWriteEnable.Blue;
+                _hairWrite = Keep(device.CreateBlendState(blend));
+            }
+            ID3D11PixelShader? shader;
+            if (!baking && material.Hair is { } hair)
+            {
+                // Reconstruct the two strand highlights separately from the engine's unavailable lighting buffers.
+                _hairShader ??= Keep(device.CreatePixelShader(NativeShaders.Compile(SceneShader + PreviewInput + """
+                    cbuffer Hair : register(b2) { float4 rim, spec; };
+                    float4 Strands(Input i) : SV_Target {
+                        float2 ndc = i.pos.xy * viewport.xy * float2(2,-2) + float2(-1,1);
+                        float4 world = mul(float4(ndc,i.pos.z,1),inverseVP);
+                        float3 v = normalize(eye.xyz-world.xyz/world.w);
+                        float3 n = normalize(i.n);
+                        float3 strand = normalize(cross(n,i.tangent.xyz))*i.tangent.w;
+                        float3 l = viewport.w == 1 ? v : sun.xyz;
+                        float3 halfDir = normalize(v+l);
+                        float2 d = float2(dot(normalize(strand+.08*n),halfDir),dot(normalize(strand-.18*n),halfDir));
+                        float2 lobes = pow(saturate(1-d*d),max(1,spec.xz)*.5);
+                        float3 light = sunColour.rgb * saturate(dot(n,l)) * dot(lobes,spec.yw) * .12;
+                        light += rim.rgb * pow(saturate(1-abs(dot(n,v))),max(.1,rim.a));
+                        return float4(viewport.w == 2 || eye.w > 1 ? 0 : light,0);
+                    }
+                    """, "Strands", "ps_5_0")));
+                shader = _hairShader;
+                context.PSSetConstantBuffer(1, _sceneLighting!);
+                context.PSSetConstantBuffer(2, Buffer(hair, BindFlags.ConstantBuffer, 22));
+            }
+            else if (material.GlossSlot is not uint slot || material.Slots[slot] is not [var sampler, ..]) return;
+            else if (!_glossShaders.TryGetValue((slot, sampler), out shader))
+            {
+                var code = PreviewInput + $$"""
+                    Texture2D spec : register(t{{slot}});
+                    SamplerState filterSpec : register(s{{sampler}});
+                    float4 Gloss(Input i) : SV_Target2 {
+                        return float4(0,0,1-spec.Sample(filterSpec,i.uv.xy).a,0);
+                    }
+                    """;
+                _glossShaders[(slot, sampler)] = shader = Keep(device.CreatePixelShader(NativeShaders.Compile(code, "Gloss", "ps_5_0")));
+            }
+            context.VSSetShader(_glossVertex);
+            context.PSSetShader(shader);
+            context.OMSetDepthStencilState(_glossDepth);
+            context.OMSetBlendState(shader == _hairShader ? _hairWrite : _glossWrite);
+            context.DrawIndexed(count, 0, 0);
+            context.OMSetDepthStencilState(baking ? _always : null);
+            context.OMSetBlendState(null);
+        }
+
+        private static uint? GlossSlot(ModelViewerMaterial info, IEnumerable<uint> textures)
+        {
+            // Older specular/gloss shaders bake reflections into o0, but write a constant (1,0) for the deferred surface.
+            if (info.GameShader is not { WritesSurface: true, Unlit: false } plan ||
+                !plan.Function.Contains("ark_o2.zw = (uvec4(0u, 0u, 1065353216u, 0u)).zw;", StringComparison.Ordinal) ||
+                !info.TextureUrls.TryGetValue("texture_specular", out var path) ||
+                !plan.Inputs.Any(i => i.Semantic == "TEXCOORD" && i.Index == 0)) return null;
+            foreach (uint slot in textures)
+            {
+                var name = "ark_gt" + slot;
+                if (plan.Samplers.GetValueOrDefault(name) == path && plan.Sampling?.GetValueOrDefault(name)?.Format == "pf_dxt5")
+                    return slot;
+            }
+            return null;
+        }
+
+        private void BindGame(Surface material, NativePose pose, bool translucent)
+        {
+            var plan = material.Info!.GameShader!;
+            foreach (var (key, data) in plan.ConstantBuffers)
+            {
+                var slot = uint.Parse(key.AsSpan(6));
+                var cb = slot == 0 ? pose.Constants : data;
+                if (slot >= 14 || cb.Length != data.Length) throw new InvalidDataException("Invalid model constants.");
+                if (slot == 1 && cb.Length == 16 && _gameProjection != null)
+                {
+                    context.PSSetConstantBuffer(1, _gameProjection);
+                    continue;
+                }
+                if (slot == 2 && cb.Length >= 4 && plan.ConstantBuffers.GetValueOrDefault("ark_cb1")?.Length == 16)
+                {
+                    cb = (float[])data.Clone();
+                    cb[0] = cb[2] = cb[3] = .5f;
+                    cb[1] = -.5f;
+                }
+                if (slot == 0 && (uint)material.PassFlag < cb.Length) cb[material.PassFlag] = translucent ? 0 : 1;
+                context.PSSetConstantBuffer(slot, Buffer(cb, BindFlags.ConstantBuffer, 24 + slot));
+            }
+            BindDefaults(plan.Defaults, material.Slots);
+            foreach (var (slot, registers) in material.Slots)
+            {
+                var name = "ark_gt" + slot;
+                if (!plan.Samplers.TryGetValue(name, out var path)) continue;
+                var sampling = plan.Sampling?.GetValueOrDefault(name);
+                var texture = Texture(Uri.UnescapeDataString(path), sampling != null && TexturePropertyProbe.SamplesSrgb(sampling), true);
+                if (texture == null) throw new InvalidDataException($"Missing texture for {material.Info.Name}.");
+                var desc = SamplerDescription.LinearWrap;
+                desc.AddressU = Address(sampling?.AddressX);
+                desc.AddressV = Address(sampling?.AddressY);
+                if (!_samplers.TryGetValue(desc, out var sampler)) _samplers[desc] = sampler = device.CreateSamplerState(desc);
+                foreach (var register in registers) context.PSSetSampler(register, sampler);
+                context.PSSetShaderResource(slot, texture);
+            }
+        }
+    }
+}

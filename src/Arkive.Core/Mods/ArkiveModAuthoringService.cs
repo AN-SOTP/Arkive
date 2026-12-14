@@ -598,8 +598,23 @@ public sealed class ArkiveModAuthoringService
         ArkiveModLocalEdit edit,
         ArkiveModAssetBinding binding,
         CancellationToken cancellationToken = default) =>
-        await PortableContentSha256Async(edit, cancellationToken).ConfigureAwait(false) is { } content &&
-        !content.Equals(binding.PackedContentSha256, StringComparison.OrdinalIgnoreCase);
+        IsModified(await PortableContentSha256Async(edit, cancellationToken).ConfigureAwait(false), binding);
+
+    internal static bool IsModified(string? content, ArkiveModAssetBinding binding) =>
+        content is not null && !content.Equals(binding.PackedContentSha256, StringComparison.OrdinalIgnoreCase);
+
+    internal static async Task<(string? Portable, string? Build)> StatusHashesAsync(
+        ArkiveModLocalEdit edit, bool includeBuild, CancellationToken cancellationToken)
+    {
+        var portable = await PortableContentSha256Async(edit, cancellationToken).ConfigureAwait(false);
+        if (!includeBuild) return (portable, null);
+        // Both hashes for these two edits describe the same in-memory patch list. Keep separate
+        // checks for file-backed edits and the two independently stored fields on indexed edits.
+        var build = edit.Entry is Particles.ParticleEffectEditEntry or Physics.PhysicsAssetEditEntry
+            ? portable
+            : await ArkiveModEditSnapshot.GetBuildContentSha256Async(edit, cancellationToken).ConfigureAwait(false);
+        return (portable, build);
+    }
 
     internal static async Task<string?> PortableContentSha256Async(
         ArkiveModLocalEdit edit,

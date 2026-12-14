@@ -82,6 +82,9 @@ public sealed record BossProjectileHit(float Delay, BossHit Hit)
 /// <param name="Delayed">Whether timers delay its hits.</param>
 public sealed record BossProjectile(long Id, string Kind, IReadOnlyList<BossProjectileHit> Hits, bool Delayed)
 {
+    [JsonIgnore]
+    public IReadOnlyList<ProjectileEffect> Effects { get; init; } = [];
+
     /// <summary>How fast it flies, in game units a second; null when the file does not say where Arkive looks.</summary>
     public float? Speed { get; init; }
 
@@ -99,6 +102,9 @@ public sealed record BossProjectile(long Id, string Kind, IReadOnlyList<BossProj
 /// <param name="Duration">Seconds it lasts, for warnings and windows.</param>
 public sealed record BossAttackEvent(string Kind, float Start, float Duration)
 {
+    [JsonIgnore]
+    public IReadOnlyList<PlacedEffect> Effects { get; init; } = [];
+
     public BossHit? Hit { get; init; }
 
     /// <summary>The projectile a projectile event starts. In JSON the event gives its id and the projectiles are listed once, apart.</summary>
@@ -148,6 +154,8 @@ public sealed record BossAttackEvent(string Kind, float Start, float Duration)
 /// <param name="Anim">The animation it plays (Att_Battle_3_01).</param>
 public sealed record BossAttackStage(int Index, string Name, float Duration, string? Anim, IReadOnlyList<BossAttackEvent> Events)
 {
+    public float VisualEnd { get; init; }
+
     /// <summary>The stage's move to another stage (the game gives a stage one at most); null when the attack ends with this stage.</summary>
     [JsonIgnore]
     public BossAttackEvent? Exit => Events.Where(item => item.Kind == "move").OrderBy(item => item.Start).FirstOrDefault();
@@ -163,6 +171,8 @@ public sealed record BossAttackStage(int Index, string Name, float Duration, str
 /// <param name="Number">The attack's number when the name gives one.</param>
 public sealed record BossAttack(int Id, string Name, string Title, int? Number, IReadOnlyList<BossAttackStage> Stages)
 {
+    public IReadOnlyList<int> VariantStarts { get; init; } = [0];
+
     public int HitCount => Stages.Sum(stage => stage.Events.Count(item => item.Kind is "hit" or "projectile"));
 
     /// <summary>The hits with an area the boss deals itself, each of which either has a ground warning or has not.</summary>

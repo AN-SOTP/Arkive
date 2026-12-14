@@ -3,6 +3,8 @@ namespace Arkive.Core.Viewer.Shaders;
 public sealed record GameShaderInput(int Register, string Semantic, int Index);
 
 /// <summary>A material's own compiled pixel shader, translated and bound for the preview.</summary>
+public enum TextureDefault { Transparent, FlatNormal, Black, White, NeutralBrdf }
+
 public sealed record GameShaderPlan(
     string MaterialMap,
     string MaterialId,
@@ -23,12 +25,19 @@ public sealed record GameShaderPlan(
 {
     /// <summary>
     /// How fast each ark_cb0 value changes per second of game time, for the material's time-driven values (panning,
-    /// scrolling, pulsing) that change at a steady rate; null when none does. Others stay at time zero.
+    /// scrolling) that change at a steady rate; null when none does.
     /// </summary>
     public float[]? TimeRates { get; init; }
+    public IReadOnlyList<UniformAnimation>? Animations { get; init; }
+    public IReadOnlyDictionary<string, TextureSamplingInfo>? Sampling { get; init; }
+    public IReadOnlyDictionary<int, TextureDefault>? Defaults { get; init; }
 
     /// <summary>The first ark_cb0 register the material's own parameters use; those before it are the engine's.</summary>
     public int FirstParameterRegister { get; init; }
+    public int? MeshDynamicRegister { get; init; }
+    public int? RimIntensitySlot { get; init; }
+    public int? EmissiveIntensitySlot { get; init; }
+    public bool ZeroOffset { get; init; }
 }
 
 /// <summary>Finds, translates and binds the game's base-pass pixel shader for one material instance.</summary>
@@ -48,37 +57,39 @@ public static class GameShaderMaterial
     /// What an unset texture parameter reads: empty make-up and decal masks (their alpha weights the colour),
     /// a flat normal, and white for colour, occlusion and other multipliers.
     /// </summary>
-    private static string NeutralTexture(string parameter, bool customization)
+    private static TextureDefault NeutralTexture(string parameter, bool customization)
     {
-        if (customization) return "vec4(0.0)";
-        if (parameter.Contains("normal", StringComparison.OrdinalIgnoreCase)) return "vec4(0.5, 0.5, 1.0, 1.0)";
+        if (customization) return TextureDefault.Transparent;
+        if (parameter.Contains("normal", StringComparison.OrdinalIgnoreCase)) return TextureDefault.FlatNormal;
         if (parameter.Contains("mask", StringComparison.OrdinalIgnoreCase) || parameter.Contains("emissive", StringComparison.OrdinalIgnoreCase) ||
             parameter.Contains("fx", StringComparison.OrdinalIgnoreCase) || parameter.Contains("pan", StringComparison.OrdinalIgnoreCase))
-            return "vec4(0.0, 0.0, 0.0, 1.0)";
-        return "vec4(1.0)";
+            return TextureDefault.Black;
+        return TextureDefault.White;
     }
 
     private static readonly System.Text.RegularExpressions.Regex UnlitAlbedo = new(
         @"ark_o3\.xyz = \(floatBitsToUint\(ark_cb2\[\d+\]\)", System.Text.RegularExpressions.RegexOptions.CultureInvariant);
+
+    internal static bool IsUnlit(string function) => UnlitAlbedo.IsMatch(function);
 
     /// <param name="materialBytes">
     /// Export bytes of a material by name (null when unavailable). The instance and then its parents are
     /// searched for the static parameters of the compiled permutation they use.
     /// </param>
     /// <param name="textureUrl">Resolves an exported texture name to a scene URL (null when it was not exported).</param>
-    /// <param name="textureSrgb">Whether the game samples a texture with sRGB decoding.</param>
+    /// <param name="sampling">The cooked sampling settings of each bound texture.</param>
     public static GameShaderPlan? Build(
         ShaderCacheIndex index,
         MaterialInstanceDescription material,
         Func<string, byte[]?> materialBytes,
         Func<string, string?> textureUrl,
-        Func<string, bool> textureSrgb,
+        Func<string, TextureSamplingInfo> sampling,
         out string? failure,
         string? pixelShaderId = null)
     {
         var notes = new List<string>();
         if (SelectMap(index, material, materialBytes, notes, out var exactVariant, out failure) is not { } map) return null;
-        return Build(index, map, pixelShaderId ?? map.BasePassPixelShaderId, exactVariant, notes, material, textureUrl, textureSrgb, out failure);
+        return Build(index, map, pixelShaderId ?? map.BasePassPixelShaderId, exactVariant, notes, material, textureUrl, sampling, out failure);
     }
 
     /// <summary>
@@ -144,9 +155,9 @@ public static class GameShaderMaterial
         IReadOnlyList<string> mapNotes,
         MaterialInstanceDescription material,
         Func<string, string?> textureUrl,
-        Func<string, bool> textureSrgb,
+        Func<string, TextureSamplingInfo> sampling,
         out string? failure,
-        Func<int, string?>? engineTexture = null)
+        Func<bool, string?>? sceneTexture = null)
     {
         failure = null;
         var notes = mapNotes.ToList();
@@ -176,7 +187,7 @@ public static class GameShaderMaterial
         // Each 2D texture expression is bound to the t# slot the shader record names (or, when that is
         // unknown, to the slot matching its position).
         var slotTextures = new Dictionary<int, string>();
-        var neutralSlots = new Dictionary<int, string>();
+        var neutralSlots = new Dictionary<int, TextureDefault>();
         var slotParameters = new Dictionary<int, (string? Parameter, bool Customization)>();
         for (var expression = 0; expression < expressions.Textures.Count; expression++)
         {
@@ -203,7 +214,7 @@ public static class GameShaderMaterial
                 name = only[0];
             // The engine's "null" texture is transparent black; its exported PNG has lost the alpha, which as a
             // decal mask would paint the whole region (Beatrice's face turned white).
-            if (string.Equals(name, "null", StringComparison.OrdinalIgnoreCase)) neutralSlots[slot] = "vec4(0.0)";
+            if (string.Equals(name, "null", StringComparison.OrdinalIgnoreCase)) neutralSlots[slot] = TextureDefault.Transparent;
             else if (!string.IsNullOrWhiteSpace(name))
             {
                 slotTextures[slot] = name;
@@ -223,19 +234,53 @@ public static class GameShaderMaterial
                 neutralSlots[slot] = NeutralTexture(parameter, owner.Customization);
         }
 
+        var settings = new Dictionary<string, TextureSamplingInfo>(StringComparer.Ordinal);
+        foreach (var (slot, name) in slotTextures)
+            if (samplers.ContainsKey($"ark_gt{slot}")) settings[$"ark_gt{slot}"] = sampling(name);
+
         DxbcTranslation translation;
+        var zeroOffset = false;
         try
         {
-            // A slot the material does not bind is the engine's (the scene's depth for soft particles); the caller
-            // can supply it.
-            bool Engine(int slot) => engineTexture?.Invoke(slot) is not null && !slotTextures.ContainsKey(slot) && !neutralSlots.ContainsKey(slot);
+            var assembly = DxbcDisassembler.Disassemble(dxbc);
+            var screen = sceneTexture is not null && assembly.Contains("cb2[0]", StringComparison.Ordinal);
+            var colours = screen ? DxbcGlslTranslator.ColourSamples(assembly) : [];
+            var depth = screen && assembly.Contains("cb2[1]", StringComparison.Ordinal);
+            if (depth && map.DistortionPixels?.Values.Contains(pixelShaderId) == true)
+            {
+                zeroOffset = DxbcGlslTranslator.DiscardsZeroOffset(assembly);
+                // The offset pass reads depth after the material textures. Parameter-free variants
+                // have no binding arrays, so a speculative texture binding must not shadow depth.
+                var slots = DxbcGlslTranslator.SamplerSlots(assembly);
+                var depthSlots = slots.Where(pair => pair.Value.Contains(0u)).Select(pair => (int)pair.Key).ToArray();
+                if (depthSlots is [var depthSlot])
+                {
+                    slotTextures.Remove(depthSlot);
+                    neutralSlots.Remove(depthSlot);
+                    settings.Remove($"ark_gt{depthSlot}");
+                    foreach (var name in samplers.Keys.Where(name => !slots.ContainsKey(uint.Parse(name.AsSpan(6)))).ToArray())
+                        samplers.Remove(name);
+                }
+            }
+            string? Scene(int slot) => screen && !slotTextures.ContainsKey(slot) && !neutralSlots.ContainsKey(slot) &&
+                (colours.Contains(slot) || depth) ? sceneTexture!(colours.Contains(slot)) : null;
+            if (!screen && DxbcGlslTranslator.EnvironmentBrdfSlot(assembly) is int brdf && !samplers.ContainsKey($"ark_gt{brdf}"))
+                neutralSlots.TryAdd(brdf, TextureDefault.NeutralBrdf);
             translation = DxbcGlslTranslator.Translate(
-                DxbcDisassembler.Disassemble(dxbc),
-                slot => samplers.ContainsKey($"ark_gt{slot}") || Engine(slot),
-                slot => slotTextures.TryGetValue(slot, out var name) && textureSrgb(name),
-                neutralSlots.GetValueOrDefault);
-            foreach (var slot in translation.Textures2D.Where(Engine))
-                samplers[$"ark_gt{slot}"] = engineTexture!(slot)!;
+                assembly,
+                slot => samplers.ContainsKey($"ark_gt{slot}") || Scene(slot) is not null,
+                slot => settings.TryGetValue($"ark_gt{slot}", out var info) ? TexturePropertyProbe.SamplesSrgb(info)
+                    : colours.Contains(slot) && Scene(slot) is not null,
+                slot => !neutralSlots.TryGetValue(slot, out var value) ? null : value switch
+                {
+                    TextureDefault.FlatNormal => "vec4(0.5, 0.5, 1.0, 1.0)",
+                    TextureDefault.Black => "vec4(0.0, 0.0, 0.0, 1.0)",
+                    TextureDefault.White => "vec4(1.0)",
+                    TextureDefault.NeutralBrdf => "vec4(0.0, 1.0, 0.0, 1.0)",
+                    _ => "vec4(0.0)"
+                });
+            foreach (var slot in translation.Textures2D)
+                if (Scene(slot) is { } reference) samplers[$"ark_gt{slot}"] = reference;
         }
         catch (Exception exception) when (exception is DxbcTranslationException or InvalidDataException or DllNotFoundException)
         {
@@ -276,6 +321,28 @@ public static class GameShaderMaterial
             return values;
         }
         var cb0 = Constants(0);
+        int? ParameterSlot(string name)
+        {
+            if (!exactBindings) return null;
+            for (var k = 0; k < expressions.Scalars.Count && k / 4 < bindings.ScalarRegisters.Count; k++)
+            {
+                if (expressions.Scalars[k] is not UniformScalarParameter scalar ||
+                    !scalar.Name.Equals(name, StringComparison.OrdinalIgnoreCase)) continue;
+                var slot = bindings.ScalarRegisters[k / 4] * 4 + k % 4;
+                if ((uint)slot < cb0.Length) return slot;
+            }
+            return null;
+        }
+        var animations = new List<UniformAnimation>();
+        void Animate(UniformExpression expression, int slot, int width)
+        {
+            if (slot < 0 || slot + width > cb0.Length || !UniformAnimation.UsesTime(expression)) return;
+            animations.Add(new UniformAnimation(slot, width, UniformAnimation.Bind(expression, Vector, Scalar)));
+        }
+        for (var k = 0; k < Math.Min(expressions.Vectors.Count, bindings.VectorRegisters.Count); k++)
+            Animate(expressions.Vectors[k], bindings.VectorRegisters[k] * 4, 4);
+        for (var k = 0; k < expressions.Scalars.Count && k / 4 < bindings.ScalarRegisters.Count; k++)
+            Animate(expressions.Scalars[k], bindings.ScalarRegisters[k / 4] * 4 + k % 4, 1);
         // Values that grow steadily with time (the same step from 0 to 1 s as from 1 to 2 s) are animated by the page.
         var (one, two) = (Constants(1), Constants(2));
         float[]? rates = null;
@@ -303,7 +370,8 @@ public static class GameShaderMaterial
         // Translucent shaders scale their opacity by engine constants held in the registers before the material's
         // own parameters (1 while the object is fully faded in), so those are set to 1.
         var translucent = material.BlendMode.Contains("Translucent", StringComparison.OrdinalIgnoreCase) ||
-                          material.BlendMode.Contains("Additive", StringComparison.OrdinalIgnoreCase);
+                          material.BlendMode.Contains("Additive", StringComparison.OrdinalIgnoreCase) ||
+                          material.BlendMode.Contains("AlphaComposite", StringComparison.OrdinalIgnoreCase);
         var firstParameter = bindings.VectorRegisters.Concat(bindings.ScalarRegisters).Where(register => register >= 0)
             .DefaultIfEmpty(cb0.Length / 4).Min();
         if (translucent)
@@ -311,7 +379,7 @@ public static class GameShaderMaterial
 
         // Effect shaders write only the per-object tint to the albedo target; their colour is the scene colour
         // they emit (o0), with its alpha as opacity.
-        var unlit = UnlitAlbedo.IsMatch(translation.Function);
+        var unlit = IsUnlit(translation.Function);
         if (unlit) notes.Add("Effect material: shown as the light it emits.");
         var albedo = translation.Outputs.Contains(3) && !unlit ? 3 : 0;
         return new GameShaderPlan(
@@ -334,7 +402,17 @@ public static class GameShaderMaterial
             albedo == 3 && translation.Outputs.Contains(2))
         {
             TimeRates = rates,
+            ZeroOffset = zeroOffset,
+            Animations = animations.Count > 0 ? animations : null,
+            Sampling = settings,
+            Defaults = neutralSlots.Count > 0 ? neutralSlots : null,
             FirstParameterRegister = firstParameter,
+            RimIntensitySlot = ParameterSlot("rimlight_intensity"),
+            EmissiveIntensitySlot = ParameterSlot("emissive_intensity"),
+            MeshDynamicRegister = expressions.Vectors.Zip(bindings.VectorRegisters)
+                .Where(pair => pair.Second >= 0 && pair.First is UniformVectorParameter vector &&
+                    vector.Name.Equals("MeshEmitterDynamicParameter", StringComparison.OrdinalIgnoreCase))
+                .Select(pair => (int?)pair.Second).FirstOrDefault(),
         };
     }
 }

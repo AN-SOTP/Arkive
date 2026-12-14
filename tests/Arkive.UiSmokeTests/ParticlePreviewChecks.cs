@@ -1,0 +1,481 @@
+using System.IO;
+using System.Numerics;
+using System.Text.Json;
+using System.Windows;
+using Arkive.App;
+using Arkive.Core.Archives;
+using Arkive.Core.Particles;
+using Arkive.Core.Skills;
+using Arkive.Core.Viewer;
+using Arkive.Core.Viewer.Shaders;
+using Microsoft.Web.WebView2.Core;
+using Microsoft.Web.WebView2.Wpf;
+using Vortice.Direct3D;
+using Vortice.Direct3D11;
+using Vortice.DXGI;
+
+internal static class ParticlePreviewChecks
+{
+    private static void CheckStudioBloom()
+    {
+        D3D11.D3D11CreateDevice(IntPtr.Zero, DriverType.Warp, DeviceCreationFlags.None, [FeatureLevel.Level_11_0],
+            out var device, out _, out var context).CheckError();
+        using (device)
+        using (context)
+        using (var compositor = new NativeSceneCompositor(device, context))
+        {
+            const int size = 32, centre = 16 * size + 16;
+            using var scene = device.CreateTexture2D(Format.R32G32B32A32_Float, size, size, mipLevels: 1, bindFlags: BindFlags.ShaderResource);
+            using var view = device.CreateShaderResourceView(scene);
+            using var effects = device.CreateTexture2D(Format.R32G32B32A32_Float, size, size, mipLevels: 1, bindFlags: BindFlags.ShaderResource);
+            var pixels = new byte[size * size * 4];
+            var model = Enumerable.Repeat(Vector4.UnitW, size * size).ToArray();
+            var overlay = new Vector4[model.Length];
+            int Halo(float blue, float cover, bool studio)
+            {
+                model[centre] = new(0, 0, blue, 1);
+                overlay[centre] = new(0, 0, 0, cover);
+                context.UpdateSubresource(model, scene, 0, size * 16);
+                context.UpdateSubresource(overlay, effects, 0, size * 16);
+                compositor.Draw(effects, view, size, size, pixels, null, null, null, null, 0, -1, false, studio);
+                return pixels[(centre + 1) * 4 + 2];
+            }
+            Program.Check(Halo(8, 0, true) > 0 && Halo(.1f, 0, true) == 0 && Halo(8, 1, true) == 0 && Halo(8, 0, false) == 0,
+                "Studio bloom must include visible HDR model highlights only.");
+        }
+    }
+
+    private static void CheckMeshSections()
+    {
+        static ParticleTableModel Constant(float v) => new([v, v, v], 1, 1, 1, 0, null);
+        var emitter = new ParticleEmitterModel(1, "split", true, "stone", "slab",
+        [
+            new("particlemodulerequired", "required", new Dictionary<string, object> { ["emitterloops"] = 1 }),
+            new("particlemodulespawn", "spawn", new Dictionary<string, object>
+            {
+                ["rate"] = Constant(0), ["burstlist"] = new[] { new Dictionary<string, object> { ["count"] = 2 } }
+            }),
+            new("particlemodulelifetime", "life", new Dictionary<string, object> { ["lifetime"] = Constant(1) }),
+            new("particlemoduletypedatamesh", "mesh", new Dictionary<string, object>())
+        ]);
+        var simulation = new NativeCascade(new ParticleEditorAssets(new Dictionary<string, ParticleEditorTexture>(),
+            new Dictionary<string, string>()) { Systems = new Dictionary<string, ParticleEffectModel> { ["slab"] = new("slab", "test", [emitter]) } });
+        float[] identity = [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1];
+        var request = new NativeEmitterRequest(1, 42, 2, int.MaxValue, 0, Matrix4x4.Identity, 1, null);
+        var first = new NativeParticleGroup("stone", "flocalvertexfactory", identity, 0, [], [], 0, [], [], 0, [], [1, 1], false)
+            { Simulation = request };
+        var second = first with { Material = "fire", MeshIndex = 1, Matrix = [.. identity], Simulation = request with { } };
+        NativeParticleFrame Frame(NativeParticleGroup other) => new(identity, identity, 1, .033f, [first, other], [], 0, 4, 4, null, null);
+        var groups = simulation.Resolve(Frame(second), null, default).Groups;
+        if (simulation.Active != 1 || simulation.Particles != 2 || groups.Length != 2 ||
+            groups[0].Count != 2 || groups[1].Count != 2 || groups[1].Material != "fire" ||
+            !ReferenceEquals(groups[0].Instances, groups[1].Instances))
+            throw new InvalidOperationException("Mesh sections must share one simulation and keep both material draws.");
+        try { simulation.Resolve(Frame(second with { Simulation = request with { Tick = 3 } }), null, default); }
+        catch (InvalidDataException) { return; }
+        throw new InvalidOperationException("Mismatched simulation times across mesh sections were accepted.");
+    }
+
+    private static void CheckAtlasMesh()
+    {
+        var instances = new float[2 * NativeParticleGroup.Stride];
+        for (int i = 0; i < instances.Length; i += NativeParticleGroup.Stride)
+        {
+            instances[i + 12] = instances[i + 13] = instances[i + 14] = instances[i + 18] = 1;
+        }
+        instances[3] = 1;
+        instances[19] = 1;
+        var group = new NativeParticleGroup("atlas", "flocalvertexfactory", [], 0, instances, [], 0, [], [], 0, [], [2, 2], false)
+            { MeshAtlas = true, ScaleUV = true, UvSizes = [Vector2.Zero, Vector2.One] };
+        var vertices = new float[40];
+        vertices[16] = 1;
+        vertices[37] = 1;
+        var mesh = new NativeParticleMesh(vertices, [1, 0, 1]);
+        Vector4[] Uvs(int i) => group.MeshVertices(mesh, Matrix4x4.Identity, [new("TEXCOORD", 0, 0, 0, 0, 0)], i, out _);
+        var first = Uvs(0);
+        var next = Uvs(1);
+        if (first.Length != 3 || first[0] != new Vector4(.5f, 1, 0, 0) || first[1] != new Vector4(1, .5f, 0, 0) ||
+            next[0] != new Vector4(0, .5f, 0, 0) || vertices[16] != 1)
+            throw new InvalidOperationException("Mesh atlas UVs must follow the instance and respect shared index order.");
+        DxbcStageParameter[] extra = [new("TEXCOORD", 2, 0, 0, 0, 0), new("TEXCOORD", 3, 0, 0, 0, 0)];
+        vertices[20] = 42;
+        if (!group.Supported(extra) || group.MeshVertices(mesh, Matrix4x4.Identity, extra, 0, out _).Any(v => v != Vector4.Zero))
+            throw new InvalidOperationException("An absent UV set read the next vertex.");
+        var four = new NativeParticleMesh(new float[48], [1, 0, 1]) { Stride = 24 };
+        four.Vertices[20] = .3f;
+        four.Vertices[47] = .7f;
+        four.Validate();
+        var coordinates = group.MeshVertices(four, Matrix4x4.Identity, extra, 0, out _);
+        if (!four.Valid || coordinates[1].Y != .7f || coordinates[2].X != .3f || coordinates[4] != Vector4.Zero)
+            throw new InvalidOperationException("Particle mesh UV channel order changed.");
+    }
+
+    private static void CheckParticleActor()
+    {
+        static float[] Matrices(params Matrix4x4[] matrices) =>
+            System.Runtime.InteropServices.MemoryMarshal.Cast<Matrix4x4, float>(matrices.AsSpan()).ToArray();
+        var stream = new float[90];
+        stream[30] = stream[61] = 1;
+        stream[26] = stream[56] = stream[86] = 1;
+        var pose = new NativePose(Matrices(Matrix4x4.CreateTranslation(0, 0, 3), Matrix4x4.Identity),
+            Matrices(Matrix4x4.CreateTranslation(0, 2, 0)), []);
+        var actor = new NativeParticleActor([stream], [new(0, 0, [0, 1, 2])], [pose],
+            [Matrix4x4.CreateTranslation(1, 0, 0)], new Dictionary<string, int> { ["root"] = 0 });
+        var source = new ParticleActorSource(false, true, false, ["root"], true);
+        var sample = new Vector3(0, .5f, .25f);
+        Program.Check(actor.TrySample(source, sample, out var point, out var rotation) &&
+            point == new Vector3(.25f, 2.25f, 3) && float.IsFinite(rotation.LengthSquared()), "Posed surface coordinates");
+        Program.Check(!actor.TrySample(source with { Bones = ["missing"] }, sample, out _, out _), "Unknown bone filter");
+        Program.Check(actor.TrySample(source with { Socket = true }, sample, out point, out _) &&
+            point == Vector3.UnitX, "Particle socket pose");
+    }
+
+    private static void CheckRibbonSheets()
+    {
+        var knots = new float[4 * NativeParticleGroup.Stride];
+        for (int i = 0; i < 4; i++)
+        {
+            int k = i * NativeParticleGroup.Stride;
+            knots[k] = i;
+            knots[k + 2] = -2;
+            knots[k + 12] = 2;
+            knots[k + 18] = i % 2 == 0 ? 1 : 0;
+        }
+        var group = new NativeParticleGroup("beam", "fparticlebeamtrailvertexfactory", [], -1, knots, [], 0, [], [], 0, [], [1, 1], false)
+            { SimulatedCount = 4, Sheets = 2 };
+        if (group.RibbonVertexCount() != 24) throw new InvalidOperationException("Disconnected beams were joined.");
+        var regular = group.VertexConstants(Matrix4x4.Identity);
+        var distortion = group.VertexConstants(Matrix4x4.Identity, distortion: true);
+        if (regular[8].X != 2 || !regular.AsSpan(6, 3).SequenceEqual(distortion.AsSpan(5, 3)))
+            throw new InvalidOperationException("Distortion trails use a different camera and alignment register range.");
+        var vertices = new Vector4[24];
+        group.WriteRibbon(Matrix4x4.Identity, [new("POSITION", 0, 0, 0, 0, 0)], vertices);
+        if (Math.Abs(vertices[0].Y) < .99f || Math.Abs(vertices[6].Y) > .001f || vertices[12].X != 2)
+            throw new InvalidOperationException("Beam sheets must rotate around the beam axis and preserve segment boundaries.");
+    }
+
+    internal static async Task VerifyAsync(string root, string[] args)
+    {
+        var left = new SkillActionNotify("PlaySkeletalMesh", 0, 1, "L", null, null, []) { Group = "FX-WP" };
+        var right = left with { Name = "R" };
+        var stage = new SkillActionStage("swing", 1, 1, [left, right]);
+        var cue = new SkillActionNotify("CounterAttack", .5f, 1, null, null, null, []);
+        var windows = SkillPreviewService.WithCounterEffects([stage with { Notifies = [cue] },
+            stage with { Notifies = [cue with { Start = 0 }] }, stage with { Notifies = [cue] }], [1, 1, .4f]);
+        if (windows[0].Notifies.Count != 3 || windows[0].Notifies[^1].Duration != .5f ||
+            windows[1].Notifies.Count != 2 || windows[2].Notifies.Count != 1)
+            throw new InvalidOperationException("The counter restarted between stages or fired past a branch exit.");
+        if (!SkillPreviewService.UsesPairedWeaponMeshes(stage) ||
+            SkillPreviewService.UsesPairedWeaponMeshes(stage with { Notifies = [left] }) ||
+            SkillPreviewService.UsesPairedWeaponMeshes(stage with { Notifies = [left, right with { Group = "FX" }] }))
+            throw new InvalidOperationException("Paired mesh override detection failed.");
+        var arm = new SkillActionNotify("PlayParticleEffect", 0, 1, null, "arm", "B_L_elbow_00", []) { Group = "FX-ArmHorn" };
+        var punch = new SkillAction(2, "boss_combo", [stage with { Notifies = [arm] }]);
+        var jab = new SkillAction(1, "boss_연속 잽 콤보_원본", []);
+        if (!SkillPreviewService.UsesBareHands(punch) || !SkillPreviewService.UsesBareHands(jab) ||
+            SkillPreviewService.UsesBareHands(punch with { Name = "boss_(쌍날검)_throw" }) ||
+            SkillPreviewService.UsesBareHands(punch with { Stages = [stage with { Notifies = [arm, arm with { Name = "WP-Attach" }] }] }) ||
+            SkillPreviewService.UsesBareHands(jab with { Stages = [stage with { Notifies = [arm with { Kind = "Trails" }] }] }) ||
+            SkillPreviewService.UsesBareHands(jab with { Name = "unknown" }))
+            throw new InvalidOperationException("NPC hand stance inference failed.");
+        var old = Directory.CreateDirectory(Path.Combine(root, "flare", "export", "fx_01", "MaterialInstanceConstant"));
+        File.WriteAllText(Path.Combine(old.FullName, "flare.props.txt"), "");
+        if (ParticleAssetFinder.MaterialFolder(root, "flare", "fx_01") != Path.Combine(root, "flare") ||
+            ParticleAssetFinder.MaterialFolder(root, "flare", "fx_02") == Path.Combine(root, "flare"))
+            throw new InvalidOperationException("Particle cache reused another package's material.");
+        if (ParticleAssetFinder.MaterialFolder(root, "..", null) != Path.Combine(root, "_"))
+            throw new InvalidOperationException("An invalid particle name resolved outside the material cache.");
+        if (NativeCascade.LightTint(new(4, 2.5f, 1), 2) != new Vector3(1, .625f, .25f) ||
+            NativeCascade.LightTint(new(.5f, .25f, 0), .5f) != new Vector3(.25f, .125f, 0))
+            throw new InvalidOperationException("Particle light tint lost its hue or fade.");
+        CheckMeshSections();
+        CheckAtlasMesh();
+        CheckRibbonSheets();
+        CheckParticleActor();
+        CheckStudioBloom();
+        using var browser = new WebView2();
+        var window = new Window { Width = 1100, Height = 700, Left = -5000, Top = -5000, ShowActivated = false, Content = browser };
+        window.Show();
+        try
+        {
+            var environment = await CoreWebView2Environment.CreateAsync(null, Path.Combine(root, "browser"));
+            await browser.EnsureCoreWebView2Async(environment);
+            var page = browser.CoreWebView2;
+            page.SetVirtualHostNameToFolderMapping("viewer.test", Path.Combine(AppContext.BaseDirectory, "Viewer"),
+                CoreWebView2HostResourceAccessKind.DenyCors);
+            var ready = false;
+            int? trail = null;
+            page.WebMessageReceived += (_, e) =>
+            {
+                using var message = JsonDocument.Parse(e.WebMessageAsJson);
+                if (message.RootElement.GetProperty("type").GetString() == "ready") ready = true;
+                if (message.RootElement.GetProperty("type").GetString() == "previewTrail")
+                    trail = message.RootElement.GetProperty("index").GetInt32();
+                if (message.RootElement.GetProperty("type").GetString() == "nativeFrame")
+                {
+                    var snapshot = message.RootElement.GetProperty("snapshot");
+                    if (snapshot.GetProperty("view").GetArrayLength() != 16 || snapshot.GetProperty("width").GetInt32() < 1) return;
+                    page.PostWebMessageAsJson(JsonSerializer.Serialize(new
+                    {
+                        type = "nativeFrame", request = message.RootElement.GetProperty("request").GetInt32(),
+                        text = "Frame received", png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
+                    }));
+                }
+            };
+            async Task Load(string name)
+            {
+                ready = false;
+                page.Navigate($"https://viewer.test/{name}.html");
+                await Program.UntilAsync(() => ready, () => $"{name} did not start.", TimeSpan.FromSeconds(20));
+            }
+            async Task Expect(string expression)
+            {
+                for (var i = 0; i < 100; i++)
+                {
+                    if (await page.ExecuteScriptAsync(expression) == "true") return;
+                    await Task.Delay(60);
+                }
+                throw new InvalidOperationException($"Preview check failed: {expression}");
+            }
+
+            await Load("particles");
+            page.PostWebMessageAsJson("""
+                {"type":"load","model":{"system":"test","emitters":[{"index":0,"name":"flash","enabled":true,
+                  "material":"spark","modules":[{"class":"particlemodulerequired","values":{"boffsetcenter":true,"offsetcentery":1}},
+                  {"class":"particlemodulelifetime","values":{"lifetime":{"values":[0,0,1],"dimensions":1,"chunkSize":1,"timeScale":0,"startTime":0}}}]}]}}
+                """);
+            page.PostWebMessageAsJson("""
+                {"type":"textures","items":{"spark":{"shader":{"exactVariant":true,"blendMode":"BLEND_Translucent",
+                  "factories":{"fparticleoffsetcentervertexfactory":"sprite"},"shaders":{"sprite":{
+                  "constantBuffers":{"ark_cb2":[0,0,0,0,0,0,0,0]},"samplers":{"ark_gt0":"scene:colour","ark_gt1":"scene:depth"},
+                  "inputs":[],"declarations":"uvec4 ark_o0;",
+                  "function":"void ark_game_shader() { ark_o0 = floatBitsToUint(vec4(texture(ark_gt0, vec2(0.5)).rgb, texture(ark_gt1, vec2(0.5)).r)); }"
+                }}}}}}
+                """);
+            await Expect("""
+                (() => {
+                  const {emitters,view,assets} = arkiveParticles, e = emitters[0], u = e.material.uniforms;
+                  const program = view.renderer.properties.get(e.material).currentProgram;
+                  return e.geometry.instanceCount > 0 && e.shaderId === 'sprite' && !!program && program.diagnostics?.runnable !== false &&
+                    u.ark_gt0.value.isFramebufferTexture && u.ark_gt1.value.isDepthTexture && assets.brokenShaders.size === 0 &&
+                    view.renderer.getContext().getError() === 0;
+                })()
+                """);
+            await Expect("document.querySelector('#trailPanel').hidden");
+            page.PostWebMessageAsJson("""{"type":"trailAvailable"}""");
+            await Expect("!document.querySelector('#trailPanel').hidden");
+            await page.ExecuteScriptAsync("document.querySelector('#findTrails').click()");
+            await Program.UntilAsync(() => trail == -1, () => "Trail lookup did not start.", TimeSpan.FromSeconds(5));
+            page.PostWebMessageAsJson("""{"type":"trailChoices","choices":["First","Second"]}""");
+            await Program.UntilAsync(() => trail == 0, () => "No first trail preview.", TimeSpan.FromSeconds(5));
+            page.PostWebMessageAsJson("""{"type":"trailLoaded","index":0}""");
+            await Expect("!document.querySelector('#trailSelect').disabled");
+            await page.ExecuteScriptAsync("const sel = document.querySelector('#trailSelect'); sel.selectedIndex=1; sel.dispatchEvent(new Event('change'))");
+            await Program.UntilAsync(() => trail == 1, () => "Second track did not load.", TimeSpan.FromSeconds(5));
+            page.PostWebMessageAsJson("""{"type":"trailError","text":"Missing track"}""");
+            await Expect("!sel.disabled && sel.selectedIndex === 0 && document.querySelector('#trailStatus').textContent === 'Missing track'");
+            if (args is [_, var release, var indexPath, var textures])
+            {
+                var index = await Task.Run(() => ShaderCacheIndex.LoadOrBuild(release, indexPath, null,
+                    ChunkProtectionProviderFactory.CreateWesternGlobal()));
+                foreach (var name in new[] { "fx_j_pa_splitline_01_ad", "fx_j_pa_blackvoid_01_01_tr" })
+                {
+                    var export = Path.Combine(textures, name, "export");
+                    var material = MaterialInstanceDescriptionReader.ReadExportFolder(export).Values
+                        .First(item => item.Name.Equals(name, StringComparison.OrdinalIgnoreCase));
+                    var ids = new HashSet<string>();
+                    var sampledScene = false;
+                    var nativeDraw = false;
+                    foreach (var map in index.FindMapsByName(material.RootMaterial))
+                    {
+                        if (map.VertexFactoryPixelShaders?.GetValueOrDefault("fparticledynamicparametervertexfactory") is not { } id ||
+                            !ids.Add(id)) continue;
+                        var shader = GameShaderMaterial.Build(index, map, id, false, [], material,
+                            texture => Directory.EnumerateFiles(export, texture + ".png", SearchOption.AllDirectories).FirstOrDefault() is { } path
+                                ? "data:image/png;base64," + Convert.ToBase64String(File.ReadAllBytes(path)) : null,
+                            TexturePropertyProbe.Default, out var error, colour => colour ? "scene:colour" : "scene:depth")
+                            ?? throw new InvalidOperationException(error);
+                        var expected = name.Contains("splitline", StringComparison.Ordinal) ? "scene:colour" : "scene:depth";
+                        if (shader.Function.Contains("ark_cb2[1]", StringComparison.Ordinal) || expected == "scene:colour")
+                        {
+                            Program.Check(shader.Samplers.Values.Contains(expected), $"Missing {expected} for {name}.");
+                            sampledScene = true;
+                            if (!nativeDraw)
+                            {
+                                var native = GameShaderMaterial.Build(index, map, id, false, [], material,
+                                    texture => Directory.EnumerateFiles(export, texture + ".png", SearchOption.AllDirectories).FirstOrDefault() is { } path
+                                        ? Path.GetRelativePath(textures, path) : null,
+                                    TexturePropertyProbe.Default, out _, colour => colour ? "scene:colour" : "scene:depth");
+                                if (native != null)
+                                    nativeDraw = await Task.Run(() => DrawSprite(index, textures, native, material.BlendMode));
+                            }
+                        }
+                        else Program.Check(!shader.Samplers.Values.Any(value => value.StartsWith("scene:", StringComparison.Ordinal)),
+                            $"Unexpected scene input for {name}.");
+                        page.PostWebMessageAsJson(JsonSerializer.Serialize(new
+                        {
+                            type = "textures", prelude = RecipeGlslCompiler.Prelude,
+                            items = new { spark = new { shader = new
+                            {
+                                exactVariant = true, material.BlendMode,
+                                factories = new { fparticleoffsetcentervertexfactory = id },
+                                shaders = new Dictionary<string, GameShaderPlan> { [id] = shader },
+                            } } },
+                        }, JsonSerializerOptions.Web));
+                        await Expect($$"""
+                            (() => {
+                              const {emitters,view,assets} = arkiveParticles, e = emitters[0];
+                              const program = view.renderer.properties.get(e.material).currentProgram;
+                              return e.shaderId === '{{id}}' && !!program && program.diagnostics?.runnable !== false &&
+                                assets.brokenShaders.size === 0 && view.renderer.getContext().getError() === 0;
+                            })()
+                            """);
+                    }
+                    Program.Check(sampledScene, $"No scene-sampling sprite shader for {name}.");
+                    Program.Check(nativeDraw, $"No native sprite drawn for {name}.");
+                    Console.WriteLine($"PASS: {name} compiled {ids.Count} game shader(s) in WebView2");
+                }
+            }
+            await page.ExecuteScriptAsync("""
+                (async () => {
+                  const {PlaneGeometry} = await import('./vendor/three/three.module.min.js');
+                  const e = arkiveParticles.emitters[0], mesh = new PlaneGeometry(2, 2);
+                  mesh.computeTangents();
+                  mesh.setAttribute('uv1', mesh.attributes.uv);
+                  mesh.setAttribute('color', mesh.attributes.tangent);
+                  const set = arkiveParticles.assets.textures.spark.shader;
+                  set.factories.flocalvertexfactory = e.shaderId;
+                  e.isMesh = true;
+                  e.buildRenderer(mesh);
+                })()
+                """);
+            await Expect("""
+                (() => {
+                  const {emitters,view,assets} = arkiveParticles, e = emitters[0];
+                  const program = view.renderer.properties.get(e.material).currentProgram;
+                  return e.drawMesh && !!e.shaderId && !!program && program.diagnostics?.runnable !== false &&
+                    e.material.defines.ARK_UV1 && e.material.defines.ARK_TANGENT && e.material.defines.ARK_VERTEX_COLOR &&
+                    assets.brokenShaders.size === 0 && view.renderer.getContext().getError() === 0;
+                })()
+                """);
+            await Load("boss-attacks");
+            await page.ExecuteScriptAsync("document.getElementById('view3dButton').click()");
+            await Expect("!!document.querySelector('#view3d iframe').contentWindow.arkiveSkills");
+            await page.ExecuteScriptAsync("""
+                (() => {
+                  const skills = document.querySelector('#view3d iframe').contentWindow.arkiveSkills;
+                  skills.external.programs = { 'fx.test': { 0: { missingSources: ['origin'] } } };
+                  skills.player.warm = { effects: [{systemKey:'fx.test',model:{system:'test'}, emitters:[
+                    {model:{index:0,name:'flash'},visible:true,materialName:'spark',renderPath:'Game shader'}]}] };
+                  document.getElementById('vfxButton').click();
+                  document.querySelector('#vfxList button').click();
+                })()
+                """);
+            await Expect("document.querySelector('#view3d iframe').contentWindow.arkiveSkills.external.solo?.system === 'test'");
+            await Expect("document.querySelector('#vfxList button').textContent.includes('Missing source: origin')");
+            await page.ExecuteScriptAsync("document.querySelector('#view3d iframe').contentWindow.arkiveSkills.external.programs = null");
+            await page.ExecuteScriptAsync("document.getElementById('nativeVfx').click()");
+            await Expect("document.getElementById('nativeDialog').open && !document.getElementById('nativeVfx').disabled");
+            await page.ExecuteScriptAsync("document.getElementById('nativeDialog').close()");
+            await page.ExecuteScriptAsync("document.getElementById('view2dButton').click()");
+            await Expect("document.getElementById('vfxPanel').hidden && !document.querySelector('#view3d iframe').contentWindow.arkiveSkills.external.solo");
+            page.PostWebMessageAsJson("""
+                {"type":"bosses","bosses":[{"name":"Test","actionFile":"test","model":"test","otherNames":[]}]}
+                """);
+            await Expect("!!document.querySelector('#bossList .row')");
+            await page.ExecuteScriptAsync("document.querySelector('#bossList .row').click()");
+            page.PostWebMessageAsJson("""
+                {"type":"attacks","actionFile":"test","attacks":[{"id":1,"name":"Test","title":"Test","hitCount":0,
+                  "variantStarts":[0],"stages":[{"index":0,"name":"Open","duration":5,"visualEnd":8,"events":[]}]},
+                  {"id":2,"name":"Wings","title":"Wings","hitCount":0,"variantStarts":[0,1],"stages":[
+                    {"index":0,"name":"First","duration":1,"events":[]},
+                    {"index":1,"name":"Second","duration":2,"events":[{"kind":"warning","start":0.1,"duration":1,"justGuard":true,
+                     "hit":{"id":12,"area":{"shape":"circle","range":100,"inner":0,"origin":0,"x":0,"y":0,"angle":0}}}]}]}]}
+                """);
+            await Expect("!!document.querySelector('#attackList .row')");
+            await page.ExecuteScriptAsync("""
+                document.querySelector('#attackList .row').click();
+                document.getElementById('view3dButton').click();
+                document.getElementById('playButton').click();
+                window.framesWaiting = 0;
+                requestAnimationFrame(function count() { if (++framesWaiting < 8) requestAnimationFrame(count); });
+                """);
+            await Expect("framesWaiting === 8 && document.getElementById('playButton').textContent === 'Pause' && +document.getElementById('timeSlider').value === 0");
+            await Expect("+document.getElementById('timeSlider').max === 5.4");
+            await page.ExecuteScriptAsync("document.getElementById('view2dButton').click()");
+            await Expect("+document.getElementById('timeSlider').value > .05");
+            await page.ExecuteScriptAsync("document.getElementById('playButton').click()");
+            await Expect("document.getElementById('playButton').textContent === 'Play'");
+            await page.ExecuteScriptAsync("""
+                document.getElementById('warningFilter').value = 'guard';
+                document.getElementById('warningFilter').dispatchEvent(new Event('change'));
+                """);
+            await Expect("document.querySelectorAll('#attackList .row').length === 1 && !!document.querySelector('#attackList .guard')");
+            await page.ExecuteScriptAsync("document.querySelector('#attackList .row').click()");
+            await Expect("document.querySelector('#paths [data-variant]').value === '1' && document.querySelector('#events').textContent.includes('Just Guard warning')");
+            await page.ExecuteScriptAsync("""
+                document.querySelector('#paths [data-variant]').value = '0';
+                document.querySelector('#paths [data-variant]').dispatchEvent(new Event('change', { bubbles:true }));
+                """);
+            await Expect("!document.querySelector('#events').textContent.includes('Just Guard warning') && +document.getElementById('timeSlider').max === 1");
+            Console.WriteLine("PASS: particle WebGL scene samplers, Boss Attacks isolation and native frame request");
+        }
+        finally { window.Close(); }
+    }
+
+    private static bool DrawSprite(ShaderCacheIndex index, string textures, GameShaderPlan plan, string blend)
+    {
+        const string factory = "fparticledynamicparametervertexfactory";
+        var shader = new ParticleShader(plan.ShaderId, plan.Declarations, plan.Function, plan.ConstantBuffers,
+            plan.Samplers, plan.Inputs, plan.InstructionCount) { Sampling = plan.Sampling };
+        var material = new ParticleShaderSet(plan.MaterialMap, plan.ExactVariant, blend, true,
+            new Dictionary<string, string> { [factory] = plan.ShaderId },
+            new Dictionary<string, ParticleShader> { [plan.ShaderId] = shader }, []);
+        var assets = new ParticleEditorAssets(new Dictionary<string, ParticleEditorTexture>
+        {
+            ["test"] = new(null, "translucent") { Shader = material }
+        }, new Dictionary<string, string>());
+        float[] identity = [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1];
+        var group = new NativeParticleGroup("test", factory, identity, -1,
+            [0, 0, -2, 0, 1, 1, 1, 1, 0.5f, 1, 1, 1, 2, 2, 0, 0, 0, 1, 0, 0],
+            plan.ConstantBuffers.GetValueOrDefault("ark_cb0") ?? [], 0, [1, 0, 0], [0, 1, 0], 0, [0, 0], [1, 1], false);
+        var depth = new byte[64 * 64 * 4];
+        var frame = new NativeParticleFrame(identity, [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, -1.002f, -1, 0, 0, -0.2f, 0],
+            1, 0, [group], [], 0, 64, 64, depth, Enumerable.Repeat((byte)128, depth.Length).ToArray());
+        using var renderer = new NativeParticleRenderer(index, textures, software: true);
+        NativeParticleResult Draw() => renderer.Draw(frame, assets, CancellationToken.None);
+        var hidden = Draw();
+        Program.Check(hidden.Groups == 1, $"Native sprite not submitted: {hidden.Summary}");
+        Program.Check(hidden.LitPixels == 0, $"Particle visible through foreground: {hidden.Summary}");
+        var pixels = new byte[depth.Length];
+        var composed = renderer.Draw(frame, assets, CancellationToken.None, pixels);
+        Program.Check(composed.Composed && Enumerable.Range(0, pixels.Length).All(i =>
+            i % 4 == 3 ? pixels[i] == 255 : Math.Abs(pixels[i] - 128) <= 1), "Occluded particles changed scene colour.");
+        var clear = pixels.ToArray();
+        var smaller = frame with { Width = 31, Height = 31, Depth = new byte[31 * 31 * 4],
+            Colour = Enumerable.Repeat((byte)64, 31 * 31 * 4).ToArray() };
+        Program.Check(renderer.Draw(smaller, assets, CancellationToken.None, pixels).Composed &&
+            Math.Abs(pixels[31 * 31 * 4 - 4] - 64) <= 1, "Native resize or padded-row copy failed.");
+        System.Runtime.InteropServices.MemoryMarshal.Cast<byte, float>(depth.AsSpan()).Fill(1);
+        var visible = Draw();
+        if (visible.LitPixels > 0)
+        {
+            Program.Check(renderer.Draw(frame, assets, CancellationToken.None, pixels).Composed &&
+                !clear.SequenceEqual(pixels), "Native composition did not update when the depth changed.");
+            var baseline = pixels.ToArray();
+            foreach (var mode in new[] { "BLEND_Modulate", "BLEND_ModulateAndAdd" })
+            {
+                var filter = new ParticleEditorTexture(null, "translucent") { Shader = material with { BlendMode = mode } };
+                var alternate = assets with { Textures = new Dictionary<string, ParticleEditorTexture> { ["test"] = filter } };
+                Program.Check(renderer.Draw(frame, alternate, CancellationToken.None, pixels).Composed,
+                    $"Native {mode} was not composited.");
+                Program.Check(renderer.Draw(frame, assets, CancellationToken.None, pixels).Composed && pixels.SequenceEqual(baseline),
+                    $"{mode} contaminated a subsequent frame.");
+            }
+            var incomplete = frame with { Omitted = 1 };
+            Program.Check(!renderer.Draw(incomplete, assets, CancellationToken.None, pixels).Composed,
+                "A partial native frame was presented.");
+        }
+        return visible.LitPixels is > 0 and < 4096 && visible.Png is { Length: > 0 };
+    }
+}

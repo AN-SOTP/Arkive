@@ -9,6 +9,7 @@ public partial class MainWindow
     private sealed record Destination(string Workspace, string Section, string Label, TabItem Page, string? Advanced = null);
     private readonly List<Destination> _destinations = [];
     private string? _workspace;
+    private readonly StackPanel _packLinks = new();
 
     private void InitializeWorkspaces()
     {
@@ -52,6 +53,12 @@ public partial class MainWindow
             button.Click += (_, _) => Navigate(destination);
             WorkspaceTabs.Children.Add(button);
         }
+        // Preserve each header's original text for sorting, automation and technical view.
+        var caption = (DataTemplate)FindResource("WorkspaceColumnCaption");
+        foreach (var table in new[] { ModLibraryGrid, AuthoringAssetsGrid, LibraryGrid, WorkshopSearchResultsGrid })
+            foreach (var column in table.Columns)
+                column.HeaderTemplate = caption;
+
         CompactToggle.IsChecked = _compactDensity;
         MainTabControl.SelectionChanged += SyncNavigation;
         ModifiedUpksInnerTabControl.SelectionChanged += SyncNavigation;
@@ -74,10 +81,12 @@ public partial class MainWindow
 
     private void UpdateWorkspaceWidth()
     {
-        NavigationRail.Width = ActualWidth >= 1450 ? 210 : 196;
-        var narrow = ActualWidth < 1170;
-        AuthoringModComboBox.Width = narrow ? 194 : 280;
-        WorkspaceBanner.Height = Math.Clamp(ActualHeight - 600, 86, 116);
+        var client = (FrameworkElement)Content;
+        NavigationRail.Width = Math.Clamp(Math.Round(client.ActualWidth * 0.14), 182, 215);
+        // Keep the taller artwork on desktop, but return space to the tables on short displays.
+        WorkspaceBanner.Height = Math.Clamp(Math.Round(86 + (client.ActualHeight - 768) / 3), 86, 116);
+        foreach (Button tab in WorkspaceTabs.Children)
+            tab.Height = client.ActualHeight < 800 ? 42 : 48;
         LibraryOptions.MaxHeight = Math.Max(160, ActualHeight - 342);
         BannerArtworkSurface.Width = Math.Clamp(ActualWidth * 0.47, 420, 655);
         SetBannerCrop(_activeBannerArtwork);
@@ -127,6 +136,7 @@ public partial class MainWindow
                             ModifiedUpksInnerTabControl.SelectedItem = ModLibraryTab;
                             SetModFilter(filter);
                         }, d);
+                    WorkspacePages.Children.Add(_packLinks);
                 }
             }
             ModRailTools.Visibility = _workspace == "Mods" ? Visibility.Visible : Visibility.Collapsed;
@@ -154,12 +164,27 @@ public partial class MainWindow
         foreach (var button in WorkspacePages.Children.OfType<Button>())
             button.Tag = ReferenceEquals(button.DataContext, current) && (current.Page != ModLibraryTab ||
                 (string)button.Content == _modFilter) ? "Current" : null;
+        foreach (var button in _packLinks.Children.OfType<Button>())
+            button.Tag = current.Page == ModLibraryTab && (string)button.DataContext == _packFilterId ? "Current" : null;
     }
 
-    private void AddHeading(string text) => WorkspacePages.Children.Add(new TextBlock
+    private void AddHeading(string text) => AddRailSection(WorkspacePages, text);
+
+    private void AddRailSection(Panel panel, string text)
     {
-        Text = text.ToUpperInvariant(), Style = (Style)FindResource("SectionLabel")
-    });
+        var first = panel == WorkspacePages && panel.Children.Count == 0;
+        if (!first)
+        {
+            var divider = new Border { Height = 1, Margin = new Thickness(0, 9, 0, 0) };
+            divider.SetResourceReference(Border.BackgroundProperty, "BorderBrush");
+            panel.Children.Add(divider);
+        }
+        panel.Children.Add(new TextBlock
+        {
+            Text = text.ToUpperInvariant(), Style = (Style)FindResource("SectionLabel"),
+            Margin = new Thickness(10, first ? 19 : 13, 0, 8)
+        });
+    }
 
     private Button AddPage(string label, Action action, Destination? destination = null)
     {
@@ -199,6 +224,28 @@ public partial class MainWindow
     private void UpdateFilterCounts()
     {
         if (_workspace != "Mods") return;
+        _packLinks.Children.Clear();
+        if (_modPackManifest.Packs.Count > 0)
+            AddRailSection(_packLinks, "Mod packs");
+        foreach (var pack in _modPackManifest.Packs)
+        {
+            var button = new Button
+            {
+                Content = pack.Name, DataContext = pack.PackId, Style = (Style)FindResource("RailButton"),
+                ToolTip = pack.Name, Tag = _packFilterId == pack.PackId && ModLibraryTab.IsSelected ? "Current" : null
+            };
+            SetNavigationIcon(button, "folder");
+            Navigation.SetCount(button, pack.ModIds.Count.ToString("N0"));
+            button.Click += (_, _) =>
+            {
+                MainTabControl.SelectedItem = ModifiedUpksTab;
+                ModifiedUpksInnerTabControl.SelectedItem = ModLibraryTab;
+                var group = _modLibraryRows.FirstOrDefault(row => row.Group.Pack?.PackId == pack.PackId)?.Group;
+                if (group is not null) group.IsExpanded = true;
+                SetModFilter("Pack", pack.PackId);
+            };
+            _packLinks.Children.Add(button);
+        }
         var enabled = _modLibraryRows.Count(row => row.Enabled);
         foreach (var button in WorkspacePages.Children.OfType<Button>())
         {

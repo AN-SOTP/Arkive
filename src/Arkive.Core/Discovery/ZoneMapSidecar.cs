@@ -103,10 +103,12 @@ public static partial class ZoneMapSidecar
     }
 
     /// <summary>The zones whose in-game name the query matches, the way the asset library matches in-game names.</summary>
-    public static IReadOnlyList<GameZone> Match(ZoneMapDocument? document, string query) =>
-        document is null || string.IsNullOrWhiteSpace(query)
-            ? []
-            : document.Zones.Where(zone => AssetSearch.MatchesDisplayNames(query, [zone.Name])).ToArray();
+    public static IReadOnlyList<GameZone> Match(ZoneMapDocument? document, string query)
+    {
+        if (document is null || string.IsNullOrWhiteSpace(query)) return [];
+        var parsed = new AssetQuery(query);
+        return document.Zones.Where(zone => parsed.MatchesDisplayNames(zone.Name)).ToArray();
+    }
 
     /// <summary>Every zone with map data and a name, with its persistent levels.</summary>
     public static IReadOnlyList<GameZone> ReadZones(string packagesRoot, string language = "English",

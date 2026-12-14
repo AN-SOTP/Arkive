@@ -4,6 +4,8 @@
 // selected (highlighted) and the recolour being set up, which the materials' shaders preview live.
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+import { createEffectPreview } from './native-playback.js';
+import { createViewport, environmentProbe } from './viewport.js';
 
 const host = window.chrome?.webview;
 const post = (message) => host?.postMessage(message);
@@ -12,10 +14,13 @@ const status = document.getElementById('status');
 const environmentSelect = document.getElementById('environmentSelect');
 const arenaSelect = document.getElementById('arenaSelect');
 
-const renderer = new THREE.WebGLRenderer({ canvas, antialias: false, powerPreference: 'high-performance' });
-renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
-renderer.shadowMap.enabled = true;
-renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+const renderer = createViewport({ canvas, antialias: false, powerPreference: 'high-performance' }, Math.min(window.devicePixelRatio, 2));
+renderer.onFallback = backend => {
+  backend.shadowMap.enabled = true;
+  backend.shadowMap.type = THREE.PCFSoftShadowMap;
+  pmrem = new THREE.PMREMGenerator(backend);
+  if (environmentTarget) scene.environment = filteredCube(environmentTarget);
+};
 const scene = new THREE.Scene();
 // Skies and backdrops draw first, on their own: they are the background whatever their depth.
 const skyScene = new THREE.Scene();
@@ -31,7 +36,8 @@ let dirty = true;
 let lastDrawn = 0;
 let framesDrawn = 0;
 let framesForChanges = 0;
-const invalidate = () => { dirty = true; };
+const player = { warm: true, revision: 0, effects: [], time: 0 };
+const invalidate = () => { dirty = true; player.revision++; };
 controls.addEventListener('change', invalidate);
 for (const type of ['input', 'change', 'click', 'keydown', 'pointerdown', 'pointerup', 'wheel'])
   window.addEventListener(type, invalidate, { capture: true, passive: true });
@@ -44,11 +50,13 @@ sun.shadow.mapSize.set(4096, 4096);
 sun.shadow.bias = -0.0004;
 sun.shadow.normalBias = 0.6;
 scene.add(ambient, sun, sun.target);
-const pmrem = new THREE.PMREMGenerator(renderer);
+let pmrem;
+function filteredCube(target) {
+  target.filtered ??= pmrem.fromCubemap(target.cube);
+  return target.filtered.texture;
+}
 let cubemaps = {};
 const cubemapCache = new Map();
-const s3tc = renderer.extensions.has('WEBGL_compressed_texture_s3tc');
-const rgtc = renderer.extensions.has('EXT_texture_compression_rgtc');
 
 // ---- Post-processing: the scene renders into a floating-point target, then one pass adds the map's height fog,
 // its colour grading (shadows, mid-tones, highlights, desaturation), tone mapping and its look-up table.
@@ -91,12 +99,10 @@ const finish = new THREE.ShaderMaterial({
         float amount = min(1.0 - exp(-fogDensity * 0.003 * travelled * height), fogMax);
         colour = mix(colour, fogColour, amount);
       }
-      // As Unreal 3 grades a frame: tone map, then on the display colour desaturate, lift the shadows, scale the
-      // highlights and bend the mid-tones (an inverse gamma), then the look-up table.
       colour = toSrgb(aces(colour));
+      colour = pow(clamp((colour - shadows) / max(highlights, vec3(0.01)), 0.0, 1.0), max(midtones, vec3(0.01)));
       float grey = dot(colour, vec3(0.3, 0.59, 0.11));
-      colour = mix(colour, vec3(grey), desaturation);
-      colour = pow(clamp((colour - shadows) * highlights, 0.0, 1.0), 1.0 / max(midtones, vec3(0.01)));
+      colour = mix(colour, vec3(grey), clamp(desaturation, 0.0, 1.0));
       if (hasLut > 0.5) colour = grade(colour);
       gl_FragColor = vec4(colour, 1.0);
     }`,
@@ -327,7 +333,7 @@ function loadTexture(buffer, item) {
   }
   let texture;
   if (block) {
-    if ((item.format === 'ATI2' && !rgtc) || (item.format !== 'ATI2' && !s3tc)) return null;
+    if (renderer.usingWebGL && !renderer.extensions.has(item.format === 'ATI2' ? 'EXT_texture_compression_rgtc' : 'WEBGL_compressed_texture_s3tc')) return null;
     const format = item.format === 'DXT1' ? THREE.RGBA_S3TC_DXT1_Format : item.format === 'DXT5' ? THREE.RGBA_S3TC_DXT5_Format : THREE.RED_GREEN_RGTC2_Format;
     texture = new THREE.CompressedTexture(mipmaps, item.width, item.height, format);
   } else {
@@ -345,7 +351,7 @@ function loadTexture(buffer, item) {
   texture.magFilter = THREE.LinearFilter;
   texture.minFilter = mipmaps.length > 1 ? THREE.LinearMipmapLinearFilter : THREE.LinearFilter;
   texture.generateMipmaps = false;
-  texture.anisotropy = Math.min(4, renderer.capabilities.getMaxAnisotropy());
+  texture.anisotropy = 4;
   texture.needsUpdate = true;
   return texture;
 }
@@ -443,7 +449,7 @@ async function loadScene(sceneUrl, baseUrl) {
     }
     return decalCopies.get(index);
   };
-  for (const batch of description.batches) {
+  for (const [batchId, batch] of description.batches.entries()) {
     let geometry = geometries[batch.mesh];
     geometry.computeBoundingBox();
     const page = batch.lightmap ?? -1;
@@ -481,7 +487,7 @@ async function loadScene(sceneUrl, baseUrl) {
     if (isSky) { mesh.renderOrder = -10; mesh.frustumCulled = false; } else { mesh.castShadow = true; mesh.receiveShadow = true; }
     const meshKey = description.meshes[batch.mesh].key.toLowerCase();
     const entry = { mesh, meshKey, layer: batch.layer ?? 'solid', slotKeys: batch.materials.map((index) => index >= 0 ? materials[index].key : null),
-      matrices: values };
+      matrices: values, batchId };
     mesh.visible = layerVisible(entry.layer);
     mesh.userData.batch = entry;
     batches.push(entry);
@@ -561,15 +567,18 @@ async function setEnvironment(baseUrl) {
   ambient.groundColor.copy(linear(environment.ambientColour)).multiplyScalar(0.45);
   // The game lights and reflects with its environment cubemap; the hemisphere fills in when it is missing.
   const faces = environment.cubemap ? cubemaps[environment.cubemap] : null;
-  scene.environment = faces ? await cubemap(baseUrl, faces) : null;
-  ambient.intensity = scene.environment ? 0.35 : 1.4;
+  const target = faces ? await cubemap(baseUrl, faces) : null;
+  if (environment !== description.environments[environmentSelect.value === 'plain' ? description.environment : Number(environmentSelect.value)]) return;
+  environmentTarget = target;
+  scene.environment = target && pmrem ? filteredCube(target) : null;
+  ambient.intensity = target ? 0.35 : 1.4;
   skyScene.background = linear(environment.fogColour).multiplyScalar(0.8);
   u.fogColour.value.copy(linear(environment.fogColour));
   u.fogDensity.value = plain ? 0 : environment.fogDensity;
   u.fogFalloff.value = environment.fogHeightFalloff;
   u.fogStart.value = environment.fogStart;
   u.fogMax.value = environment.fogMaxOpacity;
-  u.fogBase.value = description.focus[1];
+  u.fogBase.value = environment.fogHeight ?? description.focus[1];
   u.shadows.value.set(...(plain ? [0, 0, 0] : environment.shadows));
   u.midtones.value.set(...(plain ? [1, 1, 1] : environment.midtones));
   u.highlights.value.set(...(plain ? [1, 1, 1] : environment.highlights));
@@ -594,8 +603,15 @@ async function cubemap(baseUrl, faces) {
   const key = faces.join('|');
   if (!cubemapCache.has(key)) {
     const cube = await new THREE.CubeTextureLoader().loadAsync(faces.map((face) => baseUrl + face));
+    // A 256px face produces the fixed CubeUV mip atlas consumed by the native lighting pass.
+    if (cube.images[0].width !== 256) cube.images = cube.images.map(image => {
+      const face = document.createElement('canvas');
+      face.width = face.height = 256;
+      face.getContext('2d').drawImage(image, 0, 0, 256, 256);
+      return face;
+    });
     cube.colorSpace = THREE.SRGBColorSpace;
-    cubemapCache.set(key, pmrem.fromCubemap(cube).texture);
+    cubemapCache.set(key, { cube, probe: environmentProbe(cube, 0, 1, 0, [-1, 0, 0]) });
   }
   return cubemapCache.get(key);
 }
@@ -827,6 +843,7 @@ function applyTint(keys, tint) {
 
 host?.addEventListener('message', (event) => {
   const message = event.data;
+  if (message?.type === 'nativeResult') return;
   invalidate();
   if (message.type === 'load') {
     base = message.base;
@@ -873,6 +890,39 @@ window.arkiveMap = {
   pick(x, y) { canvas.dispatchEvent(new PointerEvent('pointerdown', { clientX: x, clientY: y, button: 0 })); canvas.dispatchEvent(new PointerEvent('pointerup', { clientX: x, clientY: y, button: 0 })); },
 };
 
+let environmentTarget;
+function mapOptions() {
+  const visible = new Uint8Array(description.batches.length);
+  const hidden = [];
+  for (const { mesh, batchId, on } of batches) {
+    if (!mesh.visible) continue;
+    visible[batchId] = on ? 2 : 1;
+    const data = mesh.instanceMatrix.array;
+    for (let j = 0; j < mesh.count; j++) {
+      const offset = j * 16;
+      if (!data[offset] && !data[offset + 1] && !data[offset + 2]) hidden.push(batchId, j);
+    }
+  }
+  const tint = tintUniforms();
+  setTint(tint, true);
+  const layers = tiles.map(tile => {
+    const info = tile.userData.tile;
+    let mask = matches(info.materialKey) || info.layers.some(matches) ? 256 : 0;
+    if (currentTint) info.uniforms.layerTinted.value.forEach((v, i) => { if (v && i < 8) mask |= 1 << i; });
+    return mask;
+  });
+  return { visible, hidden, layers, materials: materials.map(item => item.uniforms.uTintOn.value),
+    environment: environmentSelect.value === 'plain' ? -1 : Number(environmentSelect.value),
+    clip: renderer.clippingPlanes[0]?.constant ?? 1e9, baked: bakedCheck.checked,
+    focus: description.arenas?.[currentArena]?.centre ?? description.focus,
+    tint: [...tint.uTarget.value.toArray(), tint.uStrength.value, tint.uSelection.value,
+      tint.uHue.value, tint.uWidth.value, tint.uBrightness.value] };
+}
+const viewer = { renderer, camera, map: mapOptions, state: { light: 'game', toggles: {}, helpers: [box] },
+  nativeLighting: () => ({ target: environmentTarget?.probe, background: 1 }),
+  backdrop: () => skyScene.background.toArray(), requestRender: () => { dirty = true; } };
+const native = createEffectPreview(document.getElementById('mapNative'), host, () => ({ arkiveViewer: viewer }));
+
 function render() {
   requestAnimationFrame(render);
   // Moves the camera while a turn or a zoom is still settling, which marks the picture as changed.
@@ -885,11 +935,13 @@ function render() {
   if (dirty) framesForChanges++;
   dirty = false;
   lastDrawn = now;
+  if (description && native.render(viewer, player, () => {}) || native.preferred) return;
+  renderer.compatibility().clippingPlanes = renderer.clippingPlanes;
   renderer.setRenderTarget(target);
   const clipping = renderer.clippingPlanes;
-  renderer.clippingPlanes = [];
+  renderer.compatibility().clippingPlanes = [];
   renderer.render(skyScene, camera);
-  renderer.clippingPlanes = clipping;
+  renderer.compatibility().clippingPlanes = clipping;
   renderer.autoClear = false;
   renderer.clearDepth();
   renderer.render(scene, camera);

@@ -311,6 +311,8 @@ internal static class ArkiveModSmokeTests
             "a mod was not found by its pack's name");
         Assert(!ArkiveModSearch.Matches("serca -hair", serca) && ArkiveModSearch.Matches("-hair", sky),
             "a word starting with - did not leave out the mods that contain it");
+        Assert(ArkiveModSearch.Matches("sky summer.arkive", sky, fileName: "Summer.arkive") &&
+               !ArkiveModSearch.Matches("sky -summer", sky, fileName: "Summer.arkive"), "mod filename search missed inclusion or exclusion");
         Assert(!ArkiveModSearch.Matches("sky awse", sky), "a mod matching only some of the words was shown");
     }
 

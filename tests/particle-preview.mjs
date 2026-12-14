@@ -1,0 +1,1342 @@
+import { registerHooks } from 'node:module';
+import assert from 'node:assert/strict';
+
+const viewer = new URL('../src/Arkive.App/Viewer/', import.meta.url);
+const three = new URL('vendor/three/', viewer);
+registerHooks({
+  resolve(name, context, next) {
+    if (name === 'three') return next(new URL('three.module.min.js', three).href, context);
+    if (name.startsWith('three/addons/')) return next(new URL(name.slice(6), three).href, context);
+    return next(name, context);
+  },
+});
+
+const THREE = await import('three');
+const { animateUniforms, applyPreviewLighting } = await import(new URL('uniform-animation.js', viewer));
+{
+  const values = [5, 5, 1.6, 0, .5];
+  applyPreviewLighting(values, {});
+  assert.deepEqual(values, [5, 5, 1.6, 0, .5]);
+  applyPreviewLighting(values, { rimIntensitySlot: 0, emissiveIntensitySlot: 2 });
+  assert.ok(values[0] > 1 && values[0] < 1.6 && values[2] > 1.6);
+  applyPreviewLighting(values, { rimIntensitySlot: 4, emissiveIntensitySlot: 3 });
+  assert.deepEqual([values[1], values[3], values[4]], [5, 0, .5]);
+}
+const register = new THREE.Vector4(1, 2, 3, 4);
+const animate = animateUniforms([{ slot: 2, width: 1, nodes: [
+  { op: 'time' }, { op: 'constant', value: [0.5, 0, 0, 0] }, { op: 'math', args: [0, 1], count: 12 },
+] }], [register]);
+for (const t of [0, 0.25, 1, -1.25, 0.125]) {
+  animate(t);
+  assert.deepEqual(register.toArray(), [1, 2, t % 0.5, 4]);
+}
+const { ParticleEffect, EffectAssets, sample: sampleTable, surfaceHeight } = await import(new URL('particle-sim.js', viewer));
+
+const table = (...values) => ({ values: [0, 0, ...values], dimensions: values.length, chunkSize: values.length, timeScale: 0, startTime: 0 });
+const moduleOf = (type, values) => ({ class: 'particlemodule' + type, values });
+const emitter = (name, index, ...modules) => ({
+  index, name, enabled: true, material: index === 0 ? 'defaultparticle' : 'spark',
+  modules: [
+    moduleOf('required', { buselocalspace: index !== 2, boffsetcenter: true, offsetcentery: 1, screenalignment: 'psa_rectangle' }),
+    moduleOf('spawn', { rate: table(0), burstlist: [{ count: 1 }] }),
+    ...modules,
+  ],
+});
+const model = { emitters: [
+  emitter('attached', 1, moduleOf('locationemitterdirect', { emittername: 'AA', offsetpos: [-10, 0, 0] })),
+  emitter('detached', 2, moduleOf('locationemitter', { emittername: 'aa' })),
+  emitter('aa', 0, moduleOf('velocity', { startvelocity: table(60, 0, 0) })),
+  emitter('random', 3, moduleOf('locationprimitivesphere', { startradius: table(10) })),
+] };
+const root = new THREE.Group(), parent = new THREE.Group();
+parent.position.x = 4;
+parent.scale.setScalar(0.01);
+root.add(parent);
+const assets = new EffectAssets();
+assets.textureLoader.load = () => new THREE.Texture();
+const normal = assets.gameTexture('mask');
+const clamped = assets.gameTexture('mask', { addressY: 'TA_Clamp' });
+assert.notEqual(normal, clamped);
+assert.equal(clamped.wrapT, THREE.ClampToEdgeWrapping);
+assert.equal(clamped.wrapS, THREE.RepeatWrapping);
+const shader = { constantBuffers: { ark_cb1: Array(16).fill(0) }, declarations: '', function: '', inputs: [], samplers: { ark_gt1: 'scene:colour' } };
+assets.textures.spark = { shader: { factories: { fparticlevertexfactory: 'normal', fparticleoffsetcentervertexfactory: 'shifted' },
+  shaders: { normal: shader, shifted: shader } } };
+const fx = new ParticleEffect({ model, root, parent, assets });
+{
+  const same = new ParticleEffect({ root, parent, assets, model: { emitters: [
+    model.emitters[2], { ...model.emitters[0], name: 'AA' },
+  ] } });
+  assert.equal(same.emitters[1].source, same.emitters[0]);
+  same.dispose();
+}
+{
+  const linked = new ParticleEffect({ root, parent, assets, model: { emitters: [
+    model.emitters[0], { ...model.emitters[2], material: 'defaultparticle' },
+  ] } });
+  linked.useSimulation({ 0: { id: 7, tail: 1 }, 1: { id: 8, source: 0, tail: 1 } }, false);
+  assert.equal(linked.nativeOnly, true);
+  linked.update(.25);
+  linked.write();
+  assert.equal(linked.steps, 15);
+  assert.deepEqual(linked.emitters.map(e => e.nativeVisible), [true, false]);
+  assert.deepEqual(linked.emitters.map(e => e.particles.length), [0, 0]);
+  linked.useSimulation(null, false);
+  linked.reset();
+  linked.update(.25);
+  linked.write();
+  assert.deepEqual(linked.emitters.map(e => e.particles.length), [1, 1]);
+  assert.ok(linked.emitters.every(e => !e.nativeVisible && !e.nativePlan));
+  linked.dispose();
+}
+const ef = (name, values) => ({ class: 'efparticlemodule' + name, values });
+const orbiting = new ParticleEffect({ root, parent, model: { emitters: [
+  emitter('turn', 1, moduleOf('location', { startlocation: table(10, 0, 0) }),
+    ef('vortex', { power: 60, poweracceleration: table(60) })),
+  emitter('range', 2, moduleOf('velocity', { startvelocity: table(10, 0, 0) }),
+    ef('killlength', { length: table(6) })),
+  emitter('speed', 2, moduleOf('velocity', { startvelocity: table(0, 0, 20) }),
+    moduleOf('parameterdynamic', { dynamicparams: [false, true].map(bscalevelocitybyparamvalue =>
+      ({ valuemethod: 'edpv_velocityz', paramvalue: table(50), bscalevelocitybyparamvalue })) })),
+] } });
+orbiting.update(.5);
+orbiting.write();
+const [turn, range, speed] = orbiting.emitters;
+assert.equal(range.particles.length, 1);
+assert.deepEqual(speed.particles[0].dyn.slice(0, 2), [20, 1000]);
+orbiting.update(.5);
+assert.equal(range.particles.length, 0);
+assert.ok(turn.particles[0].pos.distanceTo(new THREE.Vector3(0, 0, 10)) < 1e-5);
+orbiting.dispose();
+const film = emitter('movie', 1, moduleOf('subuvmovie', { startingframe: 1, framerate: table(7) }));
+Object.assign(film.modules[0].values, { subimages_horizontal: 4, interpolationmethod: 'psuvim_linear_blend' });
+const movie = new ParticleEffect({ root, model: { emitters: [film] } });
+movie.update(.5);
+movie.write();
+assert.equal(movie.emitters[0].sizes[2], 3.5);
+assert.equal(movie.emitters[0].nextFrames[0], 0);
+movie.dispose();
+{
+  const film = emitter('atlas', 1, moduleOf('subuv', { subimageindex: table(55) }));
+  Object.assign(film.modules[0].values, { subimages_horizontal: 8, interpolationmethod: 'psuvim_random_blend',
+    randomimagetime: 1 });
+  const fx = new ParticleEffect({ root, model: { emitters: [film] } });
+  fx.update(.1);
+  fx.write();
+  const tile = fx.emitters[0].sizes[2];
+  assert.ok(tile >= 0 && tile < 8);
+  fx.update(.1);
+  fx.write();
+  assert.equal(fx.emitters[0].sizes[2], tile);
+  assert.equal(fx.emitters[0].nextFrames[0], tile);
+  fx.dispose();
+}
+fx.update(0.25);
+fx.write();
+const [attached, detached, source, random] = fx.emitters;
+assert.equal(attached.shaderId, 'shifted');
+assert.equal(attached.material.uniforms.pivotOffset.value.y, 0.5);
+assert.equal(attached.material.userData.sceneTexture, true);
+assert.deepEqual(attached.material.uniforms.ark_cb1.value.flatMap(row => row.toArray()), new THREE.Matrix4().toArray());
+const groundFx = new ParticleEffect({ root, parent, assets, model: { emitters: [
+  emitter('surface', 1, moduleOf('orientationaxislock', { lockaxisflags: 'epal_z' }))
+] } });
+assert.equal(groundFx.emitters[0].material.defines.ARK_WORLD_POSITION, 1);
+groundFx.dispose();
+assert.equal(source.visible, false);
+assert.equal(source.positions[0], 0);
+assert.equal(attached.positions[0], 5);
+const { captureFrame, writeFrame } = await import(new URL('native-frame.js', viewer));
+const nativeCamera = new THREE.PerspectiveCamera(60, 2, 0.1, 100);
+nativeCamera.position.z = 7;
+const snapshot = captureFrame({ camera: nativeCamera, readEffectInputs: (width, height, colour) => ({
+  depth: new Uint8Array([0, 0, 128, 63]), colour: colour && new Uint8Array([1, 2, 3, 4]),
+}) },
+  { time: 0.25, effects: [{ effect: fx }] });
+assert.deepEqual([snapshot.width, snapshot.height, snapshot.view[14]], [1280, 640, -7]);
+for (const [width, expected] of [[1800, 1800], [3440, 2560]]) {
+  const scene = captureFrame({ camera: nativeCamera, renderer: { domElement: { width } } }, { effects: [] }, true);
+  assert.deepEqual([scene.width, scene.height], [expected, expected / 2]);
+}
+assert.equal(snapshot.depth, 'AACAPw==');
+assert.equal(snapshot.colour, 'AQIDBA==');
+assert.equal(snapshot.groups.length, 3);
+assert.equal(snapshot.groups[0].factory, 'fparticleoffsetcentervertexfactory');
+assert.equal(snapshot.groups[0].instances.length, 20);
+assert.equal(snapshot.groups[0].instances[0], 5);
+assert.equal(snapshot.groups[0].matrix[12], 4);
+assert.equal(snapshot.groups[0].pivot[1], 0.5);
+const overlap = new ParticleEffect({ model: { emitters: [emitter('near', 1), emitter('far', 3)] }, root, parent, assets });
+overlap.update(0.1);
+overlap.emitters[0].particles[0].pos.z = 10;
+overlap.emitters[1].particles[0].pos.z = -10;
+overlap.write();
+for (const direction of [1, -1]) {
+  nativeCamera.position.z = 7 * direction;
+  nativeCamera.lookAt(0, 0, 0);
+  const groups = captureFrame({ camera: nativeCamera }, { time: 0.1, effects: [{ effect: overlap }] }).groups;
+  assert.deepEqual(groups.map(g => g.instances[2]), [-10 * direction, 10 * direction]);
+}
+nativeCamera.position.z = 7;
+nativeCamera.lookAt(0, 0, 0);
+overlap.dispose();
+{
+  const effect = new ParticleEffect({ root, parent, assets, seed: 99, parameters: [{ name: 'Lifetime', value: 0 }], model: { emitters: [
+    emitter('attached', 1), emitter('world', 2, moduleOf('lifetime', { lifetime: table(2) })),
+  ] } });
+  effect.useSimulation({ 1: { id: 4, tail: 2, parameters: ['origin'] }, 2: { id: 5, tail: 2, parameters: ['lifetime'] } }, true, 7);
+  effect.update(.25);
+  effect.deactivate();
+  effect.update(.25);
+  effect.write();
+  assert.deepEqual(effect.emitters.map(e => e.particles.length), [0, 1]);
+  const frame = captureFrame({ camera: nativeCamera, renderer: { domElement: { width: 4 } },
+    readEffectInputs: () => ({ depth: new Uint8Array(32), colour: new Uint8Array(32) }) },
+    { time: .5, effects: [{ effect }] }, true);
+  const native = frame.groups.find(g => g.simulation);
+  assert.equal(native.instances.length, 0);
+  assert.deepEqual(native.simulation, { id: 4, seed: 99, tick: 30, stop: 15, ground: 0, anchor: parent.matrixWorld.elements,
+    generation: 7, history: effect.history });
+  assert.equal(effect.history[30 * 16 + 12], parent.matrixWorld.elements[12]);
+  assert.equal(frame.groups.find(g => !g.simulation).instances.length, 20);
+  const wire = new ArrayBuffer(4096);
+  writeFrame(wire, frame);
+  assert.equal(new Int32Array(wire)[0], 13);
+  const originalX = parent.position.x;
+  for (let i = 0; i <= 7203; i++) {
+    parent.position.x = i;
+    effect.recordPose(i);
+  }
+  parent.position.x = originalX;
+  parent.updateMatrixWorld();
+  assert.equal(effect.history.length, 7201 * 16);
+  native.simulation.history = effect.history;
+  native.simulation.tick = 7203;
+  const longFrame = new ArrayBuffer(500000);
+  writeFrame(longFrame, frame);
+  const poses = new Float32Array(longFrame);
+  assert.equal(new Int32Array(longFrame)[39], 7201);
+  assert.equal(poses[40 + 12], 3);
+  assert.equal(poses[40 + 7200 * 16 + 12], 7203);
+  effect.write({ system: effect.model.system, index: 2 });
+  assert.equal(effect.emitters[0].nativeVisible, false);
+  effect.dispose();
+}
+{
+  const programs = { 1: { id: 1, tail: 1, parameters: ['spawn'] }, variants: [
+    { values: { spawn: [0], color: [1, 0, .5] }, programs: { 1: { id: 2, tail: 1 } } },
+  ] };
+  for (const value of [0, 1]) {
+    const effect = new ParticleEffect({ root, assets, model: { emitters: [emitter('notify', 1)] },
+      parameters: [{ name: 'Color', isVector: true, x: 1, y: 0, z: .5 }, { name: 'Spawn', value }] });
+    effect.useSimulation(programs, false);
+    assert.equal(effect.emitters[0].nativePlan?.id, value === 0 ? 2 : undefined);
+    effect.dispose();
+  }
+}
+{
+  const meshes = new EffectAssets();
+  meshes.meshes.split = 'two-parts';
+  let loaded;
+  meshes.gltfLoader.load = (_, done) => { loaded = done; };
+  const scene = new THREE.Group();
+  const right = new THREE.Mesh(new THREE.PlaneGeometry());
+  right.position.x = 2;
+  scene.add(new THREE.Mesh(new THREE.PlaneGeometry()), right);
+  const split = (i, override, ...modules) => ({
+    ...emitter('split', i, moduleOf('typedatamesh', { boverridematerial: override }), ...modules), mesh: 'split',
+  });
+  const fx = new ParticleEffect({ root, parent, assets: meshes, model: { emitters: [
+    split(1, true), split(2, false), split(3, true, moduleOf('meshmaterial', {})),
+  ] } });
+  loaded({ scene });
+  const [both, single, slots] = fx.emitters.map(e => e.geometry);
+  assert.equal(both.attributes.position.count, 8);
+  assert.equal(both.attributes.position.getX(4), 150);
+  assert.equal(both.index.count, 12);
+  assert.equal(single.index.count, 6);
+  assert.equal(slots.index.count, 6);
+  meshes.mesh('split', g => assert.equal(g.attributes.position, both.attributes.position), true);
+  fx.dispose();
+  meshes.textures.spark = meshes.textures.ring = { shader: { factories: { flocalvertexfactory: 'mesh' }, shaders: { mesh: shader } } };
+  const paired = new ParticleEffect({ root, parent, assets: meshes, model: { emitters: [
+    { ...split(1, true, moduleOf('meshmaterial', {})), meshMaterials: [{ name: 'spark' }, { name: 'ring' }] },
+  ] } });
+  paired.update(.1);
+  paired.write();
+  const view = { camera: nativeCamera, renderer: { domElement: { width: 4 } } };
+  const capture = () => captureFrame(view, { time: .1, effects: [{ effect: paired }] }, true, {});
+  assert.equal(paired.particleCount, 1);
+  const pair = capture().groups;
+  assert.deepEqual(pair.map(g => g.material), ['spark', 'ring']);
+  assert.deepEqual(pair[0].instances, pair[1].instances);
+  assert.notEqual(pair[0].meshIndex, pair[1].meshIndex);
+  const [a, b] = paired.drawEmitters;
+  b.meshGeometry.setAttribute('position', a.meshGeometry.attributes.position);
+  b.geometry.setAttribute('position', a.geometry.attributes.position);
+  const shared = capture();
+  assert.notEqual(shared.groups[0].meshIndex, shared.groups[1].meshIndex);
+  paired.useSimulation({ 1: { id: 1, tail: 2 } }, false);
+  paired.write();
+  assert.deepEqual(capture().groups.map(g => g.simulation.id), [1, 1]);
+  paired.write({ system: 'another', index: 1 });
+  assert.equal(capture().groups.length, 0);
+  paired.dispose();
+  assert.ok(paired.drawEmitters.every(e => e.disposed));
+}
+// Repeated rotated meshes must fit the native frame budget without combining their particles.
+{
+  const meshes = new EffectAssets();
+  const base = new THREE.PlaneGeometry(2, 1, 64, 64);
+  const original = base.attributes.position.array.slice();
+  meshes.meshes = { slab: 'a', other: 'b' };
+  meshes.loadedMeshes.set('a', { geometry: base });
+  meshes.loadedMeshes.set('b', { geometry: base.clone() });
+  meshes.textures.spark = { shader: { factories: { flocalvertexfactory: 'mesh' }, shaders: { mesh: shader } } };
+  const slab = (i, yaw, mesh = 'slab') => ({
+    ...emitter('slab' + i, i, moduleOf('typedatamesh', { yaw, roll: yaw ? 90 : 0 })), mesh,
+  });
+  const repeat = new ParticleEffect({ root, parent, assets: meshes, model: { emitters: [
+    ...Array.from({ length: 8 }, (_, i) => slab(i + 1, 90)), slab(9, -90), slab(10, 0), slab(11, 90, 'other'),
+  ] } });
+  repeat.update(0.1);
+  repeat.emitters[0].particles[0].pos.x = 10;
+  repeat.write();
+  const frame = captureFrame({ camera: nativeCamera, renderer: { domElement: { width: 4 } } },
+    { time: 0.1, effects: [{ effect: repeat }] }, true, {});
+  assert.equal(frame.omitted, 0);
+  assert.equal(frame.meshes.length, 4);
+  assert.equal(frame.groups.length, 11);
+  assert.equal(frame.groups.filter(g => g.meshIndex === 0).length, 8);
+  assert.equal(frame.groups.filter(g => g.instances[0] === 10).length, 1);
+  assert.deepEqual(base.attributes.position.array, original);
+  assert.notDeepEqual(frame.meshes[0].vertices, frame.meshes[1].vertices);
+  const wire = new ArrayBuffer(4 * 1024 * 1024);
+  const packet = { ...frame, scene: null, depth: new Uint8Array(32), colour: new Uint8Array(32) };
+  const initial = writeFrame(wire, packet);
+  const prior = new Map(packet.meshes.map((mesh, i) => [mesh, i]));
+  const next = writeFrame(wire, packet, prior);
+  assert.ok(next < initial / 10);
+  assert.equal(new Int32Array(wire)[0], 17);
+  assert.deepEqual([...new Int32Array(wire, 38 * 4, 4)], [1, 2, 3, 4]);
+  const swapped = { ...packet, meshes: [packet.meshes[2], { ...packet.meshes[1] }] };
+  writeFrame(wire, swapped, prior);
+  assert.deepEqual([...new Int32Array(wire, 38 * 4, 2)], [3, 0]);
+  assert.equal(writeFrame(wire, packet, new Map()), initial);
+  const extended = new THREE.PlaneGeometry(1, 1);
+  extended.setAttribute('uv3', extended.attributes.uv.clone());
+  meshes.meshes.extra = 'c';
+  meshes.loadedMeshes.set('c', { geometry: extended });
+  const extra = new ParticleEffect({ root, parent, assets: meshes, model: { emitters: [slab(12, 0, 'extra')] } });
+  extra.update(.1);
+  extra.write();
+  const wide = captureFrame({ camera: nativeCamera, renderer: { domElement: { width: 4 } } },
+    { time: .1, effects: [{ effect: extra }] }, true, {}).meshes[0];
+  assert.equal(wide.stride, 24);
+  assert.deepEqual(wide.vertices.slice(20, 24), [0, 0, 0, 1]);
+  writeFrame(wire, { ...packet, meshes: [packet.meshes[0], wide] }, prior);
+  assert.equal(new Int32Array(wire)[0], 145);
+  assert.deepEqual([...new Int32Array(wire, 38 * 4, 4)], [1, 0, 24, 96]);
+  extra.dispose();
+  repeat.dispose();
+}
+const live = captureFrame({ camera: nativeCamera, renderer: { domElement: { width: 4 } },
+  readEffectInputs: (w, h, colour, refresh) => {
+    assert.deepEqual([w, h, colour, refresh], [4, 2, true, true]);
+    return { depth: new Uint8Array(32).fill(11), colour: new Uint8Array(32).fill(22) };
+  }
+}, { time: 0.25, effects: [{ effect: fx }] }, true);
+const exchange = new ArrayBuffer(4096);
+const size = writeFrame(exchange, live);
+assert.deepEqual([...new Int32Array(exchange, 0, 3)], [1, 4, 2]);
+assert.equal(new Float32Array(exchange)[4], 0.25);
+assert.ok(new Uint8Array(exchange, size - 64, 32).every(n => n === 11));
+assert.ok(new Uint8Array(exchange, size - 32, 32).every(n => n === 22));
+assert.throws(() => writeFrame(new ArrayBuffer(32), live), RangeError);
+const { captureScene, sceneLights, writeScene } = await import(new URL('native-scene.js', viewer));
+const stage = new THREE.Group();
+const box = new THREE.Mesh(new THREE.BoxGeometry());
+box.material.userData = { gameSlot: 0, nativeConstants: () => [1, 2, 3, 4] };
+const copy = box.clone();
+stage.add(box, copy);
+const sceneViewer = {
+  camera: nativeCamera, renderer: { domElement: { width: 4 } }, grid: new THREE.GridHelper(4, 2),
+  state: { model: stage, lods: new Map([[0, [box, copy]], [1, [box]]]), lod: 0, shading: 'game', light: 'studio', toggles: {} },
+  backdrop: () => [0.2, 0.3, 0.4],
+};
+assets.textures.distortion = { shader: { factories: {}, distortionFactories: { fparticlevertexfactory: 'shift' },
+  shaders: { shift: { ...shader, constantBuffers: { ark_cb0: [1, 2, 3, 4] } } } } };
+const special = new ParticleEffect({ root, parent, assets, model: { emitters: [
+  { ...emitter('distortion', 1), material: 'distortion' },
+  emitter('light', 3, moduleOf('typedatalight', {}), moduleOf('size', { startsize: table(80, 80, 80) })),
+] } });
+special.update(0.1);
+special.write();
+const sample = { effects: [{ effect: special }], time: 0.1 };
+const initial = captureScene(sceneViewer, sample);
+{
+  const geometry = new THREE.BoxGeometry();
+  const positions = geometry.attributes.position;
+  const target = positions.clone();
+  target.setX(0, 4);
+  geometry.morphAttributes.position = [target];
+  const a = new THREE.Mesh(geometry), b = new THREE.Mesh(geometry);
+  const state = { ...sceneViewer.state, lods: new Map([[0, [a, b]]]) };
+  const capture = previous => captureScene({ ...sceneViewer, state }, sample, previous);
+  const read = data => {
+    const x = [], skip = () => {};
+    writeScene(data, skip, skip, values => {
+      if (values.length === positions.count * 30) x.push(values[0]);
+    }, skip, skip);
+    return x;
+  };
+  const base = positions.getX(0);
+  a.morphTargetInfluences[0] = .5;
+  const first = capture();
+  assert.deepEqual(read(first), [(base + 4) * .5, base]);
+  assert.equal(capture(first.scene).upload, false);
+  geometry.morphTargetsRelative = true;
+  b.morphTargetInfluences[0] = 1;
+  assert.deepEqual(read(capture(first.scene)), [base + 2, base + 4]);
+  assert.equal(positions.getX(0), base);
+}
+assert.equal(initial.overlays.length, 1);
+sceneViewer.arena = true;
+assert.equal(captureScene(sceneViewer, sample, initial.scene).overlays.length, 0);
+assert.equal(sceneViewer.grid.visible, true);
+sceneViewer.arena = false;
+assert.equal(captureScene(sceneViewer, sample, initial.scene).overlays.length, 1);
+assert.equal(initial.scene.streams.size, 1);
+assert.equal(initial.parts.length, 2);
+assert.equal(initial.lights.length, 8);
+assert.equal(initial.lights[0], 4);
+assert.ok(Math.abs(initial.lights[3] - 0.8) < 0.0001);
+assert.equal(captureFrame(sceneViewer, sample).groups.length, 0);
+const nativeInput = captureFrame(sceneViewer, sample, true, initial);
+assert.equal(nativeInput.groups[0].distortion, true);
+assert.deepEqual(nativeInput.groups[0].constants, [1, 2, 3, 4]);
+const sceneBytes = new ArrayBuffer(16384);
+const uploaded = writeFrame(sceneBytes, nativeInput);
+assert.equal(new Int32Array(sceneBytes)[0], 3);
+{
+  const editor = { ...sceneViewer, centimetres: true, state: { light: 'studio', toggles: {} } };
+  const standalone = captureScene(editor, sample);
+  assert.equal(standalone.parts.length, 0);
+  assert.ok(Math.abs(standalone.lights[3] - .008) < .00001);
+  const frame = captureFrame(editor, sample, true, standalone);
+  assert.ok(frame.shaders.some(([name]) => name === 'distortion'));
+  assert.ok(writeFrame(sceneBytes, frame) > 0);
+  assert.equal(new Int32Array(sceneBytes)[0], 35);
+  assert.equal(writeFrame(sceneBytes, nativeInput), uploaded);
+}
+{
+  const flash = new THREE.Vector4(.03, .35, 1, .6);
+  const scene = captureScene(sceneViewer, { ...sample, flash });
+  const cue = scene.overlays.at(-1);
+  assert.equal(cue.flash, true);
+  assert.deepEqual(cue.data, new Float32Array(flash.toArray()));
+  assert.equal(writeFrame(sceneBytes, { ...nativeInput, scene }), uploaded + 8 + cue.data.byteLength);
+  flash.w = 0;
+  assert.equal(captureScene(sceneViewer, { ...sample, flash }).overlays.length, 1);
+}
+{
+  const bones = new Float32Array(32);
+  const skinned = { ...nativeInput, scene: { ...initial, parts: initial.parts.map(part => ({ ...part, bones })) } };
+  assert.equal(writeFrame(sceneBytes, skinned), uploaded + bones.byteLength);
+  skinned.scene.parts[1].bones = bones.slice();
+  assert.equal(writeFrame(sceneBytes, skinned), uploaded + 2 * bones.byteLength);
+}
+{
+  const emitter = { factory: 'fparticlevertexfactory', materialName: 'glow', model: { enabled: true } };
+  const warm = { effects: [{ emitters: [emitter, emitter, { ...emitter, distortion: { factory: 'offset' } }] }] };
+  const hinted = captureFrame(sceneViewer, { ...sample, warm }, true, initial);
+  assert.deepEqual(hinted.shaders, [['glow', emitter.factory], ['glow', 'distort:offset']]);
+  assert.ok(writeFrame(sceneBytes, hinted) > uploaded);
+  assert.equal(new Int32Array(sceneBytes)[0], 35);
+  assert.equal(captureFrame(sceneViewer, { ...sample, warm }, true, { upload: false }).shaders, null);
+}
+copy.visible = false;
+const next = captureScene(sceneViewer, sample, initial.scene);
+assert.equal(next.upload, false);
+assert.equal(next.parts[1], null);
+assert.ok(writeFrame(sceneBytes, captureFrame(sceneViewer, sample, true, next)) < uploaded - 2000);
+{
+  const target = { kind: 3, width: 8, height: 48, values: [0, 1, 0, 1, 0, 0], pixels: new Uint8Array(8 * 48 * 4).fill(21) };
+  const sky = { ...target, kind: 4, pixels: new Uint8ClampedArray(target.pixels.length).fill(77) };
+  sceneViewer.renderer.readRenderTargetPixels = () => assert.fail('native reflections must not read a WebGL target');
+  sceneViewer.nativeLighting = () => ({ target, sky, blur: 0.25, background: 2 });
+  sceneViewer.state.light = 'game';
+  const lit = captureScene(sceneViewer, sample, next.scene);
+  assert.equal(lit.lighting.mode, 3);
+  const memory = new ArrayBuffer(16 * 1024 * 1024);
+  const used = writeFrame(memory, captureFrame(sceneViewer, sample, true, lit));
+  const length = target.pixels.length;
+  assert.equal(new Uint8Array(memory, used - length)[0], 77);
+  assert.equal(new Uint8Array(memory, used - length * 2 - 36)[0], 21);
+  for (const mode of ['studio', 'headlight', 'flat', 'game']) {
+    sceneViewer.state.light = mode;
+    const again = captureScene(sceneViewer, sample, lit.scene);
+    assert.deepEqual(again.lighting.pixels, [null, null]);
+    assert.equal(writeFrame(sceneBytes, captureFrame(sceneViewer, sample, true, again)), used - (length + 32) * 2);
+  }
+  sceneViewer.nativeLighting = () => ({ target: { ...target, width: 300 } });
+  assert.throws(() => captureScene(sceneViewer, sample, lit.scene), /environment map/);
+  delete sceneViewer.nativeLighting;
+  sceneViewer.state.light = 'studio';
+}
+sceneViewer.state.lod = 1;
+assert.equal(captureScene(sceneViewer, sample, initial.scene).upload, true);
+sceneViewer.state.toggles.wireframe = true;
+assert.equal(captureScene(sceneViewer, sample, initial.scene).lighting.flags, 8);
+sceneViewer.state.geometryRevision = 1;
+assert.equal(captureScene(sceneViewer, sample, next.scene).upload, true);
+{
+  const state = { ...sceneViewer.state, toggles: { backfaces: true }, lod: next.scene.lod };
+  const editor = { ...sceneViewer, state, nativeLighting: null };
+  const modes = ['game', 'recipe', 'stored', 'materialIds', 'vertexColors', 'clay'];
+  let prior;
+  for (const [mode, shading] of modes.entries()) {
+    state.shading = shading;
+    const update = captureScene(editor, sample, prior);
+    assert.equal(update.lighting.flags, 16 | mode);
+    assert.equal(update.upload, !prior);
+    prior = update.scene;
+  }
+  state.geometryRevision++;
+  assert.ok(captureScene(editor, sample, prior).upload);
+}
+special.dispose();
+const offsets = assets.textures.distortion.shader;
+{
+  const factory = 'fparticlebeamtrailvertexfactory';
+  offsets.distortionFactories[factory] = 'shift';
+  const effect = new ParticleEffect({ root, parent, assets, model: { emitters: [
+    { ...emitter('distortion', 1, moduleOf('typedataribbon', {})), material: 'distortion' },
+  ] } });
+  effect.useSimulation({ 1: { id: 15, tail: 1, ribbon: true } }, false);
+  effect.update(.25);
+  effect.write();
+  const frame = captureFrame(sceneViewer, { time: .25, effects: [{ effect }] }, true, initial);
+  assert.equal(frame.omitted, 0);
+  assert.equal(frame.groups[0].factory, factory);
+  assert.equal(frame.groups[0].simulation.id, 15);
+  assert.equal(frame.groups[0].distortion, true);
+  effect.dispose();
+  delete offsets.distortionFactories[factory];
+}
+{
+  const screen = { factories: { fparticlevertexfactory: 'scene' }, shaders: { scene: shader }, materialMap: 'FX_N_Po_Basewater' };
+  assets.textures.screen = { shader: screen };
+  assets.textures.noScene = { shader: { ...screen, shaders: { scene: { ...shader, samplers: {} } } } };
+  const effect = new ParticleEffect({ root, parent, assets, model: { emitters: [
+    { ...emitter('water', 1), material: 'screen' },
+    { ...emitter('unbound', 2), material: 'noScene' },
+  ] } });
+  effect.useSimulation({ 1: { id: 9, tail: 1 } }, false);
+  effect.update(.25);
+  effect.write();
+  const groups = captureFrame(sceneViewer, { time: .25, effects: [{ effect }] }, true, initial).groups;
+  assert.equal(groups.length, 1);
+  assert.equal(groups[0].simulation.id, 9);
+  assert.equal(groups[0].distortion, false);
+  assert.equal(effect.emitters[1].visible, false);
+  effect.dispose();
+}
+{
+  offsets.shaders.shift.timeRates = [2, 0, -1, 0];
+  const effect = new ParticleEffect({ root, parent, assets, model: { emitters: [
+    { ...emitter('distortion', 1), material: 'distortion' },
+  ] } });
+  effect.useSimulation({ 1: { id: 12, tail: 1 } }, false);
+  effect.update(.25);
+  effect.write();
+  const input = { time: .25, effects: [{ effect }] };
+  const group = captureFrame(sceneViewer, input, true, initial).groups[0];
+  assert.equal(group.simulation.id, 12);
+  assert.equal(group.distortion, true);
+  assert.equal(group.instances.length, 0);
+  assert.ok(Math.abs(group.constants[0] - 1.5) < 1e-6);
+  assert.ok(Math.abs(group.constants[2] - 2.75) < 1e-6);
+  assert.equal(captureFrame(sceneViewer, input).groups.length, 0);
+  effect.write({ system: 'other', index: 1 });
+  assert.equal(captureFrame(sceneViewer, input, true, initial).groups.length, 0);
+  effect.dispose();
+  delete offsets.shaders.shift.timeRates;
+}
+offsets.factories.fparticlevertexfactory = 'base';
+offsets.shaders.base = shader;
+offsets.shaders.shift.zeroOffset = true;
+const restored = new ParticleEffect({ root, parent, assets, model: { emitters: [
+  { ...emitter('distortion', 1), material: 'distortion' },
+] } });
+restored.update(0.1);
+restored.write();
+assert.equal(restored.emitters[0].shaderId, 'base');
+assert.equal(restored.emitters[0].geometry.instanceCount, 1);
+assert.equal(restored.emitters[0].distortionCount, 0);
+restored.dispose();
+assert.ok(Math.abs(detached.positions[0] - 4.01) < 1e-5);
+const before = [...random.positions];
+fx.reset();
+for (let i = 0; i < 30; i++) fx.update(1 / 120);
+fx.write();
+assert.deepEqual([...random.positions], before);
+assert.equal(attached.positions[0], 5);
+
+function simulate(spec, count, required = {}) {
+  Object.assign(spec.modules[0].values, required);
+  spec.modules[1].values.burstlist[0].count = count;
+  const effect = new ParticleEffect({ root, parent, assets, model: { emitters: [spec] } });
+  effect.update(0.1);
+  effect.write();
+  return effect;
+}
+
+{
+  const range = { ...table(0, 0, 0), chunkSize: 6, values: [0, 0, 1, 2, 3, 5, 10, 15] };
+  assert.deepEqual(sampleTable({ ...range, operation: 3 }, 0, [.75, 0, 0]), [5, 10, 15]);
+  assert.deepEqual(sampleTable({ ...range, operation: 3 }, 0, [.25, 1, 1]), [1, 2, 3]);
+  assert.deepEqual(sampleTable({ ...range, axisLock: 4 }, 0, [.25, 1, 1]), [2, 4, 6]);
+  const curve = { ...table(0, 0, 0), values: [0, 0, 1, 2, 3, 9, 4, 3, 0, 0, 0], curve: [
+    { time: 0, mode: 'cim_curveuser', leave: [2, 0, 0] },
+    { time: 2, mode: 'cim_constant', arrive: [0, 0, 0] },
+    { time: 3, mode: 'cim_linear' },
+  ] };
+  assert.deepEqual(sampleTable(curve, -1, []), [1, 2, 3]);
+  assert.deepEqual(sampleTable(curve, 1, []), [5.5, 3, 3]);
+  assert.deepEqual(sampleTable(curve, 2.5, []), [9, 4, 3]);
+  assert.deepEqual(sampleTable(curve, 4, []), [0, 0, 0]);
+  const scalar = { dimensions: 1, values: [0, 1, 0, 1, 0], curve: [
+    { time: 0, mode: 'cim_curveuser', leave: [2] },
+    { time: .5, mode: 'cim_constant', arrive: [0] }, { time: 1, mode: 'cim_linear' },
+  ] };
+  assert.equal(sampleTable(scalar, .25, []), .625);
+  assert.equal(sampleTable(scalar, .75, []), 1);
+  assert.equal(surfaceHeight([10, 30, 30, 50], 0, 0), .3);
+  assert.equal(surfaceHeight([10, 30, 30, null], 0, 0), null);
+  assert.equal(surfaceHeight([10, 30, 30, 500], 0, 0), 5);
+  assert.equal(surfaceHeight([10, 30, 30, 50], 1, 0), null);
+
+  const light = simulate(emitter('lamp', 1, ef('typedatalight', {
+    light: { radius: 200, lightcolor: [1, 0, 1], brightness: 10, falloffexponent: 3 },
+  })), 1);
+  assert.deepEqual(sceneLights({ effects: [{ effect: light }] }).slice(3), [2, 10, 0, 10, 3]);
+  light.dispose();
+  const lamp = new ParticleEffect({ root, parent, assets, model: { emitters: [
+    emitter('lamp', 1, ef('typedatalight', { light: { lightcolor: [1, 0, 1], brightness: 10, falloffexponent: 3 } })),
+  ] } });
+  lamp.useSimulation({ 1: { id: 4, tail: 2, light: true } }, false);
+  lamp.update(.1);
+  lamp.write();
+  const lit = { time: .1, effects: [{ effect: lamp }] };
+  const request = captureFrame(sceneViewer, lit, true, initial);
+  assert.equal(request.groups[0].factory, 'light');
+  assert.deepEqual(request.groups[0].constants, [10, 0, 10, 3]);
+  assert.equal(sceneLights(lit).length, 0);
+  assert.ok(writeFrame(sceneBytes, request) > 0);
+  lamp.dispose();
+
+  const colour = { name: 'Color', dimensions: 3, constant: [4, 2.5, 1], modes: Array(3).fill('dpm_direct') };
+  const coloured = new ParticleEffect({ root, parent, assets, parameters: [{ name: 'Color', isVector: true, x: 1, y: 2, z: 5 }],
+    model: { emitters: [emitter('lamp', 1, ef('typedatalight', { light: { radius: 200, lightcolor: [1, .5, .2], brightness: 10 } }),
+      moduleOf('coloroverlife', { coloroverlife: colour }))] } });
+  coloured.update(.1);
+  coloured.write();
+  assert.deepEqual(sceneLights({ effects: [{ effect: coloured }] }).slice(3), [2, 2, 4, 10, 2]);
+  coloured.dispose();
+
+  const multiplier = { name: 'Color', dimensions: 3, constant: [5, 4, 3], modes: Array(3).fill('dpm_normal'),
+    minInput: [0, 0, 0], minOutput: [0, 0, 0], maxInput: [100, 100, 100], maxOutput: [100, 100, 100],
+    multiply: true, base: table(2, 1, .5) };
+  const hdr = simulate(emitter('hdr', 1, moduleOf('color', { startcolor: multiplier })), 1);
+  assert.deepEqual(hdr.emitters[0].particles[0].color, [10, 4, 1.5]);
+  hdr.dispose();
+}
+
+for (const index of [1, 2]) {
+  const source = emitter('moving', index, moduleOf('velocity', { startvelocity: table(100, 0, 0) }),
+    moduleOf('rotation', { startrotation: table(.5) }));
+  const child = emitter('child', 3, ef('locationemitter', { emittername: 'moving', inheritsourcevelocity: true,
+    inheritsourcevelocityscale: .5, binheritsourcerotation: true, inheritsourcerotationscale: .25 }));
+  const linked = new ParticleEffect({ root, parent, assets, model: { emitters: [child, source] } });
+  linked.update(.1);
+  const particle = linked.emitters[0].particles[0];
+  assert.ok(Math.abs(particle.vel.x - 50) < 1e-5);
+  assert.equal(particle.rot, Math.PI / 4);
+  linked.dispose();
+}
+
+for (const local of [true, false]) {
+  const follow = simulate(emitter('curve', 1,
+    moduleOf('location', { startlocation: table(800, 800, 800) }),
+    moduleOf('lifetime', { lifetime: table(0.4) }),
+    moduleOf('locationdirect', {
+      location: { ...table(0, 0, 0), values: [0, 1000, 0, 0, 0, 1000, 20, 40], timeScale: 1 },
+      locationoffset: table(10, 5, 0),
+    })), 1, { buselocalspace: local });
+  const particle = follow.emitters[0].particles[0];
+  const expected = new THREE.Vector3(260, 10, 10);
+  if (!local) parent.localToWorld(expected);
+  assert.ok(particle.pos.distanceTo(expected) < 1e-5);
+  assert.ok(Math.abs(particle.vel.x - (local ? 2500 : 25)) < 1e-4);
+  follow.dispose();
+}
+assets.textures.spark.shader.factories.fparticlebeamtrailvertexfactory = 'normal';
+const mover = new THREE.Group();
+mover.scale.setScalar(0.01);
+root.add(mover);
+const flipbook = simulate(emitter('smoke', 1, moduleOf('subuv', { subimageindex: table(15.25) })), 1,
+  { subimages_horizontal: 8, subimages_vertical: 4, interpolationmethod: 'psuvim_linear_blend' });
+const flip = flipbook.emitters[0];
+assert.deepEqual(flip.subImages, [8, 4]);
+assert.equal(flip.material.uniforms.blendFrames.value, 1);
+assert.equal(flip.sizes[2], 15.25);
+assert.equal(flip.nextFrames[0], 16);
+flipbook.dispose();
+const stream = emitter('continuous', 1, moduleOf('velocity', { startvelocity: table(60, 0, 0) }));
+Object.assign(stream.modules[1].values, { burstlist: [], rate: table(240) });
+const fast = new ParticleEffect({ root, parent: mover, assets, model: { emitters: [stream] } });
+fast.update(1 / 60);
+assert.deepEqual(fast.emitters[0].particles.map(p => p.pos.x), [0.75, 0.5, 0.25, 0]);
+fast.update(1 / 60);
+assert.deepEqual(fast.emitters[0].particles.map(p => p.pos.x), [1.75, 1.5, 1.25, 1, 0.75, 0.5, 0.25, 0]);
+fast.dispose();
+const mount = new THREE.Group();
+mount.scale.setScalar(.01);
+mount.rotation.y = Math.PI / 2;
+mount.position.y = 3;
+root.add(mount);
+for (const index of [1, 2]) {
+  const bolt = emitter('bolt', index, moduleOf('velocity', { startvelocity: table(120, 0, 0), binworldspace: true }),
+    moduleOf('acceleration', { acceldata: table(60, 0, 0), balwaysinworldspace: true }));
+  const shot = new ParticleEffect({ root, parent: mount, assets, model: { emitters: [bolt] } });
+  shot.update(1 / 60);
+  const velocity = shot.emitters[0].particles[0].vel.clone();
+  if (index === 1) velocity.applyMatrix3(new THREE.Matrix3().setFromMatrix4(mount.matrixWorld));
+  assert.ok(velocity.distanceTo(new THREE.Vector3(1.21, 0, 0)) < 1e-5);
+  shot.dispose();
+  for (const world of [true, false]) {
+    const absolute = emitter('absolute', index, ef('velocityoverlifetime', {
+      absolute: true, binworldspace: world, veloverlife: table(120, 0, 0),
+    }));
+    const trail = new ParticleEffect({ root, parent: mount, assets, model: { emitters: [absolute] } });
+    trail.update(1 / 60);
+    const position = trail.emitters[0].particles[0].pos.clone();
+    if (index === 1) mount.localToWorld(position);
+    assert.ok(position.distanceTo(new THREE.Vector3(world ? .02 : 0, 3, world ? 0 : -.02)) < 1e-5);
+    trail.dispose();
+  }
+  for (const skip of [0, 1]) {
+    const ice = emitter('ice', index, moduleOf('locationonground', { foffsetheight: 10, skiplocation: table(skip) }));
+    const patch = new ParticleEffect({ root, parent: mount, assets, model: { emitters: [ice] } });
+    patch.update(1 / 60);
+    const pos = patch.emitters[0].particles[0].pos.clone();
+    if (index === 1) mount.localToWorld(pos);
+    assert.ok(Math.abs(pos.y - (skip ? 3 : .1)) < 1e-5);
+    patch.dispose();
+  }
+}
+root.remove(mount);
+const ring = emitter('radial', 1, moduleOf('locationprimitivecylinder', {
+  heightaxis: 'pmlpc_heightaxis_x', startradius: table(10), startheight: table(20), surfaceonly: true,
+  positive_x: false, negative_z: false, velocity: true, velocityscale: table(2),
+}));
+ring.modules[1].values.burstlist = [{ count: 32 }];
+const spray = new ParticleEffect({ root, parent: mover, assets, model: { emitters: [ring] } });
+spray.update(1 / 60);
+assert.equal(spray.emitters[0].particles.length, 32);
+for (const { pos, vel } of spray.emitters[0].particles) {
+  assert.ok(pos.x <= 0 && pos.x >= -10 && pos.y >= 0);
+  assert.ok(vel.x === 0 && Math.abs(vel.length() - 20) < 1e-5);
+}
+spray.dispose();
+const generator = emitter('source', 0, moduleOf('eventgenerator', { events: [
+  { type: 'epet_spawn', customname: 'Center', frequency: 2 },
+  { type: 'epet_death', customname: 'center' },
+] }), moduleOf('location', { startlocation: table(100, 0, 0) }));
+generator.modules[1].values.burstlist = [{ count: 4 }];
+const receiver = emitter('sparks', 2, moduleOf('eventreceiverspawn', {
+  eventgeneratortype: 'epet_spawn', eventname: 'center', spawncount: table(3),
+}), moduleOf('eventgenerator', { events: [{ type: 'epet_spawn', customname: 'center' }] }));
+receiver.modules[1].values.burstlist = [];
+const events = new ParticleEffect({ root, parent, assets, model: { emitters: [receiver, generator] } });
+for (let pass = 0; pass < 2; pass++) {
+  events.reset();
+  events.update(2 / 60);
+  assert.equal(events.emitters[0].particles.length, 6);
+  assert.ok(events.emitters[0].particles.every(p => Math.abs(p.pos.x - (parent.position.x + parent.scale.x * 100)) < 1e-5));
+}
+events.dispose();
+const debris = emitter('debris', 0, moduleOf('velocity', { startvelocity: table(0, 0, -120) }),
+  moduleOf('location', { startlocation: table(0, 0, 1) }),
+  moduleOf('collision', { dampingfactor: table(.1, .2, .5), maxcollisions: table(2), collisioncompletionoption: 'epcc_freezemovement' }),
+  moduleOf('eventgenerator', { events: [{ type: 'epet_collision', customname: 'hit', bfirsttimeonly: true }] }));
+const chips = emitter('chips', 2, moduleOf('eventreceiverspawn', {
+  eventgeneratortype: 'epet_collision', eventname: 'hit', spawncount: table(2), binheritvelocity: true,
+  inheritvelocityscale: table(1, 1, .5),
+}));
+chips.modules[1].values.burstlist = [];
+const impact = new ParticleEffect({ root, parent, assets, model: { emitters: [debris, chips] } });
+for (let pass = 0; pass < 2; pass++) {
+  impact.reset();
+  impact.update(1 / 60);
+  const rock = impact.emitters[0].particles[0];
+  assert.equal(rock.pos.y, 0);
+  assert.equal(rock.vel.y, 60);
+  assert.equal(rock.bounces, 1);
+  const pieces = impact.emitters[1].particles;
+  assert.equal(pieces.length, 2);
+  assert.ok(Math.abs(pieces[0].vel.y - .3) < 1e-6);
+  rock.vel.y = -60;
+  impact.update(2 / 60);
+  assert.ok(rock.resting);
+  assert.equal(rock.vel.length(), 0);
+  assert.equal(pieces.length, 2);
+}
+impact.dispose();
+for (const local of [true, false]) {
+  const falling = emitter('falling', 1, moduleOf('velocity', { startvelocity: table(0, 0, -60) }),
+    moduleOf('killheight', { babsolute: true, bfloor: true }),
+    moduleOf('eventgenerator', { events: [{ type: 'epet_death', customname: 'stop' }] }));
+  falling.modules[0].values.buselocalspace = local;
+  const end = emitter('end', 2, moduleOf('eventreceiverspawn', {
+    eventgeneratortype: 'epet_death', eventname: 'stop', spawncount: table(1),
+  }));
+  end.modules[1].values.burstlist = [];
+  const drops = new ParticleEffect({ root, parent, assets, ground: -.015, model: { emitters: [falling, end] } });
+  drops.update(1 / 60);
+  assert.equal(drops.emitters[0].particles.length, 1);
+  drops.update(1 / 60);
+  assert.equal(drops.emitters[0].particles.length, 0);
+  assert.equal(drops.emitters[1].particles.length, 1);
+  assert.ok(Math.abs(drops.emitters[1].particles[0].pos.y + .02) < 1e-6);
+  drops.dispose();
+}
+for (const settings of [{}, { bclipsourcesegement: true }, { bclipsourcesegement: false }, { bclipsourcesegment: false }]) {
+  const clip = settings.bclipsourcesegement ?? settings.bclipsourcesegment ?? true;
+  const strip = emitter('hand', 2, moduleOf('typedataribbon', settings),
+    moduleOf('lifetime', { lifetime: table(2) }));
+  mover.position.x = 0;
+  const hand = new ParticleEffect({ root, parent: mover, assets, model: { emitters: [strip] } });
+  hand.update(1 / 60);
+  mover.position.x = 2;
+  hand.update(1 / 60);
+  hand.write();
+  assert.equal(hand.emitters[0].particles.length, 1);
+  assert.equal(hand.emitters[0].geometry.instanceCount, clip ? 0 : 1);
+  if (!clip) assert.equal(hand.emitters[0].ribbonFields.end[0], 2);
+  hand.deactivate();
+  hand.write();
+  assert.equal(hand.emitters[0].geometry.instanceCount, 0);
+  hand.dispose();
+}
+const path = emitter('distance', 2, moduleOf('spawnperunit', { unitscalar: 40, spawnperunit: table(1), maxframedistance: 150 }),
+  moduleOf('size', { startsize: table(10, 10, 10) }),
+  moduleOf('sizescalebytime', { sizescalebytime: table(2, 3, 4) }));
+path.modules[1].values.burstlist = [];
+const moving = new ParticleEffect({ root, parent: mover, assets, model: { emitters: [path] } });
+for (let repeat = 0; repeat < 2; repeat++) {
+  mover.position.x = 0;
+  moving.reset();
+  for (const x of [0, 0.2, 1.2, 1.2, 9]) {
+    mover.position.x = x;
+    moving.update(1 / 60);
+  }
+  moving.write();
+  const particles = moving.emitters[0];
+  assert.deepEqual(particles.particles.map(p => Math.round(p.pos.x * 100)), [40, 80, 120]);
+  assert.deepEqual([...particles.sizes.slice(0, 2)].map(x => Math.round(x * 100)), [20, 30]);
+}
+moving.dispose();
+root.remove(mover);
+for (const angle of [30, 230]) {
+  const arc = simulate(emitter('lightning', 1, moduleOf('locationprimitivecylinderspin', {
+    startcylinderrot: table(angle), startradius: table(8), negative_x: false, negative_y: false, surfaceonly: true,
+  })), 2);
+  const a = angle * Math.PI / 180;
+  const point = new THREE.Vector3(8 * Math.cos(a), 0, 8 * Math.sin(a));
+  assert.ok(arc.emitters[0].particles.every(p => p.pos.distanceTo(point) < 1e-5));
+  arc.dispose();
+}
+{
+  const ring = simulate(emitter('ring', 1, ef('locationcirclesurface', {
+    surfaceaxis: 'pmlcs_circle_axis_yz', startradius: table(20),
+  })), 7);
+  const points = ring.emitters[0].particles.map(p => p.pos);
+  assert.equal(new Set(points.map(p => p.toArray().join(','))).size, 6);
+  assert.ok(points.every(p => p.x === 0 && Math.abs(p.length() - 20) < 1e-6));
+  assert.ok(points[0].equals(points[6]));
+  ring.dispose();
+
+  const stacked = simulate(emitter('ice', 1,
+    moduleOf('locationprimitivesphere', { startradius: table(1), surfaceonly: true }),
+    ef('locationcirclesurface', { startradius: table(20), splitcirclecount: 12 }),
+    moduleOf('velocity', { startvelocity: table(10, 0, 0) }),
+    moduleOf('velocity', { startvelocity: table(0, 0, 20) })), 12);
+  stacked.emitters[0].particles.forEach((p, i) => {
+    const angle = 2 * Math.PI * (i + .5) / 12;
+    const center = new THREE.Vector3(20 * Math.cos(angle) + 1, 2, 20 * Math.sin(angle));
+    assert.ok(Math.abs(p.pos.distanceTo(center) - 1) < 1e-5);
+  });
+  stacked.dispose();
+
+  const spin = simulate(emitter('seeded', 1, ef('locationprimitivecylinderspin_seeded', {
+    startradius: table(10), spinangle: table(-90), surfaceonly: true, randomseedinfo: { randomseeds: [74] },
+  })), 10);
+  const positions = () => spin.emitters[0].particles.map(p => p.pos.toArray());
+  const first = positions();
+  assert.equal(new Set(first.map(p => p[0])).size, 10);
+  assert.ok(first.every(([x, y, z]) => x >= 0 && y === 0 && z <= 0));
+  spin.reset();
+  spin.update(.1);
+  assert.deepEqual(positions(), first);
+  spin.dispose();
+
+  const orbit = simulate(emitter('tilted', 1, moduleOf('location', { startlocation: table(10, 12, 0) }),
+    ef('vortex', { dirx: 1, dirz: 0, posy: 2, power: 90 })), 1);
+  const point = orbit.emitters[0].particles[0].pos;
+  assert.ok(point.y > 1 && Math.abs(point.distanceTo(new THREE.Vector3(10, 0, 2)) - 10) < 1e-5);
+  orbit.dispose();
+}
+const ribbon = simulate(emitter('trail', 1, moduleOf('typedataribbon', { tilingdistance: 5, distancetessellationstepsize: 2 }),
+  moduleOf('locationprimitivecylinderspin', { spinaxis: 'pmlpcs_axis_x', startcylinderrot: table(90),
+    startradius: table(2), surfaceonly: true })), 3);
+const trail = ribbon.emitters[0];
+assert.ok(trail.particles[0].pos.distanceTo(new THREE.Vector3(0, 0, 2)) < 1e-5);
+trail.particles.forEach((p, i) => p.pos.set(i * 5, 0, 0));
+ribbon.write();
+assert.equal(trail.geometry.instanceCount, 2);
+assert.deepEqual([...trail.ribbonFields.uv.slice(0, 8)], [1, 0.5, 2, 1, 0.5, 0, 1, 0]);
+assert.equal(trail.ribbonFields.before[3], 3);
+assert.equal(trail.ribbonFields.end[0], 5);
+assert.equal(trail.ribbonFields.after[0], 10);
+trail.particles[2].pos.set(5, 5, 0);
+ribbon.write();
+assert.equal(trail.ribbonFields.before[3], 4);
+trail.ribbon.maxtessellationbetweenparticles = 1;
+ribbon.write();
+assert.equal(trail.ribbonFields.before[3], 2);
+delete trail.ribbon.maxtessellationbetweenparticles;
+trail.particles[2].pos.set(10, 0, 0);
+ribbon.write();
+const strip = captureFrame({ camera: nativeCamera }, { time: 0.1, effects: [{ effect: ribbon }] }).groups[0];
+assert.equal(strip.instances.length, 60);
+assert.deepEqual(strip.instances.slice(16, 19), [1, 2, 3]);
+assert.deepEqual(strip.instances.slice(56, 59), [0, 0, 0]);
+trail.particles[1].pos.set(0, 0, 0);
+trail.particles[1].alpha = 0.5;
+ribbon.write();
+assert.equal(trail.geometry.instanceCount, 1);
+assert.equal(trail.colors[3], 0.5);
+assert.equal(trail.ribbonFields.end[0], 10);
+assert.deepEqual([...trail.ribbonFields.uv.slice(0, 4)], [1, 0, 2, 0]);
+trail.particles[2].pos.set(0, 0, 0);
+ribbon.write();
+assert.equal(trail.geometry.instanceCount, 0);
+trail.particles.length = 1;
+ribbon.write();
+assert.equal(trail.geometry.instanceCount, 0);
+ribbon.dispose();
+
+assets.textures.spark.shader.factories.flocaldecalvertexfactory = 'projection';
+assets.textures.spark.shader.shaders.projection = {
+  ...shader, firstParameter: 3, constantBuffers: { ark_cb0: Array(12).fill(1) },
+};
+const decal = simulate(emitter('mark', 1, moduleOf('typedatadecal', { nearplane: -80, farplane: 300 }),
+  moduleOf('size', { startsize: table(40, 60, 0) })), 1, { screenalignment: 'psa_square' });
+const mark = captureFrame({ camera: nativeCamera }, { time: 0.1, effects: [{ effect: decal }] }).groups[0];
+assert.deepEqual(mark.instances.slice(12, 14), [40, 60]);
+assert.deepEqual(mark.constants.slice(8, 10), [-80, 300]);
+decal.dispose();
+
+const sorted = simulate(emitter('sorted', 1), 3, { sortmode: 'psortmode_viewprojdepth', maxdrawcount: 2 });
+const layer = sorted.emitters[0];
+layer.particles.forEach((p, i) => p.pos.z = -i);
+const camera = new THREE.PerspectiveCamera();
+layer.object.updateWorldMatrix(true, false);
+layer.object.userData.prepareParticles(camera);
+assert.equal(layer.geometry.instanceCount, 2);
+assert.equal(layer.positions[2], -2);
+camera.rotation.y = Math.PI;
+camera.updateMatrixWorld();
+layer.object.userData.prepareParticles(camera);
+assert.equal(Math.abs(layer.positions[2]), 0);
+assert.equal(layer.particles[2].pos.z, -2);
+sorted.dispose();
+
+for (const firstOnly of [true, false]) {
+  const timed = simulate(emitter('delay', 1, moduleOf('lifetime', { lifetime: table(2) })), 1,
+    { emitterdelay: 0.1, emitterduration: 0.2, emitterloops: 2, bdelayfirstlooponly: firstOnly, bkillondeactivate: true });
+  assert.equal(timed.particleCount, 0);
+  timed.update(0.25);
+  assert.equal(timed.particleCount, firstOnly ? 2 : 1);
+  timed.deactivate();
+  assert.equal(timed.particleCount, 0);
+  timed.dispose();
+}
+
+{
+  const spec = emitter('disabled rate', 1);
+  spec.modules[1].values.benabled = false;
+  const silent = simulate(spec, 3, { benabled: false, spawnrate: table(60), burstlist: [{ count: 1 }] });
+  assert.equal(silent.particleCount, 0);
+  assert.equal(silent.emitters[0].localSpace, true);
+  silent.dispose();
+}
+
+const burst = new ParticleEffect({ root, parent, assets, model: { emitters: [
+  emitter('line', 1, moduleOf('color', {}), moduleOf('size', { startsize: table(8, 60, 1) }),
+    moduleOf('sizemultiplylife', { benabled: false, lifemultiplier: table(1, 4, 1) }),
+    moduleOf('rotation', { startrotation: table(0.1) }), moduleOf('rotation', { startrotation: table(0.15) })),
+] } });
+burst.update(0.1);
+burst.write();
+const line = burst.emitters[0];
+assert.deepEqual([...line.colors.slice(0, 4)], [0, 0, 0, 1]);
+assert.equal(line.sizes[1], 60);
+assert.ok(Math.abs(line.positions[3] - Math.PI / 2) < 1e-5);
+assets.textures.spark.shader.factories.flocalvertexfactory = 'shifted';
+Object.assign(shader, { firstParameter: 2, meshDynamicRegister: 3,
+  function: 'floatBitsToUint(ark_cb0[1]); floatBitsToUint(ark_cb0[3]); floatBitsToUint(ark_cb0[4]);' });
+line.buildRenderer(new THREE.PlaneGeometry());
+assert.match(line.material.fragmentShader, /floatBitsToUint\(vColor\); floatBitsToUint\(vDyn\); floatBitsToUint\(ark_cb0\[4\]\)/);
+burst.dispose();
+
+let tick;
+globalThis.requestAnimationFrame = callback => { tick = callback; };
+globalThis.window = {};
+globalThis.document = { querySelector: () => null, documentElement: { classList: { contains: () => true } } };
+const { createSkillPreview, distributeSockets } = await import(new URL('skill-preview.js', viewer));
+const { bossCueAt, justGuardRoutes } = await import(new URL('boss-cues.js', viewer));
+{
+  const move = { kind: 'move', start: .5, stages: [1, 2] };
+  const warning = { kind: 'warning', start: 1, justGuard: true, modes: [1] };
+  const attack = { variantStarts: [0, 1], stages: [
+    { duration: 1, events: [] },
+    { duration: 2, events: [move] },
+    { duration: 2, events: [{ ...move, stages: [1, -1] }, warning] }
+  ] };
+  assert.deepEqual([...justGuardRoutes(attack, null)], [[1, [1, 1]]]);
+  assert.equal(justGuardRoutes(attack, 0).size, 0);
+  attack.stages[2].events[0].stages = [1];
+  assert.equal(justGuardRoutes(attack, 1).size, 0);
+}
+{
+  const guard = { kind: 'warn', guard: true, time: 1, duration: 2, event: { modes: [1] } };
+  const counter = { kind: 'counter', time: 2, duration: .5 };
+  const items = [{ kind: 'warn', time: 0, duration: 4 }, guard, counter];
+  assert.equal(bossCueAt(items, .99, 1), undefined);
+  assert.equal(bossCueAt(items, 1, 1), guard);
+  assert.equal(bossCueAt(items, 1, 2), undefined);
+  assert.equal(bossCueAt(items, 2, null), counter);
+  assert.equal(bossCueAt(items, 2.5, 1), guard);
+  assert.equal(bossCueAt(items, 3, null), undefined);
+}
+const cast = { time: 1, attach: true, socket: 'StartControl', system: 'cast' };
+const paired = distributeSockets([cast, { ...cast }, { ...cast, time: 2 }, { ...cast, system: 'trail' }]);
+assert.deepEqual(paired.map(n => n.socketOccurrence ?? 0), [0, 1, 0, 0]);
+assert.equal(cast.socketOccurrence, undefined);
+let renders = 0;
+const poses = [];
+createSkillPreview({ world: root, model: () => parent, $: () => null, requestRender() { renders++; },
+  poseUpdated() { poses.push(player.time); } });
+const { player, external } = window.arkiveSkills;
+Object.assign(player, { playing: true, length: 2, data: { systems: { sparks: model } },
+  stages: [{ begins: 0, notifies: [{ start: 0.1, system: 'sparks', duration: 1 }] }] });
+function frame(time) {
+  external.setTime(time);
+  tick(time * 1000);
+  return player.effects.map(item => item.effect.emitters.map(e => [...e.positions]));
+}
+assert.deepEqual(frame(0), []);
+const first = frame(0.35);
+assert.equal(first[0][0][0], 5);
+const paused = renders;
+assert.deepEqual(frame(0.35), first);
+assert.equal(renders, paused);
+assert.deepEqual(poses, [0, .35]);
+external.solo = { system: 'other', index: 0 };
+frame(.35);
+assert.equal(renders, paused + 1);
+external.solo = null;
+assert.deepEqual(frame(.35), first);
+assert.equal(renders, paused + 2);
+player.revision++;
+frame(.35);
+assert.equal(renders, paused + 3);
+frame(1.3);
+assert.deepEqual(frame(0.35), first);
+player.stages[0].notifies.push({ start: 0.5, duration: 1, system: 'sparks', scale: [2, 3, 4], offset: [100, 0, 5],
+  projectile: { frame: { x: 100, y: 200, angle: 90 }, x: 100, y: 0, angle: 0, speed: 200 } });
+frame(1);
+const launch = player.effects[1].anchor;
+assert.ok(launch.position.distanceTo(new THREE.Vector3(1, 0.05, 5)) < 1e-5);
+assert.deepEqual(launch.scale.toArray(), [0.02, 0.04, 0.03]);
+frame(0);
+frame(1);
+assert.ok(player.effects[1].anchor.position.distanceTo(launch.position) < 1e-5);
+
+player.weapons = ['wp_1', 'WP_2', 'wp_3', 'wp_4'].map(socket => ({
+  socket, root: new THREE.Group(), sockets: [{ name: 'StartControl1' }],
+}));
+player.data.unarmed = true;
+external.setFlash('#3b9dff', 1);
+frame(1);
+assert.deepEqual(player.weapons.map(w => w.root.visible), [false, false, false, true]);
+assert.equal(player.flash.w, 1);
+assert.ok(player.flash.z > player.flash.x);
+player.data.unarmed = false;
+external.setFlash('#ffd60a', 1);
+frame(1.25);
+assert.ok(player.weapons.every(w => w.root.visible));
+assert.ok(player.flash.x > player.flash.z && player.flash.w > .25 && player.flash.w < .5);
+external.setFlash(null);
+frame(1.25);
+assert.equal(player.flash.w, 0);
+player.weapons = [];
+
+const storm = createSkillPreview({ world: root, model: () => parent, $: () => ({}), requestRender() {},
+  animation: { begin() {}, end() {} } });
+const frost = window.arkiveSkills;
+const snow = emitter('snow', 1);
+Object.assign(snow.modules[0].values, { emitterduration: 4, emitterloops: 1 });
+const flares = Array.from({ length: 138 }, (_, i) => ({ start: .2 + .1 * (i % 3), system: 'flare', duration: 4,
+  projectile: { anchor: .2, x: 100 + i, y: 0, angle: 30 * i, speed: 0 } }));
+storm.handle({ type: 'skill', name: 'Wave', animations: { list: [] },
+  systems: { flare: { emitters: [snow] } },
+  stages: [{ timed: true, duration: .2, notifies: [] }, { timed: true, duration: 4, notifies: [], projectiles: flares }] });
+const wave = time => {
+  frost.external.setTime(time);
+  tick(time * 1000);
+  return frost.player.effects.map(item => item.effect.particleCount);
+};
+assert.deepEqual(wave(2.65), Array(138).fill(1));
+assert.deepEqual(wave(0), []);
+for (let i = 1; i <= 79; i++) wave(i / 30);
+assert.deepEqual(wave(2.65), Array(138).fill(1));
+assert.equal(frost.player.fired.size, 138);
+assert.equal(frost.player.stages[1].notifies.length, 138);
+assert.ok(frost.player.effects.every(item => Number.isFinite(item.anchor.position.x)));
+wave(0);
+const longLight = emitter('light', 1);
+Object.assign(longLight.modules[0].values, { emitterduration: 10, emitterloops: 1 });
+storm.handle({ type: 'skill', name: 'Sustained', animations: { list: [] },
+  systems: { light: { emitters: [longLight] } },
+  stages: [{ duration: 12, notifies: [{ start: .1, duration: 0, system: 'light' }] }] });
+assert.deepEqual(wave(9), [1]);
+assert.deepEqual(wave(7), [1]);
+assert.deepEqual(wave(11), []);
+wave(0);
+storm.handle({ type: 'skill', name: 'Appearance', animations: { list: [] },
+  systems: { light: { emitters: [longLight] } },
+  stages: [{ duration: 2, notifies: [{ start: 0, duration: 0, system: 'light', attach: true, appearance: true },
+    { start: 0, duration: 0, system: 'light', attach: true }] }] });
+assert.deepEqual(wave(0), [1, 0]);
+assert.deepEqual(wave(.25), [1, 1]);
+assert.deepEqual(wave(0), [1, 0]);
+assert.deepEqual(frost.player.effects.map(item => item.effect.steps), [30, 0]);
+const afterglow = emitter('afterglow', 1, moduleOf('lifetime', { lifetime: table(8) }));
+Object.assign(afterglow.modules[0].values, { emitterduration: .2, emitterloops: 1 });
+storm.handle({ type: 'skill', name: 'Afterglow', animations: { list: [] },
+  systems: { Glow: { emitters: [afterglow] } },
+  stages: [{ timed: true, duration: 10, projectiles: [{ start: .2, duration: .4, system: 'GLOW',
+    projectile: { anchor: 0, x: 10, y: 0, angle: 0, speed: 100 } }] }] });
+assert.deepEqual(wave(7.62), [1]);
+const arrival = frost.player.effects[0].anchor.position.clone();
+assert.deepEqual(wave(9), []);
+assert.deepEqual(wave(7.62), [1]);
+assert.ok(frost.player.effects[0].anchor.position.distanceTo(arrival) < 1e-6);
+wave(0);
+let resolveClip;
+const delayed = createSkillPreview({ world: root, model: () => parent, $: () => ({}), requestRender() {},
+  animation: { begin() {}, end() {}, load: () => new Promise(resolve => { resolveClip = resolve; }) } });
+const delayedPlayer = window.arkiveSkills.player;
+const attack = { type: 'skill', name: 'first', animations: { list: [{ name: 'first' }] }, systems: {},
+  stages: [{ duration: .3, anim: 'first', notifies: [] }] };
+delayed.handle(attack);
+assert.equal(delayedPlayer.playing, false);
+delayed.handle({ ...attack, name: 'second', stages: [{ duration: .3, timed: true, notifies: [] }] });
+resolveClip({ frames: 10 });
+await Promise.resolve();
+assert.equal(delayedPlayer.playing, true);
+assert.equal(delayedPlayer.data.name, 'second');
+assert.equal(delayedPlayer.clips.has('first'), false);
+window.arkiveSkills = { player, external };
+
+const { createNativePlayback, createEffectPreview } = await import(new URL('native-playback.js', viewer));
+const messages = [], released = [];
+let receive, toggle, shown = 0;
+window.addEventListener = () => {};
+window.chrome = { webview: {
+  addEventListener(type, fn) { assert.equal(type, 'sharedbufferreceived'); receive = fn; },
+  releaseBuffer(shared) { released.push(shared); }
+} };
+let presented;
+globalThis.ImageData = class {
+  constructor(data, width, height) { Object.assign(this, { data, width, height }); }
+};
+const button = { addEventListener(type, fn) { toggle = fn; }, setAttribute() {}, toggleAttribute() {}, classList: { toggle() {} } };
+const doc = {
+  createElement: () => ({ remove() {}, getContext: () => ({ putImageData(image) { presented = image; shown++; } }) }),
+  getElementById: () => ({ before() {} })
+};
+const playback = createNativePlayback(button, {}, m => messages.push(m), () => true, () => window);
+const testViewer = {
+  camera: nativeCamera, renderer: { domElement: { width: 4, height: 2, ownerDocument: doc } },
+  state: { toggles: {} }, requestRender() {},
+  readEffectInputs: () => ({ depth: new Uint8Array(32), colour: new Uint8Array(32) })
+};
+const activePlayer = { time: 0.25, warm: {}, effects: [{ effect: fx }] };
+const render = () => playback.render(testViewer, activePlayer, () => {});
+toggle();
+assert.deepEqual(messages.shift(), { type: 'nativeStart', session: 1 });
+assert.equal(playback.preparing, true);
+const offers = { sparks: { 1: { id: 2, tail: 1, movable: false } } };
+receive({ additionalData: { type: 'nativeLive', session: 1, programs: offers }, getBuffer: () => exchange });
+assert.equal(playback.preparing, false);
+assert.equal(external.programs, offers);
+activePlayer.playing = false;
+assert.equal(render(), false);
+assert.equal(messages.length, 0);
+activePlayer.playing = true;
+assert.equal(render(), false);
+assert.equal(render(), false);
+assert.equal(messages.length, 1);
+assert.equal(messages.shift().type, 'nativeDraw');
+playback.clear();
+playback.show({ session: 1, composed: true });
+assert.equal(shown, 0);
+render();
+playback.show({ session: 1, composed: true });
+assert.equal(render(), true);
+assert.equal(shown, 1);
+assert.equal(messages.length, 1);
+activePlayer.revision = 1;
+assert.equal(render(), false);
+assert.equal(messages.pop().type, 'nativeDraw');
+playback.show({ session: 1, composed: true });
+assert.equal(shown, 2);
+nativeCamera.position.z++;
+render();
+assert.equal(messages.length, 2);
+playback.show({ session: 1, composed: false });
+assert.equal(external.programs, null);
+assert.equal(render(), false);
+assert.equal(playback.enabled, false);
+assert.deepEqual(released, [exchange]);
+assert.deepEqual(messages.at(-1), { type: 'nativeStop', session: 1, switchingAttack: false });
+playback.show({ session: 1, composed: true });
+assert.equal(shown, 2);
+toggle();
+playback.switchAttack();
+assert.deepEqual(messages.at(-1), { type: 'nativeStop', session: 2, switchingAttack: true });
+playback.enable();
+assert.deepEqual(messages.at(-1), { type: 'nativeStart', session: 3 });
+playback.enable();
+assert.deepEqual(messages.slice(-2), [{ type: 'nativeStop', session: 3, switchingAttack: false }, { type: 'nativeStart', session: 4 }]);
+playback.stop();
+{
+  let requested = 0;
+  const scene = { ...sceneViewer, state: { ...sceneViewer.state, lod: 0, toggles: {} },
+    renderer: testViewer.renderer, requestRender() { requested++; } };
+  playback.enable();
+  const exportBuffer = new ArrayBuffer(65536);
+  receive({ additionalData: { type: 'nativeLive', session: 5 }, getBuffer: () => exportBuffer });
+  assert.equal(playback.render(scene, activePlayer, () => assert.fail()), false);
+  assert.equal(playback.preparing, true);
+  assert.equal(playback.render(scene, activePlayer, () => assert.fail()), true);
+  playback.show({ session: 4, composed: true });
+  assert.equal(playback.preparing, true);
+  playback.show({ session: 5, composed: true });
+  assert.equal(playback.preparing, false);
+  activePlayer.time += .1;
+  assert.equal(playback.render(scene, activePlayer, () => assert.fail()), true);
+  assert.equal(playback.preparing, false);
+  activePlayer.time += .1;
+  playback.render(scene, activePlayer, () => assert.fail());
+  playback.show({ session: 5, composed: true });
+  assert.equal(requested, 1);
+  const bake = playback.capture(scene, { ...activePlayer, effects: [] }, 3, 7, 8, 0);
+  const header = new Int32Array(exportBuffer);
+  assert.equal(header[0] & 64, 64);
+  assert.deepEqual([...header.slice(1, 5)], [3, 7, 8, 8]);
+  new Uint8Array(exportBuffer).fill(123);
+  playback.show({ session: 5, composed: true });
+  const result = await bake;
+  new Uint8Array(exportBuffer).fill(0);
+  assert.equal(result.pixels.length, 256);
+  assert.equal(result.pixels[0], 123);
+  assert.equal(result.coverage.length, 64);
+  assert.equal(result.coverage[63], 123);
+  const focus = playback.capture(scene, activePlayer, 6);
+  playback.show({ session: 5, composed: true, focus: [1, 2, 3, 80] });
+  assert.deepEqual((await focus).focus, [1, 2, 3, 80]);
+  const cancelled = playback.capture(scene, activePlayer, 1);
+  playback.stop();
+  await assert.rejects(cancelled, /session ended/);
+  assert.equal(playback.preparing, false);
+}
+{
+  playback.enable();
+  const shared = new ArrayBuffer(65536);
+  receive({ additionalData: { type: 'nativeLive', session: 6, slotBytes: 32768 }, getBuffer: () => shared });
+  const count = messages.length, before = shown;
+  for (let i = 0; i < 3; i++) { activePlayer.time += .01; render(); }
+  assert.equal(messages.length, count + 2);
+  const words = new Int32Array(shared);
+  assert.ok(words[0] && words[8192] === words[0]);
+  playback.show({ session: 6, slot: 0, composed: true });
+  assert.equal(shown, before + 1);
+  const firstImage = presented;
+  assert.equal(firstImage.data.byteOffset, 0);
+  assert.equal(firstImage.data.buffer, shared);
+  render();
+  assert.equal(messages.length, count + 3);
+  activePlayer.time -= .25;
+  render();
+  playback.show({ session: 6, slot: 1, composed: true });
+  playback.show({ session: 6, slot: 0, composed: true });
+  assert.equal(shown, before + 1);
+  render();
+  playback.show({ session: 6, slot: 1, composed: true });
+  assert.equal(presented.data.byteOffset, 32768);
+  assert.equal(presented.data.buffer, shared);
+  activePlayer.time += .01;
+  render();
+  playback.show({ session: 6, slot: 0, composed: true });
+  assert.equal(presented, firstImage);
+  activePlayer.time += .01;
+  render();
+  playback.show({ session: 6, slot: 0, composed: true });
+  assert.equal(shown, before + 3);
+  assert.equal(released.at(-1), shared);
+  assert.match(button.title, /Unexpected frame order/);
+  playback.stop();
+}
+{
+  const effect = new ParticleEffect({ root, assets, model: { emitters: [emitter('editor', 1)] } });
+  effect.useSimulation({ 1: { id: 1, tail: 2 } }, false);
+  effect.update(.25);
+  effect.write();
+  const editor = { ...testViewer, centimetres: true };
+  const camera = editor.camera;
+  const frame = captureFrame(editor, { time: .25, effects: [{ effect }] }, true);
+  assert.equal(frame.groups[0].simulation.anchor[0], .01);
+  assert.equal(frame.view[14], camera.matrixWorldInverse.elements[14] * .01);
+  assert.equal(frame.projection[14], camera.projectionMatrix.elements[14] * .01);
+  effect.dispose();
+  let dispatch;
+  const host = { addEventListener(_, fn) { dispatch = data => fn({ data }); }, postMessage(m) { messages.push(m); } };
+  const standalone = createEffectPreview(button, host, () => ({ arkiveViewer: testViewer, arkiveSkills: { external } }));
+  dispatch({ type: 'nativeReady', available: true });
+  assert.equal(button.hidden, false);
+  receive({ additionalData: { type: 'nativeLive', session: 1, programs: offers }, getBuffer: () => exchange });
+  standalone.render(testViewer, activePlayer, () => {});
+  dispatch({ type: 'nativeResult', session: 1, empty: true, composed: false });
+  assert.equal(external.programs, offers);
+  dispatch({ type: 'nativeReady', available: false });
+  assert.equal(button.hidden, true);
+  assert.equal(external.programs, null);
+}
+fx.dispose();
+console.log('Particle sampling, placement, simulation, timeline and native playback checks passed.');

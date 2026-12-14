@@ -44,6 +44,7 @@ public partial class OutfitSwapWindow : Window
     private const string SceneHost = "scenes.arkive.local";
 
     private readonly ModelViewerSceneService _scenes;
+    private readonly NativeEffectHost _native = new();
     private readonly OutfitSwapPackageLibrary _library;
     private readonly OutfitSwapService _service;
     private readonly IReadOnlyList<string> _donorNames;
@@ -115,6 +116,7 @@ public partial class OutfitSwapWindow : Window
         Loaded += async (_, _) => await StartAsync();
         Closed += (_, _) =>
         {
+            _native.Dispose();
             _closing.Cancel();
             // Ends the window's browser processes, which otherwise live until Arkive closes and hold its work folder.
             Browser.Dispose();
@@ -321,11 +323,13 @@ public partial class OutfitSwapWindow : Window
     private async Task LoadSceneAsync(string sceneJson, bool keepView, CancellationToken token)
     {
         await _pageReady.Task.WaitAsync(token);
+        await _native.PrepareModelAsync(_scenes, _targetSources[0].ViewerRequest, sceneJson, SceneCacheRoot, token);
         _sceneLoaded = new(TaskCreationOptions.RunContinuationsAsynchronously);
         PageBrowser?.PostWebMessageAsJson(
             $"{{\"type\":\"load\",\"theme\":\"{_theme}\",\"keepView\":{(keepView ? "true" : "false")},\"hasEdits\":false," +
             $"\"baseUrl\":\"https://{SceneHost}/\",\"scene\":{sceneJson}}}");
         await _sceneLoaded.Task.WaitAsync(TimeSpan.FromMinutes(5), token);
+        Post(new { type = "nativeReady", available = _native.Available });
     }
 
     /// <summary>
@@ -454,6 +458,7 @@ public partial class OutfitSwapWindow : Window
     {
         using var document = JsonDocument.Parse(args.WebMessageAsJson);
         var root = document.RootElement;
+        if (_native.Handle(PageBrowser, root)) return;
         switch (root.TryGetProperty("type", out var type) ? type.GetString() : null)
         {
             case "ready":

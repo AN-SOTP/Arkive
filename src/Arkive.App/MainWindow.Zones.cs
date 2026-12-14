@@ -247,11 +247,12 @@ public partial class MainWindow
     /// The map's 3D scene folder under cache\zone-maps: the saved one when its level packages are unchanged since it
     /// was built, otherwise built again (a few seconds).
     /// </summary>
-    private async Task<string> BuildZoneSceneAsync(ZoneMap map, IProgress<ZoneSceneProgress> progress, CancellationToken cancellationToken)
+    private async Task<string> BuildZoneSceneAsync(ZoneMap map, IProgress<ZoneSceneProgress> progress, CancellationToken cancellationToken,
+        bool bossArena = false)
     {
         if (_gameMetadataIndex is not { } metadata || string.IsNullOrEmpty(_libraryRootPath))
             throw new InvalidOperationException("Load the game database and the Asset Library first.");
-        var root = Path.Combine(_projectRoot, "cache", "zone-maps");
+        var root = Path.Combine(_projectRoot, "cache", bossArena ? "boss-arenas" : "zone-maps");
         var directory = Path.Combine(root, Convert.ToHexString(SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(map.Key)))[..16]);
         var files = await _packageIndexStore.PackageFilesByAliasAsync(_libraryRootPath, metadata, cancellationToken) ??
                     throw new InvalidOperationException("The Asset Library's index is not ready yet.");
@@ -270,7 +271,7 @@ public partial class MainWindow
         }
         var watch = Stopwatch.StartNew();
         var scene = await _packageIndexStore.BuildZoneMapSceneAsync(_libraryRootPath, map, metadata, _protectionProvider, directory,
-            _nativeTextureExportService, progress, cancellationToken);
+            _nativeTextureExportService, progress, cancellationToken, includeArenaFloors: bossArena);
         await File.WriteAllTextAsync(stampPath, stamp, cancellationToken);
         await CopyZoneCubemapsAsync(scene, directory, cancellationToken);
         Log($"Zone 3D map built: map={map.Key}, placements={scene.Placements}, meshes={scene.Meshes.Count}, " +
@@ -300,7 +301,7 @@ public partial class MainWindow
         var faces = new Dictionary<string, string[]>(StringComparer.OrdinalIgnoreCase);
         try
         {
-            if (await FindViewerEnvironmentsAsync(cancellationToken) is { Environments.Count: > 0 } set)
+            if (await ZoneEnvironmentsAsync(scene.Environments.Select(e => e.Cubemap), cancellationToken) is { Environments.Count: > 0 } set)
                 foreach (var name in scene.Environments.Select(environment => environment.Cubemap).OfType<string>().Distinct(StringComparer.OrdinalIgnoreCase))
                 {
                     var cubemap = set.Environments.FirstOrDefault(item => item.Name.Equals(name, StringComparison.OrdinalIgnoreCase)) ??

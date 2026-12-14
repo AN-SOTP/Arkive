@@ -24,7 +24,8 @@ public sealed record SkillActionNotify(
     string? Socket,
     IReadOnlyList<SkillEffectParameter> Parameters)
 {
-    public bool IsParticle => Kind is "PlayParticleEffect" or "PlayCameraParticleEffect";
+    public string? TrailTrack { get; init; }
+    public bool IsParticle => Kind is "PlayParticleEffect" or "PlayCameraParticleEffect" || TrailTrack != null;
 
     public bool IsCamera => Kind == "PlayCameraParticleEffect";
 
@@ -101,13 +102,18 @@ public sealed record SkillActionDecal(int DecalId, long SkillEffectId, float Fad
     public IReadOnlyList<int> Modes { get; init; } = [];
 }
 
-public sealed record SkillActionStage(string Name, float Duration, float Rate, IReadOnlyList<SkillActionNotify> Notifies);
+public sealed record SkillActionStage(string Name, float Duration, float Rate, IReadOnlyList<SkillActionNotify> Notifies)
+{
+    public int? NextStage { get; init; }
+}
 
 /// <summary>A skill as the client plays it: its stages in order, each a timeline of notifies.</summary>
 /// <param name="Id">The skill's id (EFTable_Skill PrimaryKey).</param>
 /// <param name="Name">The developers' name, usually Korean "new name (구) old name".</param>
 public sealed record SkillAction(int Id, string Name, IReadOnlyList<SkillActionStage> Stages)
 {
+    public IReadOnlyList<int> VariantStarts { get; init; } = [0];
+
     public IEnumerable<SkillActionNotify> Notifies => Stages.SelectMany(stage => stage.Notifies);
 
     /// <summary>Every particle system the skill starts, as "Package.Object" paths without groups.</summary>
@@ -128,8 +134,9 @@ public static class SkillActionReader
     private const string StageClass = "CEFActionStage";
     private const string NotifyPrefix = "CEFActionNotify_";
     private const string ParticlePrefix = "ParticleSystem'";
+    private const string TrailPrefix = "EFData_AnimNotify_Trails'";
 
-    private readonly record struct Token(int Offset, int End, string Value, bool Wide);
+    internal readonly record struct Token(int Offset, int End, string Value, bool Wide);
 
     public static IReadOnlyList<SkillAction> Read(ReadOnlySpan<byte> data)
     {
@@ -153,14 +160,30 @@ public static class SkillActionReader
         var id = BinaryPrimitives.ReadInt32LittleEndian(data[(head.End + 4)..]);
         var name = start + 1 < end && tokens[start + 1].Offset - head.End <= 16 ? tokens[start + 1].Value : string.Empty;
         var stages = new List<SkillActionStage>();
+        var variants = new List<int>();
+        int expectedVariants = 0, nextVariant = 0;
         for (var index = start + 1; index < end; index++)
         {
             if (tokens[index].Value != StageClass) continue;
+            // Actions store counted blocks of stages. Branch indices restart at zero in each block.
+            var offset = tokens[index].Offset;
+            if (stages.Count == 0 && offset >= head.End + 12)
+                expectedVariants = Int(data, offset - 12, 0);
+            if (stages.Count == nextVariant && variants.Count < expectedVariants)
+            {
+                variants.Add(stages.Count);
+                var count = Int(data, offset - 4, 0);
+                nextVariant = count > 0 && count <= end - index ? stages.Count + count : -1;
+            }
             var next = NextIndex(tokens, index, StageClass, end);
             stages.Add(ReadStage(data, tokens, index, next));
             index = next - 1;
         }
-        return new SkillAction(id, name, stages);
+        return new SkillAction(id, name, stages)
+        {
+            VariantStarts = variants.Count > 1 && variants.Count == expectedVariants && nextVariant == stages.Count
+                ? variants : [0],
+        };
     }
 
     private static SkillActionStage ReadStage(ReadOnlySpan<byte> data, List<Token> tokens, int start, int end)
@@ -168,6 +191,7 @@ public static class SkillActionReader
         var head = tokens[start];
         string name = string.Empty;
         float duration = 0, rate = 1;
+        int? nextStage = null;
         // The stage's name follows its 48-byte header; its length and play rate follow the name.
         if (start + 1 < end && tokens[start + 1].Offset - head.End is >= 40 and <= 64 &&
             !tokens[start + 1].Value.StartsWith(NotifyPrefix, StringComparison.Ordinal))
@@ -176,6 +200,10 @@ public static class SkillActionReader
             name = nameToken.Value;
             duration = Float(data, nameToken.End);
             rate = Float(data, nameToken.End + 4);
+            // The tenth word after the name links stages even without a timed move notify. -1 ends the action.
+            var limit = start + 2 < tokens.Count ? tokens[start + 2].Offset : data.Length;
+            if (limit - nameToken.End >= 40 && Int(data, nameToken.End, 9) is var target and >= 0)
+                nextStage = target;
         }
         var notifies = new List<SkillActionNotify>();
         for (var index = start + 1; index < end; index++)
@@ -186,29 +214,53 @@ public static class SkillActionReader
             notifies.Add(ReadNotify(data, tokens, index, next));
             index = next - 1;
         }
-        return new SkillActionStage(name, Finite(duration), Finite(rate, 1), notifies);
+        return new SkillActionStage(name, Finite(duration), Finite(rate, 1), notifies) { NextStage = nextStage };
     }
 
-    private static SkillActionNotify ReadNotify(ReadOnlySpan<byte> data, List<Token> tokens, int start, int end)
+    internal static IReadOnlyList<SkillActionNotify?> ProjectileParticles(ReadOnlySpan<byte> data)
+    {
+        var tokens = Tokenise(data);
+        var slots = new List<SkillActionNotify?>();
+        for (var i = 0; i < tokens.Count; i++)
+        {
+            if (tokens[i].Value != "CEFProjectileParticleData") continue;
+            var end = i + 1;
+            while (end < tokens.Count && tokens[end].Value != "CEFProjectileParticleData" &&
+                   !tokens[end].Value.StartsWith("CEFSequenceSummons", StringComparison.Ordinal)) end++;
+            var notify = ReadNotify(data, tokens, i, end, projectile: true);
+            slots.Add(notify.Asset is { } path && !path.StartsWith("FX_Post.", StringComparison.OrdinalIgnoreCase) &&
+                path.Split('.') is [var package, var name] && IsName(package) && IsName(name) ? notify : null);
+            i = end - 1;
+        }
+        return slots;
+    }
+
+    private static SkillActionNotify ReadNotify(ReadOnlySpan<byte> data, List<Token> tokens, int start, int end, bool projectile = false)
     {
         var head = tokens[start];
-        var kind = head.Value[NotifyPrefix.Length..];
+        var kind = projectile ? "PlayParticleEffect" : head.Value[NotifyPrefix.Length..];
         // A notify starts with a 40-byte header: its start time at 16 and its length at 24.
-        var startTime = Finite(Float(data, head.End + 16));
-        var duration = Finite(Float(data, head.End + 24));
+        var startTime = projectile ? 0 : Finite(Float(data, head.End + 16));
+        var duration = projectile ? 0 : Finite(Float(data, head.End + 24));
         var name = start + 1 < end && tokens[start + 1].Offset == head.End + 40 ? tokens[start + 1].Value : null;
         var group = name is not null && start + 2 < end && tokens[start + 2].Offset == tokens[start + 1].End ? tokens[start + 2].Value : null;
-        string? asset = null, socket = null;
+        string? asset = null, socket = null, track = null;
         bool? attach = null;
         var transformStart = -1;
         var parameters = new List<SkillEffectParameter>();
         for (var index = start + 1; index < end; index++)
         {
             var token = tokens[index];
+            if (kind == "Trails" && token.Value.StartsWith(TrailPrefix, StringComparison.OrdinalIgnoreCase) && token.Value.EndsWith('\''))
+            {
+                track = PackageAndObject(token.Value[TrailPrefix.Length..^1]);
+                continue;
+            }
             if (token.Value.StartsWith(ParticlePrefix, StringComparison.Ordinal) && token.Value.EndsWith('\''))
             {
                 if (asset is not null) continue;
                 asset = PackageAndObject(token.Value[ParticlePrefix.Length..^1]);
+                if (kind == "Trails") continue;
                 // The effect's flags follow its path as 4-byte booleans; the third says whether it follows its socket.
                 if (token.End + 12 <= data.Length && BinaryPrimitives.ReadInt32LittleEndian(data[(token.End + 8)..]) is var flag and (0 or 1))
                     attach = flag == 1;
@@ -239,6 +291,7 @@ public static class SkillActionReader
             }
         }
         var notify = new SkillActionNotify(kind, startTime, duration, name, asset, socket, parameters) { Group = group, Attach = attach };
+        if (kind == "Trails") return notify with { TrailTrack = track, Attach = true };
         if (kind is "Effect" or "PlayDecalEffect" || kind.StartsWith("MonsterMoveNextStage", StringComparison.Ordinal))
         {
             if (CombatValuesStart(data, head.End) is { } values) notify = WithCombatValues(data, notify, values);
@@ -335,7 +388,7 @@ public static class SkillActionReader
     // of three floats (only its Z is used, as a height), its turn (pitch, yaw and roll as whole numbers, 65536 a full
     // turn), six unused floats and its scale (3). The fields are not always 4-byte aligned, so the pair of 1.0s marks
     // where they start.
-    private static SkillActionNotify WithTransform(ReadOnlySpan<byte> data, SkillActionNotify notify, int start)
+    internal static SkillActionNotify WithTransform(ReadOnlySpan<byte> data, SkillActionNotify notify, int start)
     {
         ReadOnlySpan<byte> marker = [0, 0, 0x80, 0x3F, 0, 0, 0x80, 0x3F];
         var window = data[start..Math.Min(data.Length, start + 120)];
@@ -348,7 +401,7 @@ public static class SkillActionReader
         static bool Sane(float value) => value == 0 || Math.Abs(value) is > 1e-4f and < 1e5f;
         if (!offset.Concat(lift).All(Sane) || !scale.All(value => value is > 1e-3f and < 1e3f)) return notify;
         int[] turn = [Int(data, fields + 24, 0), Int(data, fields + 24, 1), Int(data, fields + 24, 2)];
-        var rotation = turn.Any(value => value != 0) && turn.All(value => Math.Abs(value) <= 2 * 65536)
+        var rotation = turn.Any(value => value != 0) && turn.All(value => Math.Abs((long)value) <= 2 * 65536)
             ? turn.Select(value => value * 360f / 65536).ToArray()
             : null;
         return notify with { Offset = offset, Lift = lift, Rotation = rotation, Scale = scale };
@@ -397,7 +450,7 @@ public static class SkillActionReader
     public static IReadOnlyList<string> Strings(ReadOnlySpan<byte> data) => Tokenise(data).Select(token => token.Value).ToArray();
 
     // Every length-prefixed string in the file, scanning byte by byte so fields between them are skipped.
-    private static List<Token> Tokenise(ReadOnlySpan<byte> data)
+    internal static List<Token> Tokenise(ReadOnlySpan<byte> data)
     {
         var tokens = new List<Token>(data.Length / 40);
         var position = 0;

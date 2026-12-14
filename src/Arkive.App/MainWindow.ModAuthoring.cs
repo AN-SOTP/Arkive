@@ -5,6 +5,7 @@ using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Threading;
+using Arkive.Core.Discovery;
 using Arkive.Core.Interface;
 using Arkive.Core.Materials;
 using Arkive.Core.Meshes;
@@ -37,6 +38,43 @@ public partial class MainWindow : Window
         bool Included, ArkiveModLocalEdit? Edit, string? AssetId, string? WorkingEditId = null)
     {
         public string WorkingFile => Edit is null ? string.Empty : EditablePath(Edit) ?? "Edited in Arkive";
+    }
+
+    // Filtering changes the projection, never the inputs to mesh checks, previews or whole-mod actions.
+    private IEnumerable<AuthoringAssetRow> AllWorkingAssets =>
+        AuthoringAssetsGrid.ItemsSource as IEnumerable<AuthoringAssetRow> ?? [];
+
+    private string? _filteredDraftId;
+
+    private void WorkingFilter_Changed(object sender, TextChangedEventArgs e)
+    {
+        if (AuthoringAssetsGrid is null) return;
+        ApplyWorkingFilter();
+        UpdateAuthoringActions();
+    }
+
+    private void ApplyWorkingFilter()
+    {
+        var query = WorkingFilter.Text.Trim();
+        var parsed = new AssetQuery(query);
+        AuthoringAssetsGrid.Items.Filter = query.Length == 0 ? null : item =>
+            item is AuthoringAssetRow row && parsed.Matches(row.Name, row.ObjectName,
+                row.Kind, row.Package, row.State, row.WorkingFile);
+        WorkingFilterCount.Text = query.Length == 0 ? string.Empty : $"{AuthoringAssetsGrid.Items.Count:N0} shown";
+        ClearWorkingFilter.Visibility = query.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
+    }
+
+    private void WorkingFilter_KeyDown(object sender, KeyEventArgs e)
+    {
+        if (e.Key != Key.Escape || WorkingFilter.Text.Length == 0) return;
+        ClearWorkingFilter_Click(sender, e);
+        e.Handled = true;
+    }
+
+    private void ClearWorkingFilter_Click(object sender, RoutedEventArgs e)
+    {
+        WorkingFilter.Clear();
+        WorkingFilter.Focus();
     }
 
     private static string? EditablePath(ArkiveModLocalEdit edit) => edit.Entry switch
@@ -98,6 +136,7 @@ public partial class MainWindow : Window
         if (AuthoringModComboBox is null || _authoringBusy || _authoringLoading) return;
         _authoringLoading = true;
         AuthoringModComboBox.IsEnabled = false;
+        UpdateLibraryProjectActions();
         try
         {
             var drafts = await _modAuthoringWorkspace.LoadAsync();
@@ -138,6 +177,11 @@ public partial class MainWindow : Window
     /// <param name="library">The library read for this refresh.</param>
     private async Task LoadAuthoringAssetsAsync(ArkiveModEditSnapshot? snapshot = null, ArkiveModLibraryManifest? library = null)
     {
+        if (_filteredDraftId != _authoringDraft?.DraftId)
+        {
+            _filteredDraftId = _authoringDraft?.DraftId;
+            WorkingFilter.Clear();
+        }
         if (_authoringDraft is null) { AuthoringAssetsGrid.ItemsSource = null; return; }
         snapshot ??= await ArkiveModEditSnapshot.LoadAsync(_arkiveModEdits);
         library ??= await _arkiveModLibrary.LoadAsync();
@@ -167,11 +211,15 @@ public partial class MainWindow : Window
                 rows.Add(new AuthoringAssetRow(asset.DisplayName, asset.Kind.ToString(), asset.Target.PackageAlias,
                     asset.Target.ObjectName, "Prepare for editing", true, null, asset.AssetId));
         AuthoringAssetsGrid.ItemsSource = rows;
-        foreach (var row in rows.Where(row => selectedIds.Contains(AuthoringRowKey(row))))
+        ApplyWorkingFilter();
+        foreach (var row in AuthoringAssetsGrid.Items.OfType<AuthoringAssetRow>().Where(row => selectedIds.Contains(AuthoringRowKey(row))))
             AuthoringAssetsGrid.SelectedItems.Add(row);
-        if (AuthoringAssetsGrid.SelectedItems.Count == 0) AuthoringAssetsGrid.SelectedItem = rows.FirstOrDefault();
-        AuthoringSummaryText.Text = $"{rows.Count(row => row.Included):N0} asset(s) in the mod · " +
-                                   $"{rows.Select(row => row.Package).Distinct().Count():N0} package(s)";
+        if (AuthoringAssetsGrid.SelectedItems.Count == 0 && AuthoringAssetsGrid.Items.Count > 0)
+            AuthoringAssetsGrid.SelectedIndex = 0;
+        var included = rows.Count(row => row.Included);
+        var packages = rows.Select(row => row.Package).Distinct().Count();
+        AuthoringSummaryText.Text = $"{included:N0} {(included == 1 ? "asset" : "assets")} included  ·  " +
+                                    $"{packages:N0} {(packages == 1 ? "package" : "packages")}";
         UpdateAuthoringActions();
         ShowAuthoringCheck();
         _ = CheckChangedAuthoringMeshesAsync();
@@ -201,7 +249,7 @@ public partial class MainWindow : Window
         try
         {
             var changed = new List<(ArkiveModLocalEdit Edit, string Path, string Hash)>();
-            foreach (var edit in AuthoringAssetsGrid.Items.OfType<AuthoringAssetRow>().Select(row => row.Edit).OfType<ArkiveModLocalEdit>())
+            foreach (var edit in AllWorkingAssets.Select(row => row.Edit).OfType<ArkiveModLocalEdit>())
             {
                 if (ArkiveModEditCheck.CheckedFile(edit) is not { } file || !File.Exists(file.Path)) continue;
                 var hash = await ArkiveModEditCheck.Sha256Async(file.Path);
@@ -357,6 +405,7 @@ public partial class MainWindow : Window
         CreateModAuthorTextBox.IsEnabled = idle;
         CreateModDescriptionTextBox.IsEnabled = idle;
         AuthoringModComboBox.IsEnabled = idle && !_authoringLoading;
+        UpdateLibraryProjectActions();
         AuthoringNameTextBox.IsEnabled = idle && hasMod;
         AuthoringVersionTextBox.IsEnabled = idle && hasMod;
         AuthoringAuthorTextBox.IsEnabled = idle && hasMod;
@@ -368,7 +417,7 @@ public partial class MainWindow : Window
         AuthoringShareButton.IsEnabled = idle && _authoringDraft?.ModId is not null;
         AuthoringPrepareButton.IsEnabled = idle && _authoringDraft?.ModId is not null;
         AuthoringPrepareButton.Visibility = _authoringDraft?.ModId is not null &&
-            AuthoringAssetsGrid.Items.OfType<AuthoringAssetRow>().Any(row => row.Edit is null)
+            AllWorkingAssets.Any(row => row.Edit is null)
                 ? Visibility.Visible : Visibility.Collapsed;
         AuthoringRemoveButton.IsEnabled = idle && hasMod && selectionCount > 0;
         AuthoringRemoveButton.Content = selectionCount > 0 ? $"Remove selected ({selectionCount:N0})" : "Remove selected assets";
@@ -379,17 +428,19 @@ public partial class MainWindow : Window
                 : AuthoringAssetsGrid.Items.OfType<AuthoringAssetRow>())
             .Count(row => row.Edit?.Entry is GuidedTextureModProjectEntry or MaterialInstanceEditEntry or Arkive.Core.Particles.ParticleEffectEditEntry);
         AuthoringRecolourButton.IsEnabled = idle && hasMod && tintable > 0;
-        AuthoringRecolourButton.Content = selectionCount > 0 && tintable > 0 ? $"Recolour selected ({tintable:N0})…" : "Recolour all…";
+        AuthoringRecolourButton.Content = selectionCount > 0 && tintable > 0 ? $"Recolour selected ({tintable:N0})…"
+            : WorkingFilter.Text.Trim().Length > 0 ? "Recolour visible…" : "Recolour all…";
         AuthoringReplaceButton.IsEnabled = idle && selected?.Edit is { } edit && EditablePath(edit) is not null;
         AuthoringFolderButton.IsEnabled = idle && selected?.Edit is not null;
         UpdateOutfitToolActions(idle, selected);
         AuthoringCompareButton.IsEnabled = idle && selected?.Edit is not null;
         AuthoringAssetsGrid.IsEnabled = idle || _authoringExtractionCancellation is not null;
         AuthoringAssetsGrid.Tag = idle;
+        WorkingFilter.IsEnabled = idle && hasMod;
         AuthoringPreviewButton.IsEnabled = (idle || _authoringExtractionCancellation is not null) &&
             _umodelBridge is not null && selected?.Edit is not null;
         AuthoringViewButton.IsEnabled = idle && _umodelBridge is not null &&
-            AuthoringAssetsGrid.Items.OfType<AuthoringAssetRow>().Any(row =>
+            AllWorkingAssets.Any(row =>
                 row.Edit?.Kind is UnifiedPackageAssetKind.SkeletalMesh or UnifiedPackageAssetKind.StaticMesh or
                     UnifiedPackageAssetKind.Texture2D or UnifiedPackageAssetKind.MaterialInstanceConstant);
         AuthoringProportionsButton.Visibility = _authoringDraft?.ModId is not null &&
@@ -586,7 +637,7 @@ public partial class MainWindow : Window
             rows.Select(row => row.Edit?.EditId ?? row.WorkingEditId).OfType<string>(),
             rows.Where(row => row.AssetId is not null).Select(row => row.AssetId!)));
         await LoadAuthoringAssetsAsync();
-        AuthoringStatusText.Text = AuthoringAssetsGrid.Items.Count == 0
+        AuthoringStatusText.Text = !AllWorkingAssets.Any()
             ? "All assets removed from the draft. Add new assets before saving. Working files and the saved mod are unchanged."
             : $"Removed {rows.Count:N0} asset(s) from the draft. Save mod to confirm; working files are retained.";
     }

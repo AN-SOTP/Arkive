@@ -507,6 +507,10 @@ public partial class MainWindow : Window
 
     protected override void OnClosed(EventArgs e)
     {
+        StopBossPlayback();
+        _bossScene?.Dispose();
+        _bossViewLoading?.Cancel();
+        ClearBossArena();
         _authoringMetadataTimer.Stop();
         StopMeshRecordCompaction();
         StopBackgroundCheck();

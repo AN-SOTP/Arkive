@@ -6,14 +6,18 @@
 // from above (2D map) or on the boss's model playing the attack (3D view, the model viewer's page in a frame).
 // Game units: 100 = 1 m; X is the boss's forward, Y its right; angles turn clockwise seen from above.
 
+import { captureFrame } from './native-frame.js';
+import { bossCueAt, justGuardRoutes } from './boss-cues.js';
+import { createNativePlayback } from './native-playback.js';
+
 const $ = (id) => document.getElementById(id);
 const post = (message) => window.chrome?.webview?.postMessage(message);
 const escapeHtml = (text) => String(text ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
 const metres = (units) => `${+(units / 100).toFixed(2)} m`;
 
 const state = {
-  bosses: [], boss: null, attacks: [], projectiles: {}, attack: null, choices: {}, path: [], items: [], total: 0,
-  time: 0, playing: false, speed: 1, last: 0, selected: null,
+  bosses: [], boss: null, attacks: [], projectiles: {}, attack: null, variant: 0, choices: {}, path: [], items: [], total: 0,
+  time: 0, playing: false, speed: 1, last: 0, tick: 0, selected: null,
   view: { scale: 0.1, panX: 0, panY: 0, fitted: false, extent: 1000, bounds: { minX: 0, maxX: 0, minY: 0, maxY: 0 } },
   mode: '2d',
   // The game mode the warnings are shown for: null for every mode, a mode's number, or 'other' for a mode no
@@ -22,7 +26,7 @@ const state = {
 };
 
 // The 3D view: the frame, the request it last made of Arkive and what Arkive has loaded into it.
-const view3d = { frame: null, request: 0, wanted: '', ready: '', framed: '', followed: { x: 0, z: 0 } };
+const view3d = { frame: null, request: 0, wanted: '', ready: '', loading: false, framed: '', followed: { x: 0, z: 0 } };
 
 // As in game: an ordinary warning is orange, one to Just Guard yellow, a counter window blue.
 const COLORS = { hit: '#e5484d', warn: '#ff8f3d', guard: '#ffd60a', proj: '#4c9aff', other: '#8e8ef0', counter: '#3b9dff', stagger: '#a77bf3', move: '#9aa1ab', summon: '#12a594' };
@@ -58,6 +62,22 @@ window.addEventListener('palettechange', draw);
 window.chrome?.webview?.addEventListener('message', (event) => {
   const message = event.data;
   switch (message.type) {
+    case 'arena':
+      showArena(message);
+      break;
+    case 'nativeResult':
+      native.show(message);
+      break;
+    case 'nativeFrame':
+      $('nativeVfx').disabled = false;
+      if (message.request !== view3d.request) break;
+      $('nativeStatus').textContent = message.text;
+      if (message.png && !$('vfxPanel').hidden) {
+        $('nativeImage').src = 'data:image/png;base64,' + message.png;
+        $('nativeSummary').textContent = message.text;
+        $('nativeDialog').showModal();
+      }
+      break;
     case 'bosses':
       state.bosses = message.bosses ?? [];
       renderBosses();
@@ -67,6 +87,7 @@ window.chrome?.webview?.addEventListener('message', (event) => {
     case 'attacks':
       if (state.boss?.actionFile !== message.actionFile) return;
       state.attacks = message.attacks ?? [];
+      updateGuardRoutes();
       state.projectiles = message.projectiles ?? {};
       setStatus('');
       renderAttacks();
@@ -80,17 +101,22 @@ window.chrome?.webview?.addEventListener('message', (event) => {
     case 'viewer':
       // Arkive's messages for the model viewer's page in the frame.
       for (const listener of viewerListeners) listener({ data: message.message });
+      if (message.message.type === 'environments') view3d.hasLighting = message.message.environments.length > 0;
       break;
     case 'view3dStatus':
       // A bar of unknown length while Arkive gives no fraction; none once it has stopped (an error stays to be read).
       // Progress that arrives after the view is ready (the last step's report can trail it) is not shown.
       if (message.request === view3d.request && (message.done || view3d.ready !== view3d.wanted)) {
+        if (message.done) view3d.loading = false;
         showViewStatus(message.text, message.done ? null : message.progress ?? undefined);
       }
       break;
     case 'view3dReady':
       if (message.request !== view3d.request) return;
       view3d.ready = view3d.wanted;
+      view3d.loading = false;
+      $('arenaButton').disabled = false;
+      native.start();
       showViewStatus('', null);
       frameCamera();
       sync3d(true);
@@ -122,6 +148,7 @@ $('bossList').addEventListener('click', (event) => {
   if (!row) return;
   const boss = state.bosses.find((item) => item.actionFile === row.dataset.file);
   if (!boss || boss === state.boss) return;
+  resetArena();
   state.boss = boss;
   state.attacks = [];
   state.projectiles = {};
@@ -168,11 +195,16 @@ function warningState(attack) {
   return { kind: 'full', text: 'warned', tip: `Every one of its own hits has a ground warning${mode === null ? ', in every game mode' : where}.` };
 }
 
+function updateGuardRoutes() {
+  for (const attack of state.attacks) attack.guards = justGuardRoutes(attack, state.gameMode);
+}
+
 function renderAttacks() {
   const query = $('attackSearch').value.trim().toLowerCase();
   const filter = $('warningFilter').value;
   const shown = state.attacks.filter((attack) => (!query || attack.title.toLowerCase().includes(query) || attack.name.toLowerCase().includes(query) ||
-    String(attack.id).includes(query)) && (!filter || warningState(attack)?.kind === filter));
+    String(attack.id).includes(query) || (attack.guards.size && 'just guard'.includes(query))) &&
+    (!filter || (filter === 'guard' ? attack.guards.size : warningState(attack)?.kind === filter)));
   $('attackSearch').hidden = state.attacks.length === 0;
   $('warningFilter').hidden = state.attacks.length === 0;
   const unwarned = state.attacks.filter((attack) => ['none', 'part'].includes(warningState(attack)?.kind)).length;
@@ -181,11 +213,12 @@ function renderAttacks() {
     : `${state.boss?.name ?? 'This boss'} has no attacks in its action file.`;
   $('attackList').innerHTML = shown.map((attack) => {
     const warning = warningState(attack);
+    const guard = attack.guards.size ? '<span class="tag guard">Just Guard</span> ' : '';
     return `
     <div class="row${attack === state.attack ? ' selected' : ''}" data-id="${attack.id}">
       <span class="count">${attack.hitCount} hit${attack.hitCount === 1 ? '' : 's'}</span>
       <div>${escapeHtml(attack.title)}</div>
-      <div class="sub">${warning ? `<span class="tag ${warning.kind}" title="${escapeHtml(warning.tip)}">${escapeHtml(warning.text)}</span> ` : ''}${escapeHtml(attack.name)} · ${attack.id}</div>
+      <div class="sub">${guard}${warning ? `<span class="tag ${warning.kind}" title="${escapeHtml(warning.tip)}">${escapeHtml(warning.text)}</span> ` : ''}${escapeHtml(attack.name)} · ${attack.id}</div>
     </div>`;
   }).join('') || '<div class="row muted">No attack matches.</div>';
 }
@@ -195,7 +228,9 @@ $('warningFilter').addEventListener('change', renderAttacks);
 $('modeSelect').addEventListener('change', () => {
   const value = $('modeSelect').value;
   state.gameMode = value === '' ? null : value === 'other' ? 'other' : Number(value);
+  updateGuardRoutes();
   renderAttacks();
+  renderPaths();
   renderEvents();
   sync3d(true);
   draw();
@@ -211,9 +246,19 @@ $('attackList').addEventListener('click', (event) => {
   for (const item of $('attackList').querySelectorAll('.row')) item.classList.toggle('selected', item === row);
 });
 
-function selectAttack(attack) {
+function selectAttack(attack, variant = attack?.guards.keys().next().value ?? 0) {
+  if (!attack) {
+    native.stop();
+    view3d.request++;
+    view3d.wanted = '';
+    view3d.ready = '';
+    view3d.loading = false;
+    $('arenaButton').disabled = true;
+    showViewStatus('', null);
+  }
   state.attack = attack;
-  state.choices = {};
+  state.variant = variant;
+  state.choices = { ...attack?.guards.get(variant) };
   state.time = 0;
   state.selected = null;
   state.view.fitted = false;
@@ -250,11 +295,11 @@ function optionLabel(exit, index) {
   return `${when}: ${target < 0 ? 'stays in this stage' : stageLabel(target)}`;
 }
 
-// Follows the stages from the first, taking the chosen option wherever a stage can move to several.
+// Follow the selected variant, taking the chosen option wherever a stage can move to several.
 function buildPath(attack) {
   const path = [];
   const visited = new Set();
-  let index = 0;
+  let index = state.variant;
   let time = 0;
   while (attack && index != null && index < attack.stages.length && path.length < 80) {
     // A stage the path has already played starts a loop (a boss repeating a swing towards the most players): the
@@ -270,7 +315,7 @@ function buildPath(attack) {
     const pick = options.length ? Math.min(state.choices[path.length] ?? 0, options.length - 1) : -1;
     const target = pick >= 0 ? options[pick] : null;
     // Moving on cuts the stage at the move's time; staying, or having nowhere to go, plays it out.
-    const length = target != null && target >= 0 ? Math.min(exit.start, stage.duration || exit.start) : stage.duration;
+    const length = target != null && target >= 0 ? Math.min(exit.start, stage.duration || exit.start) : stage.duration || stage.visualEnd || 0;
     const step = { position: path.length, stage, start: time, end: time + Math.max(length, 0.01), exit, pick, next: target != null && target >= 0 ? target : null };
     path.push(step);
     time = step.end;
@@ -283,8 +328,12 @@ function rebuild() {
   state.path = state.attack ? buildPath(state.attack) : [];
   state.items = collect(state.path);
   const pathEnd = state.path.at(-1)?.end ?? 0;
-  // A lasting area may go on for minutes: the timeline shows a few seconds of it past the last stage.
-  state.total = Math.max(0.5, pathEnd, ...state.items.map((item) => Math.min(item.time + (item.duration ?? 0), pathEnd + 3)));
+  // A stationary decal can outlive the animation by seconds. Keep late hits and missiles, not idle decal time.
+  const visualEnd = state.path.reduce((end, step) => Math.max(end, step.start + (step.stage.visualEnd ?? 0)), 0);
+  state.total = state.items.reduce((end, item) => {
+    const duration = item.kind === 'proj' && !item.flight ? 0 : item.duration ?? 0;
+    return Math.max(end, Math.min(item.time + duration, pathEnd + 3));
+  }, Math.max(0.5, pathEnd, Math.min(visualEnd, pathEnd + 0.4)));
   state.time = Math.min(state.time, state.total);
   $('timeSlider').max = state.total.toFixed(2);
   if (!state.view.fitted) fitView();
@@ -301,6 +350,11 @@ function renderPaths() {
     return;
   }
   const parts = [];
+  if (state.attack.variantStarts.length > 1) {
+    const options = state.attack.variantStarts.map((start, i) =>
+      `<option value="${start}"${start === state.variant ? ' selected' : ''}>Variant ${i + 1}${state.attack.guards.has(start) ? ' · Just Guard' : ''}</option>`);
+    parts.push(`<select aria-label="Attack variant" data-variant>${options.join('')}</select>`);
+  }
   for (const step of state.path) {
     parts.push(`<span title="${escapeHtml(stageLabel(step.stage.index))}: ${escapeHtml(step.stage.name)}">${escapeHtml(step.stage.anim ?? step.stage.name)}</span>`);
     const exit = step.exit;
@@ -320,6 +374,10 @@ function renderPaths() {
 }
 
 $('paths').addEventListener('change', (event) => {
+  if (event.target.matches('select[data-variant]')) {
+    selectAttack(state.attack, Number(event.target.value));
+    return;
+  }
   const select = event.target.closest('select[data-position]');
   if (!select) return;
   const position = Number(select.dataset.position);
@@ -547,6 +605,7 @@ $('events').addEventListener('click', (event) => {
 });
 
 function select(item) {
+  native.clear();
   state.selected = item ?? null;
   if (item) {
     state.time = item.time;
@@ -559,23 +618,28 @@ function select(item) {
 // ---- Playing ----
 
 function setPlaying(playing) {
+  cancelAnimationFrame(state.tick);
   state.playing = playing && !!state.attack;
   $('playButton').textContent = state.playing ? 'Pause' : 'Play';
   if (state.playing) {
-    if (state.time >= state.total - 0.01) state.time = 0;
+    if (state.time >= state.total - 0.01) { state.time = 0; draw(); }
     state.last = performance.now();
-    requestAnimationFrame(tick);
+    state.tick = requestAnimationFrame(tick);
   }
 }
 
 function tick(now) {
   if (!state.playing) return;
-  state.time += (now - state.last) / 1000 * state.speed;
+  state.tick = requestAnimationFrame(tick);
+  if (state.mode === '3d' && (view3d.loading || viewerWindow()?.arkiveSkills?.player.loading || native.preparing)) {
+    state.last = 0;
+    return;
+  }
+  if (state.last) state.time += Math.max(0, now - state.last) / 1000 * state.speed;
   state.last = now;
   if (state.time > state.total + 0.5) state.time = 0;
   markEvents();
   draw();
-  requestAnimationFrame(tick);
 }
 
 $('playButton').addEventListener('click', () => setPlaying(!state.playing));
@@ -630,8 +694,90 @@ function colorOf(item, all) {
 // The model viewer's page runs in a frame of this page and talks to Arkive through it: its "ready" and "loaded" go
 // out as "viewer" messages, and Arkive's "viewer" messages are handed to the listeners it registered.
 const viewerListeners = [];
+const native = createNativePlayback($('nativeLive'), $('nativeStatus'), post,
+  () => state.mode === '3d' && view3d.ready === view3d.wanted &&
+    (!!view3d.wanted || !!viewerWindow()?.arkiveSkills?.player.warm), () => viewerWindow(),
+  error => { if (arena.selected >= 0 && (error || arena.loaded)) resetArena(error); },
+  floor => {
+    if (!arena.loaded || arena.floor === floor) return;
+    arena.floor = floor;
+    $('arenaStatus').textContent = arena.name + (floor == null ? ' · Studio fallback' : floor ? '' : ' · No static floor at spawn');
+  });
+
+const arena = { request: 0, selected: -1 };
+function resetArena(error) {
+  if (arena.selected >= 0) post({ type: 'arena', index: -1, request: ++arena.request });
+  arena.selected = -1;
+  arena.loaded = false;
+  $('arenaButton').setAttribute('aria-pressed', 'false');
+  $('arenaLocation').hidden = true;
+  $('arenaLocation').replaceChildren();
+  $('arenaStatus').hidden = !error || state.mode !== '3d';
+  $('arenaStatus').textContent = error ? 'Studio · ' + error : '';
+  const viewer = viewerWindow()?.arkiveViewer;
+  if (viewer) {
+    $('lightingButton').disabled = false;
+    viewer.arena = false;
+    viewer.arenaSurface = null;
+    viewer.arenaLighting(null);
+  }
+}
+
+function loadArena(index, variant = 0) {
+  if (!state.boss) return;
+  if ($('lightingButton').getAttribute('aria-expanded') === 'true') $('lightingButton').click();
+  $('lightingButton').disabled = true;
+  $('arenaButton').setAttribute('aria-pressed', 'true');
+  $('arenaStatus').hidden = false;
+  $('arenaStatus').textContent = 'Preparing arena…';
+  arena.selected = index;
+  post({ type: 'arena', request: ++arena.request, index, variant, actionFile: state.boss.actionFile });
+}
+
+function showArena(message) {
+  if (message.request !== arena.request || arena.selected < 0) return;
+  if (message.error) { resetArena(message.error); native.stop(); native.start(); return; }
+  $('arenaStatus').textContent = message.text;
+  if (!message.locations) return;
+  arena.loaded = true;
+  arena.name = message.text;
+  arena.floor = undefined;
+  const select = $('arenaLocation');
+  select.replaceChildren(...message.locations.map((label, i) => new Option(label, String(i))));
+  for (let i = 1; i <= message.alternatives; i++) {
+    const option = new Option(`${message.selected + 1}. Alternate platform ${i}`, String(message.selected));
+    option.dataset.variant = String(i);
+    select.add(option);
+  }
+  select.selectedIndex = message.variant ? message.locations.length + message.variant - 1 : message.selected;
+  select.hidden = state.mode !== '3d' || select.options.length < 2;
+  const viewer = viewerWindow()?.arkiveViewer;
+  if (viewer) {
+    viewer.arena = true;
+    viewer.arenaSurface = null;
+    viewer.arenaLighting(message.cubemap, message.cubemapAngle).catch(() => {
+      if (message.request === arena.request) $('arenaStatus').textContent = message.text + ' · reflection map unavailable';
+    });
+  }
+  native.enable();
+}
+$('arenaLocation').addEventListener('change', event => {
+  const option = event.target.selectedOptions[0];
+  if (option) loadArena(Number(option.value), Number(option.dataset.variant ?? 0));
+});
+$('arenaButton').addEventListener('click', () => {
+  if (arena.selected < 0) loadArena(0);
+  else { resetArena(); native.stop(); native.start(); }
+});
 window.arkiveEmbeddedHost = {
-  postMessage: (message) => { if (message?.type === 'ready' || message?.type === 'loaded') post({ type: 'viewer', message: { type: message.type } }); },
+  renderNative: native.render,
+  get preferNative() { return native.enabled; },
+  get awaitingNative() { return native.awaiting; },
+  poseUpdated: follow,
+  postMessage: (message) => {
+    if (message?.type === 'ready') $('lightingButton').disabled = false;
+    if (message?.type === 'ready' || message?.type === 'loaded') post({ type: 'viewer', message: { type: message.type } });
+  },
   addEventListener: (type, listener) => { if (type === 'message') viewerListeners.push(listener); },
 };
 
@@ -641,6 +787,14 @@ function setMode(mode) {
   $('view3dButton').classList.toggle('active', mode === '3d');
   $('map').hidden = mode === '3d';
   $('view3d').hidden = mode !== '3d';
+  $('vfxButton').hidden = mode !== '3d';
+  $('nativeLive').hidden = mode !== '3d';
+  $('arenaButton').hidden = mode !== '3d';
+  $('arenaStatus').hidden = mode !== '3d' || !$('arenaStatus').textContent;
+  $('arenaLocation').hidden = mode !== '3d' || arena.selected < 0 || $('arenaLocation').options.length < 2;
+  $('lightingButton').hidden = mode !== '3d';
+  if (mode !== '3d') native.stop();
+  if (mode !== '3d') inspectVfx(false);
   if (mode === '3d' && !view3d.frame) {
     view3d.frame = document.createElement('iframe');
     view3d.frame.title = '3D view';
@@ -649,6 +803,7 @@ function setMode(mode) {
   }
   if (mode === '2d') showViewStatus('', null);
   request3d();
+  if (mode === '3d') native.start();
   draw();
 }
 
@@ -670,13 +825,109 @@ function request3d() {
   const steps = state.path.map((step) => ({ stage: step.stage.index, duration: +(step.end - step.start).toFixed(4) }));
   const wanted = `${state.boss.actionFile}|${state.attack.id}|${steps.map((step) => `${step.stage}:${step.duration}`).join(',')}`;
   if (wanted === view3d.wanted) return;
+  native.switchAttack();
+  inspectVfx(false);
   view3d.wanted = wanted;
+  view3d.loading = true;
   view3d.request++;
   showViewStatus('Preparing the 3D view…', undefined);
   post({ type: 'view3d', request: view3d.request, actionFile: state.boss.actionFile, model: state.boss.model, skill: state.attack.id, steps });
 }
 
 const viewerWindow = () => view3d.frame?.contentWindow ?? null;
+
+$('lightingButton').addEventListener('click', () => {
+  const open = $('lightingButton').getAttribute('aria-expanded') !== 'true';
+  $('lightingButton').setAttribute('aria-expanded', String(open));
+  viewerWindow().document.documentElement.classList.toggle('showLighting', open);
+  if (open && !view3d.hasLighting) post({ type: 'lighting' });
+});
+
+let vfxRefresh;
+function inspectVfx(open) {
+  clearInterval(vfxRefresh);
+  $('vfxPanel').hidden = !open;
+  $('vfxButton').setAttribute('aria-expanded', String(open));
+  const skills = viewerWindow()?.arkiveSkills;
+  if (skills) skills.external.solo = null;
+  native.clear();
+  const list = $('vfxList');
+  list.replaceChildren();
+  if (!open) return;
+  const rows = [];
+  function refresh() {
+    const current = viewerWindow()?.arkiveSkills;
+    if (!current || view3d.ready !== view3d.wanted || !current.player.warm) {
+      list.textContent = 'Waiting for effects…';
+      return;
+    }
+    if (rows.length === 0) {
+      list.replaceChildren();
+      for (const effect of current.player.warm.effects) {
+        const system = effect.model.system;
+        const title = document.createElement('strong');
+        title.textContent = system;
+        list.append(title);
+        for (const emitter of effect.emitters) {
+          const button = document.createElement('button');
+          const index = emitter.model.index;
+          button.addEventListener('click', () => {
+            current.external.solo = { system, index };
+            native.clear();
+            refresh();
+          });
+          list.append(button);
+          rows.push({ system, key: effect.systemKey ?? system, index, button, emitter });
+        }
+      }
+      if (!rows.length) list.textContent = 'No particle emitters in this preview.';
+    }
+    const solo = current.external.solo;
+    for (const { system, key, index, button, emitter } of rows) {
+      const missing = current.external.programs?.[key]?.[index]?.missingSources;
+      const note = missing?.length ? ' · Missing source: ' + missing.join(', ')
+        : emitter.module?.('typedataanimtrail') && !key.includes(':') ? ' · No animation track' : '';
+      const label = `${index + 1}. ${emitter.model.name} · ${emitter.renderPath}${note}\n${emitter.materialName ?? ''}`;
+      if (label !== button.textContent) button.textContent = label;
+      button.title = [emitter.shaderId, emitter.source && 'Source: ' + emitter.source.model.name].filter(Boolean).join(' · ');
+      button.disabled = !emitter.visible && !(emitter.model.enabled && (emitter.isLight || emitter.distortion));
+      button.setAttribute('aria-pressed', String(solo?.system === system && solo.index === index));
+    }
+  }
+  refresh();
+  vfxRefresh = setInterval(refresh, 500);
+}
+
+$('vfxButton').addEventListener('click', () => inspectVfx($('vfxPanel').hidden));
+$('allVfx').addEventListener('click', () => inspectVfx(true));
+$('nativeVfx').addEventListener('click', async () => {
+  const frame = viewerWindow();
+  if (!frame?.arkiveSkills?.player.warm || view3d.ready !== view3d.wanted) return;
+  setPlaying(false);
+  const request = view3d.request;
+  try {
+    $('nativeStatus').textContent = 'Drawing effect layer…';
+    $('nativeVfx').disabled = true;
+    if (native.enabled && frame.arkiveSkills.external.programs) {
+      const { width, height, pixels, text } = await native.capture(frame.arkiveViewer, frame.arkiveSkills.player, 5);
+      if (request !== view3d.request) return;
+      const image = document.createElement('canvas');
+      image.width = width;
+      image.height = height;
+      image.getContext('2d').putImageData(new ImageData(pixels, width, height), 0, 0);
+      $('nativeImage').src = image.toDataURL();
+      $('nativeStatus').textContent = $('nativeSummary').textContent = text;
+      $('nativeDialog').showModal();
+      $('nativeVfx').disabled = false;
+      return;
+    }
+    const snapshot = captureFrame(frame.arkiveViewer, frame.arkiveSkills.player);
+    post({ type: 'nativeFrame', request: view3d.request, snapshot });
+  } catch (error) {
+    $('nativeVfx').disabled = false;
+    $('nativeStatus').textContent = error.message;
+  }
+});
 
 // Looks at the boss from behind its right shoulder, far enough to see the attack's areas; once per attack.
 function frameCamera() {
@@ -701,6 +952,7 @@ function frameCamera() {
 
 // Hands the frame the time to show and, when the path or what is shown changed, the areas to draw on its ground.
 function sync3d(areas) {
+  if (areas) native.clear();
   const external = viewerWindow()?.arkiveSkills?.external;
   if (state.mode !== '3d' || !external || view3d.ready !== view3d.wanted || !state.attack) return;
   if (areas) {
@@ -713,13 +965,14 @@ function sync3d(areas) {
     })), (entry, time) => showing(entry.item, time, $('allCheck').checked && !entry.flight));
   }
   external.setTime(state.time);
-  external.setFlash(flashAt(state.time));
-  follow();
+  const cue = cueAt(state.time);
+  external.setFlash(cue ? cueColour(cue) : null, cue?.time);
 }
 
 // The camera goes with the boss as its attack moves it (a charge can take it far), keeping the angle and distance
 // the user has set.
 function follow() {
+  if (state.mode !== '3d' || !state.attack || view3d.ready !== view3d.wanted) return;
   const viewer = viewerWindow()?.arkiveViewer;
   const place = viewer?.state?.model?.position;
   if (!place) return;
@@ -841,13 +1094,13 @@ function draw() {
   $('timeSlider').value = Math.min(state.time, state.total).toFixed(2);
   $('timeText').textContent = `${state.time.toFixed(2)} s`;
   const time = state.time;
-  const counter = state.items.find((item) => item.kind === 'counter' && time >= item.time && time <= item.time + item.duration);
+  const activeCue = cueAt(time);
   const stagger = state.items.find((item) => item.kind === 'stagger' && time >= item.time && time <= item.time + item.duration);
   const step = state.path.find((item) => time >= item.start && time < item.end) ?? state.path.at(-1);
   $('mapNote').textContent = state.attack ? [
     step ? `${step.stage.anim ?? step.stage.name}` : '',
-    counter ? 'COUNTER WINDOW' : '',
-    state.items.some((item) => item.guard && time >= item.time && time <= item.time + item.duration) ? 'JUST GUARD' : '',
+    activeCue?.kind === 'counter' ? 'COUNTER WINDOW' : '',
+    activeCue?.guard ? 'JUST GUARD' : '',
     stagger ? 'STAGGER CHECK' : '',
   ].filter(Boolean).join(' · ') : '';
   drawTimeline();
@@ -892,15 +1145,15 @@ function draw() {
       if (look) drawArea(context, item, item.frame, colorOf(item, all), look);
     }
   }
-  drawBoss(context, flashAt(time));
+  drawBoss(context, activeCue ? cueColour(activeCue) : null);
 }
 
-// What the boss flashes at a time, as in game: blue while it can be countered, yellow while a Just Guard warning shows.
-function flashAt(time) {
-  const within = (item) => time >= item.time && time <= item.time + item.duration;
-  if (state.items.some((item) => item.kind === 'counter' && within(item))) return COLORS.counter;
-  if ($('warnCheck').checked && state.items.some((item) => item.guard && !hidden(item) && within(item))) return COLORS.guard;
-  return null;
+function cueAt(time) {
+  return bossCueAt(state.items, time, state.gameMode);
+}
+
+function cueColour(item) {
+  return item.guard ? COLORS.guard : COLORS.counter;
 }
 
 function drawGrid(context, width, height) {

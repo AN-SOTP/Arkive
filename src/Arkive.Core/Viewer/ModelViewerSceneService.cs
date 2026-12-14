@@ -24,7 +24,7 @@ namespace Arkive.Core.Viewer;
 /// </summary>
 public sealed class ModelViewerSceneService
 {
-    public const int CurrentSchemaVersion = 15;
+    public const int CurrentSchemaVersion = 19;
     public const string UmodelFolder = "umodel";
     public const string ModelFile = "model.glb";
     public const string PropertiesFile = "properties.txt";
@@ -45,6 +45,7 @@ public sealed class ModelViewerSceneService
     private readonly ModelViewerCache _cache;
     private readonly UpkPackageReader? _reader;
     private readonly SemaphoreSlim _shaderIndexGate = new(1, 1);
+    private static readonly SemaphoreSlim[] SceneGates = Enumerable.Range(0, 32).Select(_ => new SemaphoreSlim(1, 1)).ToArray();
     private ShaderCacheIndex? _shaderIndex;
     private string? _shaderIndexFailure;
 
@@ -89,18 +90,25 @@ public sealed class ModelViewerSceneService
         CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(request);
-        var original = await PrepareOriginalAsync(request, progress, cancellationToken).ConfigureAwait(false);
-        if (edits is null || edits.IsEmpty) return original;
-        progress?.Report(new("Applying your edits", edits.Label));
-        return await ApplyEditsAsync(request, original, edits, progress, cancellationToken).ConfigureAwait(false);
+        var key = ModelViewerCache.Key(request.PackagePath, request.ExportIndex, request.ObjectName, CurrentSchemaVersion, request.PackageSearchRoot);
+        var gate = SceneGates[(uint)StringComparer.OrdinalIgnoreCase.GetHashCode(key) % SceneGates.Length];
+        await gate.WaitAsync(cancellationToken).ConfigureAwait(false);
+        try
+        {
+            var original = await PrepareOriginalAsync(key, request, progress, cancellationToken).ConfigureAwait(false);
+            if (edits is null || edits.IsEmpty) return original;
+            progress?.Report(new("Applying your edits", edits.Label));
+            return await ApplyEditsAsync(request, original, edits, progress, cancellationToken).ConfigureAwait(false);
+        }
+        finally { gate.Release(); }
     }
 
     private async Task<ModelViewerSceneResult> PrepareOriginalAsync(
+        string key,
         ModelViewerRequest request,
         IProgress<ModelViewerProgress>? progress,
         CancellationToken cancellationToken)
     {
-        var key = ModelViewerCache.Key(request.PackagePath, request.ExportIndex, request.ObjectName, CurrentSchemaVersion, request.PackageSearchRoot);
         var directory = _cache.DirectoryFor(key);
         var scenePath = Path.Combine(directory, "scene.json");
         if (_cache.IsReady(key))
@@ -308,7 +316,7 @@ public sealed class ModelViewerSceneService
                 gameShader = GameShaderMaterial.Build(shaderIndex, description,
                     name => objects.Read(name, AssetKind.Material)?.Bytes,
                     name => textures.TryGetValue(name, out var texture) ? texture.Url : null,
-                    objects.TextureSrgb, out gameShaderFailure);
+                    objects.Sampling, out gameShaderFailure);
             }
             catch (Exception exception) when (exception is IOException or InvalidDataException or FormatException
                                                   or NotSupportedException or DllNotFoundException)
@@ -608,7 +616,7 @@ public sealed class ModelViewerSceneService
         private readonly IReadOnlyDictionary<string, string> _packageByObject;
         private readonly Dictionary<string, (AssetCatalog Catalog, LogicalPackageStream Stream)?> _packages =
             new(StringComparer.OrdinalIgnoreCase);
-        private readonly Dictionary<string, bool> _srgb = new(StringComparer.OrdinalIgnoreCase);
+        private readonly Dictionary<string, TextureSamplingInfo> _sampling = new(StringComparer.OrdinalIgnoreCase);
         private readonly string _packageFolder;
         private readonly AssetCatalogReader _reader;
         private readonly IChunkProtectionProvider _provider;
@@ -648,13 +656,12 @@ public sealed class ModelViewerSceneService
         public IEnumerable<string> PackageFiles => _packageByObject.Values.Distinct(StringComparer.OrdinalIgnoreCase)
             .Select(file => Path.GetFullPath(Path.Combine(_packageFolder, file))).Where(File.Exists);
 
-        public bool TextureSrgb(string name)
+        public TextureSamplingInfo Sampling(string name)
         {
-            if (_srgb.TryGetValue(name, out var cached)) return cached;
-            var srgb = Read(name, AssetKind.Texture) is { } found
-                ? TexturePropertyProbe.SamplesSrgb(TexturePropertyProbe.Read(found.Bytes, found.Names))
-                : !name.EndsWith("_n", StringComparison.OrdinalIgnoreCase);
-            return _srgb[name] = srgb;
+            if (_sampling.TryGetValue(name, out var cached)) return cached;
+            return _sampling[name] = Read(name, AssetKind.Texture) is { } found
+                ? TexturePropertyProbe.Read(found.Bytes, found.Names)
+                : TexturePropertyProbe.Default(name);
         }
 
         public (byte[] Bytes, IReadOnlyList<UnrealNameEntry> Names)? Read(string objectName, AssetKind kind)

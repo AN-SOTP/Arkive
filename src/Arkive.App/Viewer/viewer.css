@@ -86,7 +86,8 @@ details > div { padding: 2px 8px 8px; }
 
 #stage { position: relative; min-width: 0; min-height: 0; background: var(--stage); }
 #view3d, #overlay2d { position: absolute; inset: 0; width: 100%; height: 100%; }
-#overlay2d { pointer-events: none; }
+#overlay2d, #nativeScene { pointer-events: none; }
+#nativeScene { position: absolute; inset: 0; width: 100%; height: 100%; }
 #hud { white-space: pre;
   position: absolute; left: 10px; top: 8px; pointer-events: none;
   font: 12px/1.45 Consolas, "Cascadia Mono", monospace; color: #fff; text-shadow: 0 1px 2px #000;
@@ -128,3 +129,8 @@ details > div { padding: 2px 8px 8px; }
 .embedded body { grid-template-rows: 1fr; }
 .embedded #toolbar, .embedded #panel, .embedded #statusbar, .embedded #hud { display: none; }
 .embedded main { grid-template-columns: 1fr; }
+.embedded.showLighting main { grid-template-columns: min(340px, 48%) minmax(0, 1fr); }
+.embedded.showLighting #panel { display: flex; min-width: 0; }
+.embedded.showLighting #panel > :not(#tab-lighting) { display: none; }
+.embedded.showLighting #tab-lighting { display: block; }
+#tab-lighting select { min-width: 0; max-width: 100%; }

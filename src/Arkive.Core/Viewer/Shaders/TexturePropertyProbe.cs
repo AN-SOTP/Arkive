@@ -4,7 +4,7 @@ using Arkive.Core.Assets;
 namespace Arkive.Core.Viewer.Shaders;
 
 /// <summary>The sampling-relevant settings of a cooked Texture2D.</summary>
-public sealed record TextureSamplingInfo(bool Srgb, string? CompressionSettings, string? Format);
+public sealed record TextureSamplingInfo(bool Srgb, string? CompressionSettings, string? Format, string? AddressX = null, string? AddressY = null);
 
 /// <summary>
 /// Reads a Texture2D export's tagged properties (SRGB, CompressionSettings, Format) to decide
@@ -24,6 +24,9 @@ public static class TexturePropertyProbe
         return new TextureSamplingInfo(true, null, null);
     }
 
+    public static TextureSamplingInfo Default(string name) =>
+        new(!name.EndsWith("_n", StringComparison.OrdinalIgnoreCase), null, null);
+
     public static bool SamplesSrgb(TextureSamplingInfo info) =>
         info.Srgb &&
         !(info.CompressionSettings ?? "").Contains("Normalmap", StringComparison.OrdinalIgnoreCase) &&
@@ -42,13 +45,14 @@ public static class TexturePropertyProbe
         bool? srgb = null;
         string? compression = null;
         string? format = null;
+        string? addressX = null, addressY = null;
         for (var property = 0; property < MaximumProperties; property++)
         {
             if (!TryName(bytes, ref cursor, names, out var name)) return false;
             if (name.Equals("None", StringComparison.OrdinalIgnoreCase))
             {
                 if (property == 0) return false;
-                info = new TextureSamplingInfo(srgb ?? true, compression, format);
+                info = new TextureSamplingInfo(srgb ?? true, compression, format, addressX, addressY);
                 return true;
             }
             if (!TryName(bytes, ref cursor, names, out var type) ||
@@ -81,6 +85,8 @@ public static class TexturePropertyProbe
                 {
                     if (name.Equals("CompressionSettings", StringComparison.OrdinalIgnoreCase)) compression = value;
                     else if (name.Equals("Format", StringComparison.OrdinalIgnoreCase)) format = value;
+                    else if (name.Equals("AddressX", StringComparison.OrdinalIgnoreCase)) addressX = value;
+                    else if (name.Equals("AddressY", StringComparison.OrdinalIgnoreCase)) addressY = value;
                 }
             }
             cursor += size;

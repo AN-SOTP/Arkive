@@ -11,6 +11,7 @@ internal static class GameDataSmokeTests
 {
     internal static IReadOnlyList<SmokeTestCase> Cases { get; } =
     [
+        new("searches game tables by exact key or literal partial text", TestTableSearch),
         new("writes game table edits and a language into data2.lpk together and restores it byte for byte", TestCombinedWrite),
         new("imports a LostArkPatcher .sql patch as table cell edits and refuses anything but UPDATE", TestSqlImport),
         new("plans, applies, rebases and restores a Game Data mod through the mod library", TestModWorkflow),
@@ -41,6 +42,37 @@ internal static class GameDataSmokeTests
         WITH RECURSIVE n(v) AS (SELECT 1 UNION ALL SELECT v + 1 FROM n WHERE v < 40)
         INSERT INTO Item SELECT 1000 + v, 0, 'filler', printf('%.*c', 200, 'x'), 0, 0.0 FROM n;
         """;
+
+    private static void TestTableSearch()
+    {
+        using var connection = new SqliteConnection("Data Source=:memory:");
+        connection.Open();
+        using var command = connection.CreateCommand();
+        command.CommandText = Items() + Text + """
+            CREATE TABLE Plain (Value TEXT);
+            CREATE TABLE Pair (A TEXT, B INTEGER, PRIMARY KEY(A, B));
+            INSERT INTO GameMsg_English VALUES ('a_b%', 'literal'), ('axb0', 'similar');
+            """;
+        command.ExecuteNonQuery();
+        var (schema, rows) = GameDataTables.SearchRows(connection, "Item", "100", 500, default, exactKey: true);
+        Assert(schema.Key.Single().Name == "PrimaryKey" && rows.Count == 1 && rows[0].Cells["Name"].GetString() == "item.other",
+            "exact integer lookup included a longer key");
+        Assert(GameDataTables.Rows(connection, "Item", "100", 500, default).Count > 1,
+            "the default game table search stopped finding partial numbers");
+        Assert(GameDataTables.Rows(connection, "GameMsg_English", "_b%", 500, default).Count == 1 &&
+               GameDataTables.SearchRows(connection, "GameMsg_English", "a_b%", 500, default, true).Rows.Count == 1 &&
+               GameDataTables.SearchRows(connection, "GameMsg_English", "a_b", 500, default, true).Rows.Count == 0,
+            "literal wildcard characters or exact text keys changed");
+        foreach (var table in new[] { "Plain", "Pair" })
+        {
+            try
+            {
+                GameDataTables.SearchRows(connection, table, "a", 500, default, true);
+                throw new InvalidOperationException("Exact lookup accepted a table without one primary key.");
+            }
+            catch (InvalidDataException) { }
+        }
+    }
 
     private static void TestCombinedWrite() => InWorkspace((efGame, data) =>
     {

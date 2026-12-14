@@ -49,6 +49,17 @@ static int Run(string[] arguments)
         var command = arguments[0].ToLowerInvariant();
         var target = arguments[1];
         var json = arguments.Contains("--json", StringComparer.OrdinalIgnoreCase);
+        if (command == "shader-probe")
+        {
+            WriteJson(ShaderProbe.Run(target, ReadTextOption(arguments, "--cache") ??
+                Path.Combine(ArkiveRuntimePaths.ResolveDataRoot(), "cache")));
+            return 0;
+        }
+        if (command == "rendering-inventory")
+        {
+            WriteJson(RenderingAudit.Scan(target, arguments.Contains("--particles", StringComparer.OrdinalIgnoreCase)));
+            return 0;
+        }
 
         return command switch
         {
@@ -4786,6 +4797,8 @@ static void PrintUsage()
     Console.WriteLine("  arkive outfit-swap-mod <Packages-directory> --index DIR --wear PIECE[,PIECE] --replace PIECE[,PIECE] --root Arkive-project-root --name TEXT [--game PACKAGES_DIR] [--cache DIR] [--upscale UPSCALE.arkive] [--json]");
     Console.WriteLine("  arkive custom-mod <Packages-directory> --root Arkive-project-root --name TEXT --mesh PACKAGE.upk:OBJECT=FILE.glb [--mesh ...] [--texture PACKAGE.upk:OBJECT=FILE.png ...] [--look-settings LOOK=\"N N N N N N N N N N N N\" ...] [--look-material LOOK:SLOT=Package.Group.Object ...] [--data4 data4.lpk] [--author TEXT] [--description TEXT] [--json]");
     Console.WriteLine("  arkive outfit-swap <Packages-directory> --index DIR --wear PIECE[,PIECE] --replace PIECE[,PIECE] --out DIR [--cache DIR] [--bakes DIR] [--lit-bakes DIR] [--surface-bakes DIR] [--target-bakes DIR] [--target-surface-bakes DIR] [--clean-backups DIR] [--upscale UPSCALE.arkive] [--json]");
+    Console.WriteLine("  arkive rendering-inventory <Packages directory> [--particles]");
+    Console.WriteLine("  arkive shader-probe <ReleasePC directory> [--cache DIR]");
     Console.WriteLine("  arkive model-viewer-scene <package.upk> --object NAME [--alias NAME] [--cache DIR] [--edits EDITS.json] [--json]");
     Console.WriteLine("  arkive skeletal-mesh-recon <package.upk> --object NAME [--alias NAME] [--out DIR] [--json]");
     Console.WriteLine("  arkive static-mesh-recon <package.upk> --object NAME [--alias NAME] [--out DIR] [--json]");

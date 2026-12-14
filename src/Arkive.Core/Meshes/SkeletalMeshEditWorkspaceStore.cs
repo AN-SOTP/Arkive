@@ -165,7 +165,8 @@ public sealed class SkeletalMeshEditWorkspaceStore
         await Task.CompletedTask.ConfigureAwait(ConfigureAwaitOptions.ForceYielding);
         if (!Directory.Exists(RootDirectory))
             return new SkeletalMeshEditWorkspaceSnapshot([], []);
-        var paths = Directory.EnumerateFiles(RootDirectory, ManifestFileName, SearchOption.AllDirectories).ToArray();
+        var paths = await Mods.WorkingRecordReader.ManifestPathsAsync(
+            RootDirectory, ManifestFileName, cancellationToken).ConfigureAwait(false);
         var entries = new SkeletalMeshEditWorkspaceEntry?[paths.Length];
         var issues = new SkeletalMeshEditWorkspaceIssue?[paths.Length];
         // Records not parsed yet (at startup, all of them) are read in parallel: large drafts hold hundreds.

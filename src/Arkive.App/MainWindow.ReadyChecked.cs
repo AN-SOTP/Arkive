@@ -76,7 +76,7 @@ public partial class MainWindow
         // Mods chosen together stay chosen when the list is rebuilt after acting on them.
         var previousGroup = SelectedModRows().Select(row => row.Entry.ModId).ToHashSet(StringComparer.OrdinalIgnoreCase);
         _modLibraryRows = rows;
-        var view = GroupModRows(rows, ArkiveModConflictResolver.Resolve(library.Mods));
+        var view = GroupModRows(rows, ResolveModLibrary(library));
         ModLibraryGrid.ItemsSource = view;
         // A mod just imported, created or renamed is shown even when the search would hide it.
         if (selectModId is not null && rows.FirstOrDefault(row => row.Entry.ModId.Equals(
@@ -111,13 +111,12 @@ public partial class MainWindow
             : ties > 0
             ? $"{ties:N0} conflict(s) need a choice before applying. Select a mod and review Conflicts."
             : pending + disabledActive + unsaved > 0
-                ? "Changes pending · Apply changes will save edits, review the plan, and update the game."
-                : "Applied selection is up to date.";
+            ? "Changes pending · Review the plan before applying."
+            : "Applied selection is up to date.";
         ModLibraryStatusText.Text = rows.Length == 0
             ? "No mods yet. Choose New mod to create one, or Import to add a shared .arkive file."
             : $"{rows.Length:N0} mod(s), {enabled:N0} enabled, {inGame:N0} fully in game. " +
-              (ties > 0 ? $"{ties:N0} mod(s) have tied priorities. " : string.Empty) +
-              (outsideCount > 0 ? "Check game files before applying. " : pending + disabledActive + unsaved + unlisted + ties > 0 ? "Apply changes to update the game. " : "The game matches the enabled mods. ") +
+              (outsideCount > 0 ? "Check game files before applying. " : string.Empty) +
               (issueCount > 0 ? $"{issueCount:N0} mod file(s) could not be loaded or updated (see Diagnostics)." : string.Empty);
         return rows;
     }

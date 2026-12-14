@@ -84,13 +84,20 @@ public sealed partial class GameAssetDependencyResolver
         var queryLabel = normalizedQueries.Length == 0
             ? null
             : string.Join(" | ", normalizedQueries);
+        var filters = normalizedQueries.Select(query => new AssetQuery(query)).ToArray();
+        bool MatchesName(GameAssetAssociation item)
+        {
+            foreach (var filter in filters)
+                if (filter.MatchesDisplayNames(item.DisplayName)) return true;
+            return false;
+        }
+
         var allSeeds = metadata.Associations
             .Where(IsDependencySeed)
             .ToArray();
         var selectedSeeds = normalizedQueries.Length == 0
             ? allSeeds
-            : allSeeds.Where(item => normalizedQueries.Any(query =>
-                AssetSearch.MatchesDisplayNames(query, [item.DisplayName]))).ToArray();
+            : allSeeds.Where(MatchesName).ToArray();
         var aliases = selectedSeeds
             .SelectMany(item => GameAssetMetadataIndex.PackageNameVariants(item.PackageName))
             .Distinct(StringComparer.OrdinalIgnoreCase)
@@ -226,8 +233,7 @@ public sealed partial class GameAssetDependencyResolver
         var preservedAssociations = normalizedQueries.Length == 0
             ? []
             : (existing?.Associations ?? [])
-                .Where(item => !normalizedQueries.Any(query =>
-                    AssetSearch.MatchesDisplayNames(query, [item.DisplayName])))
+                .Where(item => !MatchesName(item))
                 .ToArray();
         var dependencyAssociations = preservedAssociations
             .Concat(rebuiltAssociations)

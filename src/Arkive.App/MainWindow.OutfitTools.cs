@@ -38,7 +38,7 @@ public partial class MainWindow : Window
             AuthoringAssetsGrid.SelectedItem is not AuthoringAssetRow { Edit: { Entry: GuidedTextureModProjectEntry } edit })
             return;
         // The material's pictures the mod has, found by the names the game gives a set (name_d, name_n, name_orm, name_cm).
-        var pictures = AuthoringAssetsGrid.Items.OfType<AuthoringAssetRow>()
+        var pictures = AllWorkingAssets
             .Where(row => row.Edit?.Entry is GuidedTextureModProjectEntry)
             .GroupBy(row => row.Edit!.ObjectName, StringComparer.OrdinalIgnoreCase)
             .ToDictionary(group => group.Key, group => (GuidedTextureModProjectEntry)group.First().Edit!.Entry, StringComparer.OrdinalIgnoreCase);

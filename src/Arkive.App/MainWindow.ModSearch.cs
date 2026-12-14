@@ -1,7 +1,9 @@
+using System.ComponentModel;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Data;
 using System.Windows.Input;
+using Arkive.Core.Discovery;
 using Arkive.Core.Mods;
 
 namespace Arkive.App;
@@ -11,14 +13,17 @@ public partial class MainWindow : Window
     /// <summary>Every mod in the library, including mods the search box hides. Read this, not the grid's items.</summary>
     private ModLibraryRow[] _modLibraryRows = [];
 
+    private AssetQuery _modQuery = new(string.Empty);
     private string ModSearchText => ModLibrarySearchTextBox?.Text.Trim() ?? string.Empty;
 
     private string _modFilter = "All mods";
+    private string? _packFilterId;
 
-    private void SetModFilter(string filter)
+    private void SetModFilter(string filter, string? packId = null)
     {
-        if (filter == _modFilter) return;
+        if (filter == _modFilter && packId is null) return;
         _modFilter = filter;
+        _packFilterId = packId;
         ApplyModSearch();
         SyncWorkspace();
     }
@@ -40,10 +45,42 @@ public partial class MainWindow : Window
             "Enabled" => row.Enabled,
             "Disabled" => !row.Enabled,
             "Conflicts" => HasConflict(row),
+            "Pack" => row.Group.Pack?.PackId == _packFilterId,
             _ => true
-        }) && ArkiveModSearch.Matches(ModSearchText, row.Entry.Manifest, row.Group?.Pack);
+        }) && MatchesMod(row, _modQuery);
 
-    private void ModLibrarySearchTextBox_TextChanged(object sender, TextChangedEventArgs e) => ApplyModSearch();
+    private static bool MatchesMod(ModLibraryRow row, AssetQuery query) =>
+        ArkiveModSearch.Matches(query, row.Entry.Manifest, row.Group?.Pack, row.FileName);
+
+    private void ModSort_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (sender is not ComboBox { SelectedIndex: >= 0 } || ModLibraryGrid?.ItemsSource is not ListCollectionView view) return;
+        if (view.IsEditingItem && !ModLibraryGrid.CommitEdit(DataGridEditingUnit.Row, true)) return;
+        foreach (var column in ModLibraryGrid.Columns) column.SortDirection = null;
+        ApplyModOrder(view);
+        if (ModLibraryGrid.SelectedItem is { } selected) ModLibraryGrid.ScrollIntoView(selected);
+    }
+
+    private void ApplyModOrder(ListCollectionView view)
+    {
+        using (view.DeferRefresh())
+        {
+            view.SortDescriptions.Clear();
+            if (ModSort.SelectedIndex == 1)
+                view.SortDescriptions.Add(new SortDescription(nameof(ModLibraryRow.Priority), ListSortDirection.Descending));
+            if (ModSort.SelectedIndex is 1 or 2)
+                view.SortDescriptions.Add(new SortDescription(nameof(ModLibraryRow.DisplayName), ListSortDirection.Ascending));
+        }
+    }
+
+    // A manual column sort supersedes the preset. The grid still handles direction and Shift-click.
+    private void ModLibraryGrid_Sorting(object sender, DataGridSortingEventArgs e) => ModSort.SelectedIndex = -1;
+
+    private void ModLibrarySearchTextBox_TextChanged(object sender, TextChangedEventArgs e)
+    {
+        _modQuery = new AssetQuery(ModSearchText);
+        ApplyModSearch();
+    }
 
     private void ModLibrarySearchTextBox_KeyDown(object sender, KeyEventArgs e)
     {
@@ -72,6 +109,8 @@ public partial class MainWindow : Window
     {
         var query = ModSearchText;
         ModLibrarySearchClearButton.IsEnabled = query.Length > 0;
+        ModLibrarySearchClearButton.Visibility = query.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
+        ModLibraryTotals.Text = $"{shown:N0} shown  ·  {ModLibraryGrid.Items.OfType<ModLibraryRow>().Count(row => row.Enabled):N0} enabled";
         ModLibrarySearchCountText.Text = query.Length == 0
             ? string.Empty
             : shown == 0

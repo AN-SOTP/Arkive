@@ -14,11 +14,21 @@ public sealed record ParticleShader(
     IReadOnlyList<GameShaderInput> Inputs,
     int InstructionCount)
 {
+    public IReadOnlyDictionary<string, TextureSamplingInfo>? Sampling { get; init; }
+    public IReadOnlyDictionary<int, TextureDefault>? Defaults { get; init; }
+
     /// <summary>How fast each ark_cb0 value changes per second (see <see cref="GameShaderPlan.TimeRates"/>), or null.</summary>
     public float[]? TimeRates { get; init; }
+    public IReadOnlyList<UniformAnimation>? Animations { get; init; }
 
     /// <summary>The first ark_cb0 register of the material's own parameters; mesh particles get their colour before it.</summary>
     public int FirstParameterRegister { get; init; }
+    public int? MeshDynamicRegister { get; init; }
+    public bool? ZeroOffset { get; init; }
+
+    [System.Text.Json.Serialization.JsonIgnore]
+    public bool WritesSurface { get; } = Function.Contains("ark_o2.", StringComparison.Ordinal) &&
+        Function.Contains("ark_o3.", StringComparison.Ordinal) && !GameShaderMaterial.IsUnlit(Function);
 }
 
 /// <summary>
@@ -33,13 +43,20 @@ public sealed record ParticleShaderSet(
     bool TwoSided,
     IReadOnlyDictionary<string, string> Factories,
     IReadOnlyDictionary<string, ParticleShader> Shaders,
-    IReadOnlyList<string> Notes);
+    IReadOnlyList<string> Notes)
+{
+    public IReadOnlyDictionary<string, string>? VertexPrograms { get; init; }
+    public IReadOnlyDictionary<string, string>? DistortionFactories { get; init; }
+    public IReadOnlyDictionary<string, string>? DistortionVertices { get; init; }
+}
 
 /// <summary>Builds an effect material's <see cref="ParticleShaderSet"/> from the game's shader cache.</summary>
 public static class ParticleShaderPlanner
 {
-    /// <summary>The sampler reference of the engine texture particle shaders read: the scene's depth (soft particles).</summary>
     public const string SceneDepth = "scene:depth";
+    public const string SceneColour = "scene:colour";
+
+    public static bool IsSceneTexture(string reference) => reference is SceneDepth or SceneColour;
 
     /// <summary>The vertex factory meshes are drawn with; its shader is the map's base pass when not listed.</summary>
     public const string MeshFactory = "flocalvertexfactory";
@@ -52,7 +69,7 @@ public static class ParticleShaderPlanner
         MaterialInstanceDescription description,
         Func<string, byte[]?> materialBytes,
         Func<string, string?> textureReference,
-        Func<string, bool> textureSrgb,
+        Func<string, TextureSamplingInfo> sampling,
         out string? failure)
     {
         var notes = new List<string>();
@@ -70,27 +87,42 @@ public static class ParticleShaderPlanner
             StringComparer.OrdinalIgnoreCase);
         if (map.BasePassPixelShaderId is { } basePass) factories.TryAdd(MeshFactory, basePass);
         var shaders = new Dictionary<string, ParticleShader>(StringComparer.OrdinalIgnoreCase);
-        foreach (var id in factories.Values.Distinct(StringComparer.OrdinalIgnoreCase))
+        var distortion = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        if (map.DistortionPixels != null)
+            foreach (var (factory, pixel) in map.DistortionPixels)
+                if (map.DistortionVertices?.ContainsKey(factory) == true) distortion[factory] = pixel;
+        foreach (var id in factories.Values.Concat(distortion.Values).Distinct(StringComparer.OrdinalIgnoreCase))
         {
-            var plan = GameShaderMaterial.Build(index, map, id, exact, [], description, textureReference, textureSrgb, out var shaderFailure,
-                _ => SceneDepth);
+            var plan = GameShaderMaterial.Build(index, map, id, exact, [], description, textureReference, sampling, out var shaderFailure,
+                colour => colour ? SceneColour : SceneDepth);
             if (plan is null)
             {
                 notes.Add(shaderFailure ?? $"Shader {id} could not be used.");
                 continue;
             }
             shaders[id] = new ParticleShader(id, plan.Declarations, plan.Function, NeutralSceneDepth(plan), plan.Samplers, plan.Inputs,
-                plan.InstructionCount) { TimeRates = plan.TimeRates, FirstParameterRegister = plan.FirstParameterRegister };
+                plan.InstructionCount)
+            {
+                Sampling = plan.Sampling, Defaults = plan.Defaults, TimeRates = plan.TimeRates, Animations = plan.Animations,
+                ZeroOffset = plan.ZeroOffset,
+                FirstParameterRegister = plan.FirstParameterRegister, MeshDynamicRegister = plan.MeshDynamicRegister,
+            };
         }
         if (shaders.Count == 0)
         {
             failure = notes.FirstOrDefault() ?? $"{map.FriendlyName} has no particle shaders in the cache.";
             return null;
         }
-        foreach (var factory in factories.Where(pair => !shaders.ContainsKey(pair.Value)).Select(pair => pair.Key).ToArray())
-            factories.Remove(factory);
+        foreach (var group in new[] { factories, distortion })
+            foreach (var factory in group.Where(pair => !shaders.ContainsKey(pair.Value)).Select(pair => pair.Key).ToArray())
+                group.Remove(factory);
         failure = null;
-        return new ParticleShaderSet(map.FriendlyName, exact, description.BlendMode, description.TwoSided, factories, shaders, notes);
+        return new ParticleShaderSet(map.FriendlyName, exact, description.BlendMode, description.TwoSided, factories, shaders, notes)
+        {
+            VertexPrograms = map.VertexFactoryVertexShaders,
+            DistortionFactories = distortion,
+            DistortionVertices = map.DistortionVertices,
+        };
     }
 
     // Soft particles fade where they meet the scene behind them, read from the scene depth (the shader's first texture,

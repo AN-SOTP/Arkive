@@ -43,10 +43,15 @@ public partial class MainWindow : Window
     {
         public string Size => $"{SerialSize:N0}";
 
+        public string DisplaySize => ClassName == LibrarySoundClass ? "—" : FormatByteSize(SerialSize);
+
+        public string TypeTitle => ClassName == LibrarySoundClass ? "Sound" :
+            AssetTypes.For(AssetTypes.IndexedKind(Kind, ClassName))?.Title ?? Category;
+
         /// <summary>The category shown in the grid: sounds come from the audio folder, not a package index.</summary>
         public string Category => ClassName == LibrarySoundClass ? "Sound" : AssetTypes.IndexedKind(Kind, ClassName).ToString();
 
-        public string InGameNames => GameAssetMetadataIndex.FormatNames(GameMetadata);
+        public string InGameNames { get; } = GameAssetMetadataIndex.FormatNames(GameMetadata);
 
         public string LinkEvidence
         {

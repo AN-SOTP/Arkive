@@ -78,6 +78,14 @@ internal static class ReadyCheckedSmokeTests
         Assert(unchanged.Snapshot.Edits.Where(edit => fixture.Enabled.Contains(edit.EditId)).All(edit => edit.Entry is ArkiveModIndexedEdit),
             "an unchanged enabled working file was opened");
 
+        var enabled = fixture.Enabled;
+        var expectedChecks = index.Entries.Where(entry => enabled.Contains(entry.EditId)).Sum(entry => entry.Files.Count);
+        Assert(unchanged.FileChecks == expectedChecks, "an enabled working file or dependency was not checked");
+        var absent = new WorkingFileStamp("absent", false, 0, 0);
+        Assert(WorkingFileIndex.Unchanged(absent, fixture.Root), "a missing dependency was not recognised");
+        Directory.CreateDirectory(Path.Combine(fixture.Root, absent.Path));
+        Assert(!WorkingFileIndex.Unchanged(absent, fixture.Root), "a directory was mistaken for a missing file");
+
         // A record rewritten (its check box turned off) is read again, and shows what the record now says.
         var material = EnabledEdit(fixture, full, UnifiedPackageAssetKind.MaterialInstanceConstant);
         ArkiveModSelectionService.SetIncludedAsync(fixture.Edits, material, !material.Included).GetAwaiter().GetResult();
@@ -129,6 +137,14 @@ internal static class ReadyCheckedSmokeTests
         var path = WorkingFileIndex.PathFor(fixture.Root);
         File.WriteAllText(path, File.ReadAllText(path)[..(int)(new FileInfo(path).Length / 2)]);
         Assert(WorkingFileIndex.Load(fixture.Root, Version) is null, "a damaged index was used");
+        WorkingFileIndex.Save(fixture.Root, index with { Entries = [index.Entries[0] with { Files = [null!] }] });
+        Assert(WorkingFileIndex.Load(fixture.Root, Version) is null, "a null dependency stamp was used");
+        var mesh = index.Entries.First(entry => entry.Kind == UnifiedPackageAssetKind.SkeletalMesh);
+        WorkingFileIndex.Save(fixture.Root, index with { Entries = [mesh with { Files = mesh.Files.Take(2).ToArray() }] });
+        Assert(WorkingFileIndex.Load(fixture.Root, Version) is null, "a missing mesh dependency went unchecked");
+        WorkingFileIndex.Save(fixture.Root, index);
+        File.WriteAllText(path, File.ReadAllText(path).Replace("\"writeTicks\":", "\"missingTicks\":", StringComparison.Ordinal));
+        Assert(WorkingFileIndex.Load(fixture.Root, Version) is null, "a dependency without a timestamp was used");
         WorkingFileIndex.Save(fixture.Root, index);
         var text = File.ReadAllText(path);
         Assert(text.Contains($"\"formatVersion\":{WorkingFileIndex.FormatVersion},", StringComparison.Ordinal), "the index does not name its format");
@@ -149,6 +165,9 @@ internal static class ReadyCheckedSmokeTests
                racing.Entries.Count(entry => !entry.Settled) == 1,
             "a record written during the read was trusted");
         var again = Snapshot(fixture, racing);
+        var enabled = fixture.Enabled;
+        Assert(again.FileChecks == racing.Entries.Where(entry => enabled.Contains(entry.EditId) && entry.Settled)
+            .Sum(entry => entry.Files.Count), "an unsettled entry was counted as checked");
         Assert(again.ReadAgain == 1 && again.Snapshot.Find(touched.EditId)!.Entry is not ArkiveModIndexedEdit,
             "an unsettled entry was used without reading its record");
         Directory.Delete(fixture.Root, recursive: true);

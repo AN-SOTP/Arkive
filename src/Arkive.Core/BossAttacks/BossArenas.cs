@@ -1,0 +1,102 @@
+using System.Buffers.Binary;
+using System.Numerics;
+using Arkive.Core.Discovery;
+using Arkive.Core.Skills;
+
+namespace Arkive.Core.BossAttacks;
+
+public sealed record BossPlacement(long ZoneId, int NpcId, Vector3 Origin);
+
+public static class BossArenas
+{
+    public static BossPlacement CombatCentre(BossPlacement spawn, IEnumerable<(int Mesh, Vector3 Pivot)> floors)
+    {
+        var centres = floors.Where(f => Math.Abs(f.Pivot.Y - spawn.Origin.Y) < .35f &&
+                                       Vector3.DistanceSquared(f.Pivot, spawn.Origin) < 144)
+            .GroupBy(f => new Vector2(f.Pivot.X, f.Pivot.Z))
+            .Where(group => group.Select(f => f.Mesh).Distinct().Count() >= 2)
+            .Take(2).ToArray();
+        if (centres.Length != 1) return spawn;
+        var centre = centres[0].Key;
+        return spawn with { Origin = new Vector3(centre.X, spawn.Origin.Y, centre.Y) };
+    }
+
+    public static BossPlacement[] AlternatePlatforms(BossPlacement spawn, IReadOnlyList<ZoneSceneArena> arenas)
+    {
+        static Vector3 Centre(ZoneSceneArena arena) => new(arena.Centre[0], arena.Centre[1], arena.Centre[2]);
+        var platforms = arenas.Where(a => a.Centre is [_, _, _] && a.Pieces >= 4 && a.Size > 0).ToArray();
+        var home = platforms.MinBy(a => Vector3.DistanceSquared(Centre(a), spawn.Origin));
+        if (home == null) return [];
+        var offset = spawn.Origin - Centre(home);
+        if (offset.Length() > home.Size * .1f || Math.Abs(offset.Y) > 1) return [];
+        return platforms.Where(a => a.Environment != home.Environment && a.Pieces == home.Pieces
+                && Math.Abs(a.Size - home.Size) <= home.Size * .01f
+                && Vector3.Distance(Centre(a), Centre(home)) > home.Size)
+            .Select(a => spawn with { Origin = Centre(a) + offset }).Distinct().ToArray();
+    }
+
+    public static int[] PlatformQuarters(IReadOnlyList<Matrix4x4> transforms)
+    {
+        if (transforms.Count < 4) return [];
+        var indices = new[] { -1, -1, -1, -1 };
+        var first = transforms[0];
+        var axis = Vector3.Normalize(Vector3.TransformNormal(Vector3.UnitX, first));
+        for (var i = 0; i < transforms.Count; i++)
+        {
+            var m = transforms[i];
+            if (Vector3.DistanceSquared(m.Translation, first.Translation) > .01f) continue;
+            var direction = Vector3.Normalize(Vector3.TransformNormal(Vector3.UnitX, m));
+            var dot = Vector3.Dot(axis, direction);
+            var cross = Vector3.Cross(axis, direction).Y;
+            int slot = dot > .9999f ? 0 : cross > .9999f ? 1 : dot < -.9999f ? 2 : cross < -.9999f ? 3 : -1;
+            if (slot >= 0 && indices[slot] == -1) indices[slot] = i;
+        }
+        return indices.Contains(-1) ? [] : indices;
+    }
+
+    public static IReadOnlyList<BossPlacement> Read(string packagesRoot, CancellationToken token)
+    {
+        var archive = ZoneMapSidecar.FindArchive(packagesRoot);
+        if (archive == null) return [];
+        using var stream = File.OpenRead(archive);
+        var result = new List<BossPlacement>();
+        foreach (var entry in LostArkDataArchive.ReadEntries(stream, token))
+        {
+            token.ThrowIfCancellationRequested();
+            if (!entry.Path.EndsWith("/DeployData.loa", StringComparison.OrdinalIgnoreCase)) continue;
+            var parts = entry.Path.Split('/');
+            if (!int.TryParse(parts[^2], out var zone)) continue;
+            try { result.AddRange(Parse(LostArkDataArchive.Read(stream, entry), zone)); }
+            catch (InvalidDataException) { }
+        }
+        return result;
+    }
+
+    public static IReadOnlyList<BossPlacement> Parse(ReadOnlySpan<byte> data, int zone)
+    {
+        static int Int(ReadOnlySpan<byte> bytes) => BinaryPrimitives.ReadInt32LittleEndian(bytes);
+        static float Metres(ReadOnlySpan<byte> bytes) => BinaryPrimitives.ReadSingleLittleEndian(bytes) * .01f;
+        if (data.Length < 16 || Int(data) != 0x3f800000 || Int(data[4..]) != 3 ||
+            Int(data[8..]) != zone || Int(data[12..]) != zone) return [];
+
+        ReadOnlySpan<byte> marker = "\u0013\0\0\0CEFDeployActor_NPC\0"u8;
+        var placements = new List<BossPlacement>();
+        while (!data.IsEmpty)
+        {
+            var index = data.IndexOf(marker);
+            if (index < 0) break;
+            data = data[(index + marker.Length)..];
+            if (data.Length < 104) break;
+            // The actor name is a signed UE string count, including the terminator when non-empty.
+            var count = Int(data[44..]);
+            if (count is < -2048 or > 2048) continue;
+            var bytes = count < 0 ? -2 * count : count;
+            if (data.Length < 104 + bytes || count != 0 && data[47 + bytes] != 0 ||
+                count < 0 && data[46 + bytes] != 0 || Int(data[(96 + bytes)..]) != 1) continue;
+            var npc = Int(data[(100 + bytes)..]);
+            var origin = new Vector3(Metres(data), Metres(data[8..]), Metres(data[4..]));
+            if (npc > 0 && origin.LengthSquared() < 1e10f) placements.Add(new(zone, npc, origin));
+        }
+        return placements;
+    }
+}

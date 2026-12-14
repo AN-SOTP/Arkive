@@ -100,6 +100,7 @@ public static class WorkingFileIndex
     private static readonly JsonSerializerOptions JsonOptions = new()
     {
         PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
+        RespectRequiredConstructorParameters = true,
         Converters = { new JsonStringEnumConverter() },
     };
 
@@ -120,8 +121,7 @@ public static class WorkingFileIndex
             return document is { FormatVersion: FormatVersion, Entries: not null, MissingIds: not null } &&
                    document.ArkiveVersion == arkiveVersion &&
                    SameFolder(document.DataRoot, dataRoot) &&
-                   document.Entries.All(entry => entry is { EditId: not null, Files.Count: > 0, DisplayName: not null,
-                       SourcePackagePath: not null, ObjectName: not null })
+                   document.Entries.All(ValidEntry)
                 ? document
                 : null;
         }
@@ -228,26 +228,38 @@ public static class WorkingFileIndex
 
         var entries = index!.Entries;
         var edits = new ArkiveModLocalEdit?[entries.Count];
+        var root = Path.GetFullPath(dataRoot);
+        var pending = new List<int>(verify.Count);
+        for (var i = 0; i < entries.Count; i++)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            var entry = entries[i];
+            edits[i] = EditFrom(entry, root);
+            // A mod bound since the index was made has no status values yet. Read its record too.
+            if (verify.Contains(entry.EditId) || !entry.HasStatus && bound.Contains(entry.EditId))
+                pending.Add(i);
+        }
+
         int verified = 0, readAgain = 0, gone = 0, checks = 0;
-        await Parallel.ForEachAsync(Enumerable.Range(0, entries.Count),
+        await Parallel.ForEachAsync(pending,
             new ParallelOptions { MaxDegreeOfParallelism = CheckParallelism, CancellationToken = cancellationToken },
             async (position, token) =>
             {
                 var entry = entries[position];
-                var cached = EditFrom(entry, dataRoot);
-                var check = verify.Contains(entry.EditId);
-                // A mod bound since the index was made has no status values in it; its record is read for them.
-                if (!check && (entry.HasStatus || !bound.Contains(entry.EditId)))
+                var cached = edits[position]!;
+                if (entry is { Settled: true, HasStatus: true } && entry.Files[0].Exists)
                 {
-                    edits[position] = cached;
-                    return;
-                }
-                if (check)
-                {
-                    Interlocked.Add(ref checks, entry.Files.Count);
-                    if (entry is { Settled: true, HasStatus: true } && entry.Files.All(file => Unchanged(file, dataRoot)))
+                    var unchanged = true;
+                    var looked = 0;
+                    foreach (var file in entry.Files)
                     {
-                        edits[position] = cached;
+                        looked++;
+                        unchanged = Unchanged(file, root);
+                        if (!unchanged) break;
+                    }
+                    Interlocked.Add(ref checks, looked);
+                    if (unchanged)
+                    {
                         Interlocked.Increment(ref verified);
                         return;
                     }
@@ -279,15 +291,16 @@ public static class WorkingFileIndex
         var nothing = false;
         if (withStatus)
         {
-            portable = await ArkiveModAuthoringService.PortableContentSha256Async(edit, cancellationToken).ConfigureAwait(false);
-            build = await ArkiveModEditSnapshot.GetBuildContentSha256Async(edit, cancellationToken).ConfigureAwait(false);
+            (portable, build) = await ArkiveModAuthoringService.StatusHashesAsync(edit, includeBuild: true, cancellationToken)
+                .ConfigureAwait(false);
             nothing = ArkiveModApplyService.ChangesNothing(edit);
         }
         var after = paths.Select(path => Stamp(path, dataRoot)).ToArray();
         // Values were read from the record before 'before' was taken, so a file that changed after the read began could
         // hold something other than what they say; such an entry is read again next time.
         var settledBefore = (readStartUtc - SettleTime).Ticks;
-        var settled = before.SequenceEqual(after) && after.All(stamp => !stamp.Exists || stamp.WriteTicks < settledBefore);
+        var settled = after[0].Exists && before.SequenceEqual(after) &&
+                      after.All(stamp => !stamp.Exists || stamp.WriteTicks < settledBefore);
         return new WorkingFileIndexEntry(
             edit.Kind, edit.EditId, after, edit.DisplayName, edit.SourcePackagePath, edit.ObjectName,
             edit.Included, withStatus, portable, build, nothing, settled);
@@ -332,11 +345,45 @@ public static class WorkingFileIndex
             : new WorkingFileStamp(stored, false, 0, 0);
     }
 
+    private static bool ValidEntry(WorkingFileIndexEntry entry)
+    {
+        if (entry is not { EditId: not null, Files.Count: > 0, DisplayName: not null,
+                SourcePackagePath: not null, ObjectName: not null } || !entry.Files.All(ValidStamp))
+            return false;
+        // A partially saved list must not make a missing dependency look verified. Keep in sync
+        // with DependencyPaths. A material may have no candidate yet.
+        return entry.Kind switch
+        {
+            UnifiedPackageAssetKind.SkeletalMesh or UnifiedPackageAssetKind.StaticMesh or
+                UnifiedPackageAssetKind.InterfaceMovie => entry.Files.Count == 3,
+            UnifiedPackageAssetKind.Texture2D => entry.Files.Count == 2,
+            UnifiedPackageAssetKind.MaterialInstanceConstant => entry.Files.Count is 1 or 2,
+            UnifiedPackageAssetKind.ParticleSystem or UnifiedPackageAssetKind.PhysicsAsset => entry.Files.Count == 1,
+            _ => false,
+        };
+    }
+
+    internal static bool ValidStamp(WorkingFileStamp stamp) =>
+        stamp is not null && !string.IsNullOrWhiteSpace(stamp.Path) && !stamp.Path.Contains('\0') &&
+        (stamp.Exists
+            ? stamp.Length >= 0 && stamp.WriteTicks >= 0 && stamp.WriteTicks <= DateTime.MaxValue.Ticks
+            : stamp.Length == 0 && stamp.WriteTicks == 0);
+
     internal static bool Unchanged(WorkingFileStamp stamp, string dataRoot)
     {
-        var info = new FileInfo(FullPath(stamp.Path, dataRoot));
-        return info.Exists == stamp.Exists &&
-               (!stamp.Exists || info.Length == stamp.Length && info.LastWriteTimeUtc.Ticks == stamp.WriteTicks);
+        try
+        {
+            var info = new FileInfo(FullPath(stamp.Path, dataRoot));
+            // Exists alone also returns false for directories and access errors.
+            return stamp.Exists
+                ? info.Exists && info.Length == stamp.Length && info.LastWriteTimeUtc.Ticks == stamp.WriteTicks
+                : info.Attributes == (FileAttributes)(-1);
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or
+                                              ArgumentException or NotSupportedException)
+        {
+            return false;
+        }
     }
 
     private static string StoredPath(string path, string dataRoot)
@@ -346,7 +393,8 @@ public static class WorkingFileIndex
     }
 
     internal static string FullPath(string stored, string dataRoot) =>
-        Path.IsPathRooted(stored) ? stored : Path.Join(Path.GetFullPath(dataRoot).TrimEnd(Path.DirectorySeparatorChar), stored);
+        Path.IsPathRooted(stored) ? stored :
+            Path.Join(Path.IsPathFullyQualified(dataRoot) ? dataRoot : Path.GetFullPath(dataRoot), stored);
 
     internal static bool SameFolder(string? left, string right) =>
         left is not null && Path.GetFullPath(left).TrimEnd(Path.DirectorySeparatorChar)

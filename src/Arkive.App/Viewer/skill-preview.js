@@ -8,6 +8,7 @@ const escapeHtml = (text) => String(text ?? '').replace(/[&<>"']/g, (c) => ({ '&
 
 // The longest effects may play on after the last stage while their particles finish (most are gone well before).
 const TAIL = 6;
+const MAX_SEEK_HISTORY = 15;
 
 // A skill lists the same moment's effects once per effect set (FX-00, FX-01, FX-Exmove...): the game plays one set,
 // FX-00 unless the character's build calls for another, along with the effects every set shares (FX, or none).
@@ -21,7 +22,11 @@ export function createSkillPreview(context) {
   const ui = { offer: null, loadingOffer: false, classFile: '', skill: 0, branch: 0, effectSet: DEFAULT_SET, progress: null, ground: true };
   const assets = new EffectAssets();
   const player = { data: null, clips: new Map(), time: 0, playing: false, speed: 1, loop: true, effects: [], fired: new Set(), last: 0, stages: [], weapons: [],
-    warm: null, frames: 0, sets: [], ground: null };
+    warm: null, frames: 0, sets: [], ground: null, revision: 0 };
+  let settled;
+  assets.onGeometry = () => { player.revision++; requestRender(); };
+  assets.onTexture = requestRender;
+  assets.listeners.add(() => { settled = null; });
 
   // Whether the chosen effect set plays a notify.
   function plays(notify) { return !isOptional(notify.group) || notify.group.toLowerCase() === ui.effectSet; }
@@ -31,19 +36,36 @@ export function createSkillPreview(context) {
     // In a frame, the page around the viewer drives from the start.
     on: document.documentElement.classList.contains('embedded'),
     time: 0,
+    solo: null,
+    setSimulation(programs) {
+      if (external.programs === programs || (!external.programs && !programs)) return;
+      external.programs = programs;
+      if (player.playing) {
+        const time = player.time;
+        restart();
+        if (!external.on) {
+          player.time = Math.max(0, Math.floor(time * 60) / 60 - MAX_SEEK_HISTORY);
+          advanceTo(time);
+        }
+        requestRender();
+      }
+    },
     setTime(time) {
       external.on = true;
       external.time = Math.max(0, time);
     },
     setGround(items, look) {
       external.on = true;
+      settled = null;
       player.groundSource = items.map((item) => ({ ...item, look }));
       buildGround(player.groundSource);
       updateGround(external.time);
       requestRender();
     },
     // The colour the monster glows in at the moment (a counter window, a Just Guard warning), or null.
-    setFlash(color) {
+    setFlash(color, start = 0) {
+      if (external.flashStart !== start) settled = null;
+      external.flashStart = start;
       external.flash = color ?? null;
     },
   };
@@ -154,7 +176,7 @@ export function createSkillPreview(context) {
   }
 
   // Where a socket is: its bone, offset and rotation. The character's own sockets come first, then its weapons'.
-  function findSocket(name) {
+  function findSocket(name, occurrence = 0) {
     const lower = name.toLowerCase();
     // The shown mesh's sockets, then the class skeleton's (sent as a weapon entry without a part).
     const bodySockets = [...(scene()?.sockets ?? []), ...(player.data?.weapons ?? []).filter((item) => !item.part).flatMap((item) => item.sockets ?? [])];
@@ -162,11 +184,14 @@ export function createSkillPreview(context) {
       const bone = bonesIn(model(), false).get(body.bone.toLowerCase());
       if (bone) return { bone, socket: body };
     }
+    const matches = new Map();
     for (const weapon of player.weapons) {
       const socket = weapon.sockets?.find((item) => item.name.toLowerCase() === lower);
       const bone = socket ? bonesIn(weapon.root, true).get(socket.bone.toLowerCase()) : null;
-      if (bone) return { bone, socket };
+      const mount = weapon.socket.toLowerCase();
+      if (bone && !matches.has(mount)) matches.set(mount, { bone, socket });
     }
+    if (matches.size) return [...matches.values()][occurrence % matches.size];
     // Some effects name a bone instead (B_Wing_Root, B_EffectRoot).
     const bone = bonesIn(model(), false).get(lower) ?? player.weapons.map((weapon) => bonesIn(weapon.root, true).get(lower)).find(Boolean);
     return bone ? { bone, socket: null } : null;
@@ -207,7 +232,23 @@ export function createSkillPreview(context) {
     if (!root) return null;
     let parent = root;
     const object = new THREE.Object3D();
-    const holder = notify.socket ? findSocket(notify.socket) : null;
+    if (notify.projectile) {
+      const launch = notify.projectile;
+      const at = placedFrame(launch, launch.frame);
+      const [sx, sy, sz] = notify.scale ?? [1, 1, 1];
+      object.scale.set(sx * 0.01, sz * 0.01, sy * 0.01);
+      object.position.set(at.x * 0.01, ground?.() ?? 0, at.y * 0.01);
+      object.rotation.y = -at.angle * Math.PI / 180;
+      object.userData.forward = new THREE.Vector3(1, 0, 0).applyQuaternion(object.quaternion);
+      for (const offset of [notify.offset, notify.lift]) if (offset) {
+        object.position.add(new THREE.Vector3(offset[0], offset[2], offset[1]).applyQuaternion(object.quaternion).multiplyScalar(0.01));
+      }
+      if (notify.rotation) object.quaternion.multiply(rotator(notify.rotation, 360));
+      world.add(object);
+      object.updateWorldMatrix(true, false);
+      return object;
+    }
+    const holder = notify.socket ? findSocket(notify.socket, notify.socketOccurrence) : null;
     if (holder) {
       parent = holder.bone;
       if (holder.socket) {
@@ -248,21 +289,30 @@ export function createSkillPreview(context) {
 
   async function start(data) {
     stop();
+    const names = new Map(Object.keys(data.systems).map(name => [name.toLowerCase(), name]));
+    data = { ...data, stages: data.stages.map(stage => {
+      const notifies = [...(stage.notifies ?? []), ...(stage.projectiles ?? [])].map(notify => ({
+        ...notify, system: names.get(notify.system?.toLowerCase()) ?? notify.system,
+        projectile: notify.projectile ? { ...notify.projectile } : undefined,
+      }));
+      return { ...stage, notifies, projectiles: [] };
+    }) };
+    external.solo = null;
     player.data = data;
-    player.loadedKey = player.pendingKey;
+    const key = player.pendingKey;
+    player.loadedKey = null;
     player.motion = null;
     player.origin = null;
-    player.height = 0;
     attachWeapons(data.weapons);
     assets.add({ textures: data.assets?.items, meshes: data.assets?.meshes, prelude: data.assets?.prelude });
     prewarm(data);
     let at = 0;
     // Stages with neither an animation nor effects are the game waiting on the player (a held key, a follow-up press);
     // the preview moves straight on.
-    player.stages = data.stages.filter((stage) => stage.anim || stage.notifies.length || stage.ground?.length).map((stage) => {
+    player.stages = data.stages.filter((stage) => stage.timed || stage.anim || stage.notifies.length || stage.ground?.length).map((stage) => {
       const begins = at;
-      at += Math.max(0.05, stage.duration);
-      return { ...stage, begins };
+      at += Math.max(stage.timed ? 0.01 : 0.05, stage.duration);
+      return { ...stage, begins, notifies: distributeSockets(stage.notifies) };
     });
     player.length = at;
     const sets = new Set(data.stages.flatMap((stage) => stage.notifies.filter((notify) => isOptional(notify.group))
@@ -277,23 +327,39 @@ export function createSkillPreview(context) {
     for (const [index, anim] of wanted.entries()) {
       progress(`Loading ${data.name}'s animations (${index + 1} of ${wanted.length})…`, 0.95 + 0.05 * index / wanted.length);
       const info = list.find((item) => item.name.toLowerCase() === anim.toLowerCase());
-      if (info) player.clips.set(anim, await animation.load(data.animations.baseUrl, data.animations.bones, info));
+      if (info) {
+        const clip = await animation.load(data.animations.baseUrl, data.animations.bones, info);
+        if (player.data !== data) return;
+        player.clips.set(anim, clip);
+      }
     }
     // A part with animations of its own (a boss's coffin) plays the one named like its owner's.
     for (const weapon of player.weapons) {
       if (!weapon.animations || !animation.loadPart) continue;
       for (const anim of wanted) {
         const info = weapon.animations.list.find((item) => item.name.toLowerCase() === anim.toLowerCase());
-        if (info && !weapon.clips.has(anim)) weapon.clips.set(anim, await animation.loadPart(weapon.animations.baseUrl, weapon.animations.bones, info, weapon.root));
+        if (info && !weapon.clips.has(anim)) {
+          const clip = await animation.loadPart(weapon.animations.baseUrl, weapon.animations.bones, info, weapon.root);
+          if (player.data !== data) return;
+          weapon.clips.set(anim, clip);
+        }
       }
     }
     if (player.data !== data) return;
     computeMotion();
+    const launchFrames = new Map();
+    for (const stage of player.stages) for (const { projectile } of stage.notifies) {
+      if (!projectile) continue;
+      const time = stage.begins + (projectile.anchor ?? 0);
+      if (!launchFrames.has(time)) launchFrames.set(time, bossFrame(time));
+      projectile.frame = launchFrames.get(time);
+    }
     // The areas stand where the monster is when each appears, which is known now that its animations are.
     if (external.on ? player.groundSource : true) buildGround(external.on ? player.groundSource : undefined);
     const missing = player.stages.filter((stage) => stage.anim && !player.clips.has(stage.anim)).length;
     status(`${data.name}${data.branch && data.branch !== 'Default' ? ` (${data.branch})` : ''}: ${player.stages.length} stage(s), ` +
       `${player.stages.reduce((n, s) => n + s.notifies.length, 0)} effect(s)${missing ? `, ${missing} animation(s) not found` : ''}.`);
+    player.loadedKey = key;
     replay();
   }
 
@@ -422,18 +488,22 @@ export function createSkillPreview(context) {
     const group = new THREE.Group();
     group.add(fill, grow, ...lines);
     // The monster's place and facing then, and the area's own within that.
-    const turn = at.angle * Math.PI / 180;
-    const placed = {
-      x: at.x + item.x * Math.cos(turn) - item.y * Math.sin(turn),
-      y: at.y + item.x * Math.sin(turn) + item.y * Math.cos(turn),
-      angle: at.angle + item.angle,
-    };
+    const placed = placedFrame(item, at);
     group.scale.setScalar(0.01);
     group.position.set(placed.x * 0.01, (ground?.() ?? 0) + 0.02, placed.y * 0.01);
     group.rotation.y = -placed.angle * Math.PI / 180;
     group.renderOrder = 2;
     group.visible = false;
     return { group, fill, grow, lines, placed };
+  }
+
+  function placedFrame(item, at) {
+    const turn = at.angle * Math.PI / 180;
+    return {
+      x: at.x + item.x * Math.cos(turn) - item.y * Math.sin(turn),
+      y: at.y + item.x * Math.sin(turn) + item.y * Math.cos(turn),
+      angle: at.angle + item.angle,
+    };
   }
 
   function clearGround() {
@@ -495,38 +565,19 @@ export function createSkillPreview(context) {
     }
   }
 
-  // ---- The monster's flash ----
-  // As in game, the monster glows blue while it can be countered and yellow while a Just Guard warning shows: a soft
-  // light around it that pulses.
-  let flash = null;
+  const flash = player.flash = context.flash ?? new THREE.Vector4(0, 0, 0, 0);
+  const tint = new THREE.Color();
 
-  function updateFlash(now) {
-    const root = model();
-    if (!external.flash || !root) {
-      if (flash) flash.visible = false;
+  function updateFlash(time) {
+    if (!external.flash || !model()) {
+      flash.w = 0;
       return;
     }
-    if (!flash) {
-      const canvas = document.createElement('canvas');
-      canvas.width = canvas.height = 128;
-      const context = canvas.getContext('2d');
-      const glow = context.createRadialGradient(64, 64, 4, 64, 64, 64);
-      glow.addColorStop(0, 'rgba(255, 255, 255, 1)');
-      glow.addColorStop(0.45, 'rgba(255, 255, 255, 0.45)');
-      glow.addColorStop(1, 'rgba(255, 255, 255, 0)');
-      context.fillStyle = glow;
-      context.fillRect(0, 0, 128, 128);
-      flash = new THREE.Sprite(new THREE.SpriteMaterial({ map: new THREE.CanvasTexture(canvas), blending: THREE.AdditiveBlending, depthWrite: false, transparent: true }));
-      flash.renderOrder = 3;
-      world.add(flash);
-    }
-    // Around the monster's middle, a little larger than it stands.
-    if (!player.height) player.height = Math.max(1, new THREE.Box3().setFromObject(root).getSize(new THREE.Vector3()).y);
-    flash.visible = true;
-    flash.material.color.set(external.flash);
-    flash.material.opacity = 0.45 + 0.35 * Math.sin(now / 50);
-    flash.scale.setScalar(player.height * 1.5);
-    flash.position.set(root.position.x, (ground?.() ?? 0) + player.height * 0.5, root.position.z);
+    const age = Math.max(0, time - external.flashStart);
+    tint.set(external.flash);
+    const luminance = .2126 * tint.r + .7152 * tint.g + .0722 * tint.b;
+    const strength = (.72 + .28 * Math.exp(-age * 8)) * .33 / Math.max(.33, luminance);
+    flash.set(tint.r, tint.g, tint.b, strength);
   }
 
   // Every effect the skill starts is made once up front, drawing nothing, and its shaders are compiled then, so the
@@ -537,11 +588,15 @@ export function createSkillPreview(context) {
     const group = new THREE.Group();
     world.add(group);
     const systems = new Set(data.stages.flatMap((stage) => stage.notifies.map((notify) => notify.system)));
-    const effects = [...systems].filter((system) => data.systems[system])
-      .map((system) => new ParticleEffect({ model: data.systems[system], root: group, assets }));
+    const effects = [...systems].filter((system) => data.systems[system]).map(system => {
+      const effect = new ParticleEffect({ model: data.systems[system], root: group, assets });
+      effect.systemKey = system;
+      return effect;
+    });
     player.warm = { group, effects };
-    if (renderer && camera) {
-      const compiled = renderer.compileAsync ? renderer.compileAsync(world, camera) : Promise.resolve(renderer.compile(world, camera));
+    if (renderer && camera && renderer.usingWebGL !== false) {
+      const backend = renderer.compatibility?.() ?? renderer;
+      const compiled = backend.compileAsync ? backend.compileAsync(world, camera) : Promise.resolve(backend.compile(world, camera));
       compiled.then(() => requestRender()).catch(() => {});
     }
   }
@@ -554,12 +609,15 @@ export function createSkillPreview(context) {
   }
 
   function loopAgain() {
+    player.revision++;
     for (const item of player.effects) item.effect.deactivate();
     player.fired = new Set();
+    for (const item of player.effects) item.startedAt = 0;
     player.time = 0;
   }
 
   function restart() {
+    player.revision++;
     for (const { effect, anchor } of player.effects) { effect.dispose(); anchor.removeFromParent(); }
     player.effects = [];
     player.fired = new Set();
@@ -573,7 +631,7 @@ export function createSkillPreview(context) {
     restart();
     updateGround(-10);
     placeModel(null);
-    if (flash) flash.visible = false;
+    flash.w = 0;
     for (const weapon of player.weapons) weapon.root.visible = true;
     animation.end();
     requestRender();
@@ -587,7 +645,10 @@ export function createSkillPreview(context) {
       const clip = stage.anim ? weapon.clips?.get(stage.anim) : null;
       if (clip) animation.posePart(clip, clipTime(stage, clip, local));
       const bone = weapon.root.parent;
-      weapon.root.visible = !(bone?.isBone && animation.parked?.(bone));
+      const replaced = (player.data?.replacesHandWeapons && /^wp_\d+$/i.test(weapon.socket)) ||
+        (player.data?.unarmed && (/^wp_[12]$/i.test(weapon.socket) ||
+          (/^wp_3$/i.test(weapon.socket) && weapon.sockets?.some(s => /^startcontrol1$/i.test(s.name)))));
+      weapon.root.visible = !replaced && !(bone?.isBone && animation.parked?.(bone));
     }
   }
 
@@ -599,24 +660,42 @@ export function createSkillPreview(context) {
   function tick(now) {
     requestAnimationFrame(tick);
     if (!player.playing || !player.data) return;
-    let dt = player.last ? Math.min(0.05, (now - player.last) / 1000) * player.speed : 0;
+    if (context.awaitingNative?.()) { player.last = now; return; }
+    const dt = player.last ? Math.min(0.05, (now - player.last) / 1000) * player.speed : 0;
     player.last = now;
-    if (external.on) {
-      // The other page's clock: small steps forward play on; a step back or a jump starts the effects over from
-      // there, without replaying the ones that began before it.
-      const step = external.time - player.time;
-      if (step < -1e-3 || step > 0.5) {
-        for (const { effect, anchor } of player.effects) { effect.dispose(); anchor.removeFromParent(); }
-        player.effects = [];
-        player.fired = new Set(player.stages.flatMap((stage, s) => stage.notifies
-          .map((notify, n) => (stage.begins + notify.start < external.time ? `${s}:${n}` : null)).filter(Boolean)));
-        dt = 0;
-      } else dt = Math.max(0, step);
-      player.time = external.time;
-    } else player.time += dt;
-    const t = player.time;
+    const t = external.on ? external.time : player.time + dt;
+    if (!Number.isFinite(t)) return;
+    if (external.on && settled?.revision === player.revision && t === player.time &&
+        settled.solo === external.solo && settled.flash === external.flash) return;
+    if (external.on && (t < player.time - 1e-6 || t > player.time + 0.5)) {
+      restart();
+      // Recreate the recent trail at its historical socket poses, without rendering intermediate frames.
+      // A notify can finish emitting well before its final particles expire. Rewind to an
+      // integral simulation step, preserving the tail as well as the original random sequence.
+      player.time = Math.max(0, Math.floor(t * 60) / 60 - MAX_SEEK_HISTORY);
+      player.stages.forEach((stage, s) => stage.notifies.forEach((notify, n) => {
+        const start = stage.begins + notify.start;
+        if (notify.duration > 0 && start + notify.duration + TAIL < player.time) player.fired.add(`${s}:${n}`);
+      }));
+    }
+    advanceTo(t);
+    updateFlash(t);
+    if (external.on) context.poseUpdated?.();
+    if (external.on) settled = { revision: player.revision, solo: external.solo, flash: external.flash };
+    finishFrame(t);
+  }
+
+  function advanceTo(t) {
+    const last = Math.ceil(t * 60 - 1e-7);
+    for (let step = Math.floor(player.time * 60 + 1e-7) + 1; step < last; step++) advance(step / 60);
+    advance(t);
     updateGround(t);
-    updateFlash(now);
+    for (const item of player.effects) item.effect.write(external.solo);
+  }
+
+  function advance(t) {
+    const dt = Math.max(0, t - player.time);
+    player.time = t;
     if (t > player.length) {
       // After the last stage the character holds its final pose while the effects play out.
       const last = [...player.stages].reverse().find((stage) => stage.anim && player.clips.has(stage.anim));
@@ -632,26 +711,48 @@ export function createSkillPreview(context) {
       if (clip) animation.pose(clip, clipTime(stage, clip, local));
       poseWeapons(stage, local);
       placeModel(player.motion?.[index]);
-      // Effects due in this stage (and any stage skipped over in a long frame).
-      for (let s = 0; s <= index; s++) {
-        player.stages[s].notifies.forEach((notify, n) => {
-          const key = `${s}:${n}`;
-          if (player.fired.has(key) || t < player.stages[s].begins + notify.start) return;
-          player.fired.add(key);
-          if (!plays(notify)) return;
-          const model = player.data.systems[notify.system];
-          const anchor = model ? attachment(notify) : null;
-          if (!model || !anchor) return;
-          const effect = new ParticleEffect({ model, root: world, parent: anchor, assets, parameters: notify.parameters, ground: ground?.() ?? 0 });
-          player.effects.push({ effect, anchor, stopAt: notify.duration > 0 ? t + notify.duration : Infinity, startedAt: t });
-        });
-      }
+    }
+    // Effects due in this stage (and any stage skipped over in a long frame).
+    const current = stageAt(t);
+    for (let s = 0; s <= current; s++) {
+      player.stages[s].notifies.forEach((notify, n) => {
+        const key = `${s}:${n}`;
+        const start = player.stages[s].begins + notify.start;
+        if (player.fired.has(key) || t < start) return;
+        player.fired.add(key);
+        if (!plays(notify)) return;
+        const model = player.data.systems[notify.system];
+        const anchor = model ? attachment(notify) : null;
+        if (!model || !anchor) return;
+        const effect = new ParticleEffect({ model, root: world, parent: anchor, assets, seed: 1 + s * 65537 + n,
+          parameters: notify.parameters, ground: ground?.() ?? 0, surface: context.surface });
+        const speed = notify.projectile?.speed;
+        const moving = notify.projectile ? !!speed : (notify.attach ?? notify.duration > 0);
+        effect.useSimulation(external.programs?.[notify.system], moving, player.revision);
+        // Look attachments are already running when the attack starts, even on a paused first frame.
+        if (notify.appearance) effect.update(0.5);
+        const stopAt = notify.duration > 0 ? start + notify.duration : Infinity;
+        const skipped = Math.min(stopAt, t - dt) - start;
+        if (speed && skipped > 0) anchor.position.addScaledVector(anchor.userData.forward, speed * .01 * skipped);
+        player.effects.push({ effect, anchor, speed, stopAt, startedAt: start });
+      });
     }
     for (const item of player.effects) {
-      if (item.effect.active && t >= item.stopAt) item.effect.deactivate();
-      item.effect.update(dt);
-      item.effect.write();
+      const elapsed = Math.min(dt, Math.max(0, t - item.startedAt));
+      if (item.speed && item.effect.active) {
+        const moving = Math.min(elapsed, Math.max(0, item.stopAt - t + elapsed));
+        item.anchor.position.addScaledVector(item.anchor.userData.forward, item.speed * 0.01 * moving);
+      }
+      if (item.effect.active && t >= item.stopAt) {
+        const active = Math.max(0, item.stopAt - (t - elapsed));
+        item.effect.update(active);
+        item.effect.deactivate();
+        item.effect.update(elapsed - active);
+      } else item.effect.update(elapsed);
     }
+  }
+
+  function finishFrame(t) {
     // A game shader the browser could not compile falls back to the approximation.
     if (renderer && ++player.frames % 30 === 1) assets.checkPrograms(renderer, [...player.effects.map((item) => item.effect), ...(player.warm?.effects ?? [])]);
     // Effects that are done: stopped or past their emitters' end, with no particles left.
@@ -667,7 +768,7 @@ export function createSkillPreview(context) {
     else if (!player.loop && t > player.length + 0.25) {
       // The skill is over: its effects stop emitting and what they have already emitted lives out its life.
       for (const item of player.effects) if (item.effect.active) item.effect.deactivate();
-      if (t > player.length + TAIL || !player.effects.some((item) => item.effect.particleCount > 0)) stop();
+      if (t > player.length + TAIL || !player.effects.some(item => item.effect.alive)) stop();
     }
     requestRender();
   }
@@ -691,8 +792,13 @@ export function createSkillPreview(context) {
         tab.hidden = true;
         render();
       } else if (message?.type === 'skillStatus') progress(message.text, message.progress ?? null);
-      else if (message?.type === 'skill') start(message).catch((error) => status(`Could not play it: ${error.message}`));
+      else if (message?.type === 'skill') {
+        const load = player.loading = start(message);
+        load.catch((error) => status(`Could not play it: ${error.message}`))
+          .finally(() => { if (player.loading === load) player.loading = null; });
+      }
       else if (message?.type === 'load' && !message.keepView) {
+        player.loading = null;
         stop();
         disposeWarm();
         clearGround();
@@ -704,4 +810,15 @@ export function createSkillPreview(context) {
       }
     },
   };
+}
+
+export function distributeSockets(notifies) {
+  const occurrences = new Map();
+  return notifies.map(notify => {
+    if (!notify.socket || !notify.attach) return notify;
+    const key = JSON.stringify(notify);
+    const socketOccurrence = occurrences.get(key) ?? 0;
+    occurrences.set(key, socketOccurrence + 1);
+    return socketOccurrence ? { ...notify, socketOccurrence } : notify;
+  });
 }

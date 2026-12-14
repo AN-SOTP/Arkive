@@ -41,6 +41,17 @@ internal static class MultiSelectionChecks
         rows.SetValue(Row("reference", null, false), 2);
         var grid = Control<DataGrid>(window, "AuthoringAssetsGrid");
         grid.ItemsSource = rows;
+        var filter = Control<TextBox>(window, "WorkingFilter");
+        filter.Text = "INCLUDED fixture -two";
+        Check(grid.Items.Count == 1 && grid.Items[0] == rows.GetValue(0) && grid.ItemsSource == rows,
+            "Filtering working assets changed the underlying draft or ignored a search term.");
+        grid.SelectAll();
+        filter.Text = "no matching working file";
+        Check(grid.Items.Count == 0 && grid.SelectedItems.Count == 0 && !Control<Button>(window, "AuthoringRemoveButton").IsEnabled,
+            "Filtering out the selection left a destructive action enabled.");
+        Control<Button>(window, "ClearWorkingFilter").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        Check(filter.Text == "" && grid.Items.Count == 3, "Clear filter did not restore the working assets.");
+        Console.WriteLine("PASS: working asset filters retain the full draft and clear hidden selections");
         grid.SelectedItems.Add(rows.GetValue(0)!);
         grid.SelectedItems.Add(rows.GetValue(2)!);
         Check(Control<TextBlock>(window, "WorkingSelection").Text == "2 assets selected",
@@ -58,6 +69,9 @@ internal static class MultiSelectionChecks
             var originalSummary = summary.Text;
             summary.Text = "2 asset(s) in the mod · 1 package(s)";
             Capture(window, screenshotDirectory, "multi-selection.png");
+            grid.SelectedItems.Remove(rows.GetValue(2)!);
+            await WorkspaceChecks.CaptureAtAsync(window, screenshotDirectory, "workshop-1280.png", 1280, 720);
+            grid.SelectedItems.Add(rows.GetValue(2)!);
             summary.Text = originalSummary;
             search.IsExpanded = expanded;
         }

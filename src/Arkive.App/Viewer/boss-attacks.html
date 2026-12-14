@@ -18,6 +18,7 @@
     <input id="attackSearch" type="search" placeholder="Filter attacks" hidden />
     <select id="warningFilter" hidden title="Which of an attack's own hits the game draws a ground warning for, read from the game data. What a projectile hits is not counted: the server places it.">
       <option value="">All attacks</option>
+      <option value="guard">Just Guard warnings</option>
       <option value="none">Hits with no ground warning</option>
       <option value="part">Some hits without a warning</option>
       <option value="modes">Warned only in some game modes</option>
@@ -37,6 +38,11 @@
           <button id="view2dButton" class="active" title="The attack from above, to scale">2D map</button>
           <button id="view3dButton" title="The boss playing the attack, with its effects and the same hit areas and warnings on the ground. Drag to turn, right-drag to move, wheel to zoom.">3D view</button>
         </span>
+        <button id="vfxButton" hidden aria-expanded="false" aria-controls="vfxPanel">Inspect VFX</button>
+        <button id="lightingButton" hidden aria-expanded="false" disabled>Lighting</button>
+        <button id="arenaButton" hidden aria-pressed="false" disabled title="Preview the recorded spawn and map lighting in Direct3D. First load builds the zone.">Arena</button>
+        <select id="arenaLocation" hidden aria-label="Recorded boss location"></select>
+        <button id="nativeLive" hidden data-default aria-pressed="true" title="Direct3D 11 scene and effects">D3D11</button>
         <button id="playButton" disabled title="Play or pause (Space)">Play</button>
         <label>Speed <select id="speedSelect"><option value="0.25">¼×</option><option value="0.5">½×</option><option value="1" selected>1×</option><option value="2">2×</option></select></label>
         <label title="Draw every hit of the path at once, coloured by when it lands"><input type="checkbox" id="allCheck" /> All hits</label>
@@ -57,6 +63,19 @@
     <div id="stage">
       <canvas id="map"></canvas>
       <div id="view3d" hidden></div>
+      <div id="arenaStatus" role="status" hidden></div>
+      <section id="vfxPanel" hidden>
+        <button id="allVfx">Show all emitters</button>
+        <button id="nativeVfx" title="Pause and draw supported particles with the original vertex and pixel shaders">D3D11 snapshot</button>
+        <div id="nativeStatus" class="muted"></div>
+        <div class="muted">Select an emitter to isolate it. Source particles keep moving.</div>
+        <div id="vfxList"></div>
+      </section>
+      <dialog id="nativeDialog">
+        <form method="dialog"><button>Close</button> Direct3D 11 · effect layer only</form>
+        <img id="nativeImage" alt="Native particle render">
+        <div id="nativeSummary"></div>
+      </dialog>
       <div id="viewStatus" hidden><span id="viewStatusText"></span><progress id="viewProgress" max="1"></progress></div>
       <div id="mapNote"></div>
       <div id="legend">

@@ -2,6 +2,7 @@
 :root[data-theme="light"] { --bg: #dfe3ea; --text: #1d2228; --muted: #4a525d; color-scheme: light; }
 html, body { margin: 0; height: 100%; overflow: hidden; background: var(--bg); color: var(--text); }
 #view { display: block; width: 100%; height: 100%; outline: none; }
+#nativeScene { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
 #hint, #status { position: absolute; left: 10px; padding: 4px 8px; background: color-mix(in srgb, var(--panel) 94%, transparent); color: var(--text); border-left: 2px solid var(--accent); pointer-events: none; }
 #hint { bottom: 10px; color: var(--muted); }
 #preview { position: absolute; left: 10px; bottom: 42px; padding: 4px 8px; background: rgba(150, 90, 20, .75); color: #fff4e0; pointer-events: none; }

@@ -26,6 +26,12 @@ public partial class MainWindow : Window
     private ListCollectionView GroupModRows(IReadOnlyList<ModLibraryRow> ordered, ArkiveModResolution resolution)
     {
         _modPackManifest = ModPacks.Load(_arkiveModLibraryManifest.Mods.Select(mod => mod.ModId));
+        if (_packFilterId is not null && _modPackManifest.Find(_packFilterId) is null)
+        {
+            _modFilter = "All mods";
+            _packFilterId = null;
+            SyncWorkspace();
+        }
         var packGroups = _modPackManifest.Packs.Select(pack => new ModListGroup(pack)).ToArray();
         var byMod = new Dictionary<string, ModListGroup>(StringComparer.OrdinalIgnoreCase);
         foreach (var group in packGroups)
@@ -68,6 +74,7 @@ public partial class MainWindow : Window
 
         var view = new ListCollectionView(listed) { Filter = ShowsInModSearch };
         view.GroupDescriptions.Add(new ModListGrouping());
+        ApplyModOrder(view);
         return view;
     }
 
@@ -153,7 +160,8 @@ public partial class MainWindow : Window
     {
         var selected = ModLibraryGrid.SelectedItem as ModLibraryRow;
         var name = selected is null ? string.Empty : ModPackWindow.SuggestedName(selected.DisplayName);
-        OpenModPackWindow(null, name, row =>
+        var selectedRows = SelectedModRows().ToHashSet();
+        OpenModPackWindow(null, name, row => selectedRows.Count > 1 ? selectedRows.Contains(row) :
             row == selected || selected is not null && row.Group?.Pack is null &&
             ModPackWindow.BelongsWith(name, row.DisplayName));
     }
@@ -269,20 +277,32 @@ public partial class MainWindow : Window
     /// <summary>Fills the mod row's Add to pack menu with the existing packs.</summary>
     private void FillAddToPackMenu(ModLibraryRow? row)
     {
-        ModLibraryRowAddToPackItem.Items.Clear();
         var current = row?.Group?.Pack;
+        PopulatePackChoices(ModLibraryRowAddToPackItem, current);
+        ModLibraryRowRemoveFromPackItem.Visibility = current is null ? Visibility.Collapsed : Visibility.Visible;
+        ModLibraryRowRemoveFromPackItem.Header = current is null ? "Remove from pack" : $"Remove from {current.Name.Replace("_", "__")}";
+    }
+
+    private void GroupPack_Click(object sender, RoutedEventArgs e)
+    {
+        var menu = new ContextMenu();
+        PopulatePackChoices(menu, null);
+        OpenActionsMenu((Button)sender, menu);
+    }
+
+    private void PopulatePackChoices(ItemsControl choices, ArkiveModPack? current)
+    {
+        choices.Items.Clear();
         foreach (var pack in _modPackManifest.Packs.Where(pack => pack.PackId != current?.PackId))
         {
             var item = new MenuItem { Header = pack.Name.Replace("_", "__"), Tag = pack.PackId };
             item.Click += ModLibraryRowAddToPack_Click;
-            ModLibraryRowAddToPackItem.Items.Add(item);
+            choices.Items.Add(item);
         }
-        if (ModLibraryRowAddToPackItem.Items.Count > 0) ModLibraryRowAddToPackItem.Items.Add(new Separator());
+        if (choices.Items.Count > 0) choices.Items.Add(new Separator());
         var create = new MenuItem { Header = "New pack…" };
         create.Click += ModLibraryNewPackButton_Click;
-        ModLibraryRowAddToPackItem.Items.Add(create);
-        ModLibraryRowRemoveFromPackItem.Visibility = current is null ? Visibility.Collapsed : Visibility.Visible;
-        ModLibraryRowRemoveFromPackItem.Header = current is null ? "Remove from pack" : $"Remove from {current.Name.Replace("_", "__")}";
+        choices.Items.Add(create);
     }
 
     private void ModLibraryRowAddToPack_Click(object sender, RoutedEventArgs e)
@@ -335,7 +355,7 @@ public partial class MainWindow : Window
     {
         if (_modLibraryRows.FirstOrDefault(row =>
                 row.Entry.ModId.Equals(modId, StringComparison.OrdinalIgnoreCase)) is not { } row) return;
-        await SetModPriorityAsync(row, ArkiveModConflictResolver.Resolve(_arkiveModLibraryManifest.Mods).PriorityToWinAll(modId));
+        await SetModPriorityAsync(row, ResolveModLibrary(_arkiveModLibraryManifest).PriorityToWinAll(modId));
     }
 
     /// <summary>Selects the mod that loses the overlap and opens its Conflicts tab, which lists the shared assets.</summary>

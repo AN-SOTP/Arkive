@@ -116,6 +116,7 @@ public partial class ZoneViewerWindow : Window
             _previewCancellation?.Cancel();
             _operation?.Cancel();
             // Ends the 3D map's browser processes, which otherwise hold its data folder.
+            _mapEffects.Dispose();
             MapBrowser.Dispose();
         };
         UpdateAdjustmentText();
@@ -643,6 +644,7 @@ public partial class ZoneViewerWindow : Window
     private readonly string _theme;
     private bool _mapStarted;
     private bool _mapReady;
+    private readonly NativeEffectHost _mapEffects = new();
 
     /// <summary>True once the 3D map has drawn its scene.</summary>
     public bool MapLoaded { get; private set; }
@@ -658,6 +660,7 @@ public partial class ZoneViewerWindow : Window
 
     private async Task StartMapAsync(Func<IProgress<ZoneSceneProgress>, CancellationToken, Task<string>> buildScene)
     {
+        NativeParticleRenderer.Warmup(arena: true);
         var token = _closing.Token;
         MapMessage.Text = ZoneViewerText.BuildingMap;
         ShowProgress(ZoneViewerText.BuildingMap, null, null);
@@ -694,6 +697,11 @@ public partial class ZoneViewerWindow : Window
             core.SetVirtualHostNameToFolderMapping(ViewerHost, Path.Combine(AppContext.BaseDirectory, "Viewer"),
                 CoreWebView2HostResourceAccessKind.DenyCors);
             core.SetVirtualHostNameToFolderMapping(MapHost, directory, CoreWebView2HostResourceAccessKind.Allow);
+            var scene = await Task.Run(() => ZoneMapScene.TryLoad(directory, _map.Key));
+            if (token.IsCancellationRequested) return;
+            if (scene is { Environments.Count: > 0 } && (uint)scene.Environment < scene.Environments.Count)
+                _mapEffects.PrepareScene(new("{\"materials\":[]}", directory), null, directory,
+                    new NativeArena(scene, directory, new(0, 0, System.Numerics.Vector3.Zero)) { FullMap = true });
             ViewerTheme.Connect(this, core);
             core.WebMessageReceived += (_, args) => OnMapMessage(args.WebMessageAsJson);
             core.NewWindowRequested += (_, args) => args.Handled = true;
@@ -715,6 +723,7 @@ public partial class ZoneViewerWindow : Window
     {
         using var document = System.Text.Json.JsonDocument.Parse(json);
         var root = document.RootElement;
+        if (_mapEffects.Handle(MapBrowser.CoreWebView2, root)) return;
         string? Text(string name) => root.TryGetProperty(name, out var value) && value.ValueKind == System.Text.Json.JsonValueKind.String
             ? value.GetString() : null;
         switch (Text("type"))
@@ -724,6 +733,7 @@ public partial class ZoneViewerWindow : Window
                 PostMap(new Dictionary<string, string>
                 {
                     ["type"] = "load",
+                    ["nativeHandshake"] = "true",
                     ["scene"] = $"https://{MapHost}/{ZoneMapScene.FileName}",
                     ["base"] = $"https://{MapHost}/",
                     ["theme"] = _theme,
@@ -731,6 +741,7 @@ public partial class ZoneViewerWindow : Window
                 break;
             case "loaded":
                 MapLoaded = true;
+                PostMap(new { type = "nativeReady", available = _mapEffects.Available });
                 StatusText.Text = ZoneViewerText.MapLoaded(root.GetProperty("placements").GetInt32(), root.GetProperty("meshes").GetInt32(),
                     root.GetProperty("terrain").GetInt32());
                 PostMapSelection();

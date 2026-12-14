@@ -36,6 +36,7 @@ IReadOnlyList<IReadOnlyList<SmokeTestCase>> groups =
     ZoneSmokeTests.Cases,
     AssetTypeSmokeTests.Cases,
     ParticleSmokeTests.Cases,
+    CascadeSmokeTests.Cases,
     PhysicsSmokeTests.Cases,
     SkillActionSmokeTests.Cases,
     BossAttackSmokeTests.Cases,

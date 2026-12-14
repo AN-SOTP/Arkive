@@ -68,6 +68,8 @@ public partial class MainWindow : Window
 
         public string FileName => Entry.FileName;
 
+        public UnifiedPackageAssetKind? PrimaryKind => Entry.Manifest.Assets.FirstOrDefault()?.Kind;
+
         public string Origin => Entry.Origin switch
         {
             ArkiveModOrigin.Migrated => "Converted package project",

@@ -109,6 +109,7 @@ public static class PackageInstallMemo
     private static readonly JsonSerializerOptions JsonOptions = new()
     {
         PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
+        RespectRequiredConstructorParameters = true,
         Converters = { new JsonStringEnumConverter() },
     };
 
@@ -133,8 +134,8 @@ public static class PackageInstallMemo
                        ? gameDirectory is null
                        : gameDirectory is not null && WorkingFileIndex.SameFolder(document.GameDirectory, gameDirectory)) &&
                    document.Entries.All(entry => entry is { ManifestPath: not null, RecordFingerprint: not null, Files: not null } &&
-                                                 entry.Files.All(file => file is { Path: not null }) &&
-                                                 (!entry.HasBuild || entry.RevisionId is not null))
+                                                 entry.Files.All(WorkingFileIndex.ValidStamp) &&
+                                                 (!entry.HasBuild || entry is { RevisionId: not null, Files.Count: > 0 }))
                 ? document
                 : null;
         }

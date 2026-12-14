@@ -96,6 +96,7 @@ public partial class ModelViewerWindow : Window
             StopWatching();
             // Nothing reaches the page from here on, so a bake or a load still waiting for it ends now.
             _browserClosed = true;
+            _nativeEffects.Dispose();
             _skillLoading?.Cancel();
             _bake?.Completion.TrySetCanceled();
             _sceneLoaded.TrySetCanceled();
@@ -135,9 +136,10 @@ public partial class ModelViewerWindow : Window
             if (loading.IsCancellationRequested) return;
             Watch(result.Scene, workingFiles);
             var sceneJson = JsonSerializer.Serialize(result.Scene, ModelViewerSceneService.JsonOptions);
+            await _nativeEffects.PrepareModelAsync(_service, request, sceneJson, result.Directory, loading.Token, ParticleAssetRoot);
             var baseUrl = $"https://{SceneHost}/{Uri.EscapeDataString(Path.GetFileName(result.Directory))}/";
             var message = $"{{\"type\":\"load\",\"theme\":\"{_theme}\",\"keepView\":{(keepView ? "true" : "false")}," +
-                          $"\"remember\":{(RememberViewSettings ? "true" : "false")}," +
+                          $"\"nativeHandshake\":true,\"remember\":{(RememberViewSettings ? "true" : "false")}," +
                           $"\"hasEdits\":{(workingFiles is not null ? "true" : "false")}," +
                           $"\"baseUrl\":{JsonSerializer.Serialize(baseUrl)},\"scene\":{sceneJson}}}";
             _log($"Model viewer scene ready: object={request.ObjectName}, cached={result.FromCache}, " +
@@ -167,21 +169,25 @@ public partial class ModelViewerWindow : Window
         {
             var set = await Environments(CancellationToken.None);
             if (set is null || set.Environments.Count == 0) return;
-            var folder = Path.GetRelativePath(SceneCacheRoot, set.Directory).Replace('\\', '/');
-            Post(new
-            {
-                type = "environments",
-                baseUrl = $"https://{SceneHost}/{folder}/",
-                environments = set.Environments.Select(item => new { name = item.Name, label = item.Label, faces = item.Faces }),
-                skyBaseUrl = set.Skies is null ? null
-                    : $"https://{SceneHost}/{Path.GetRelativePath(SceneCacheRoot, set.Skies.Directory).Replace('\\', '/')}/",
-                skies = (set.Skies?.Skies ?? []).Select(item => new { name = item.Name, label = item.Label, file = item.File, colour = item.Colour }),
-            });
+            Post(EnvironmentMessage(SceneCacheRoot, set));
         }
         catch (Exception exception) when (exception is not OutOfMemoryException)
         {
             AnimationsLog($"Viewer environments could not be offered: {exception.Message}");
         }
+    }
+
+    internal static object EnvironmentMessage(string root, ModelViewerEnvironmentSet? set)
+    {
+        string Url(string directory) => $"https://{SceneHost}/{Path.GetRelativePath(root, directory).Replace('\\', '/')}/";
+        return new
+        {
+            type = "environments",
+            baseUrl = set == null ? null : Url(set.Directory),
+            environments = (set?.Environments ?? []).Select(item => new { name = item.Name, label = item.Label, faces = item.Faces }),
+            skyBaseUrl = set?.Skies is null ? null : Url(set.Skies.Directory),
+            skies = (set?.Skies?.Skies ?? []).Select(item => new { name = item.Name, label = item.Label, file = item.File, colour = item.Colour }),
+        };
     }
 
     /// <summary>
@@ -393,6 +399,7 @@ public partial class ModelViewerWindow : Window
     {
         using var document = JsonDocument.Parse(args.WebMessageAsJson);
         var root = document.RootElement;
+        if (_nativeEffects.Handle(PageBrowser, root)) return;
         var type = root.TryGetProperty("type", out var typeElement) ? typeElement.GetString() : null;
         switch (type)
         {
@@ -411,6 +418,7 @@ public partial class ModelViewerWindow : Window
                 OpenInUmodel();
                 break;
             case "loaded":
+                Post(new { type = "nativeReady", available = _nativeEffects.Available });
                 _sceneLoaded.TrySetResult(true);
                 break;
             case "baked":

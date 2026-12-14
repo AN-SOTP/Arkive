@@ -32,7 +32,7 @@ public sealed partial class ParticleAssetFinder(
     private const int Parallelism = 4;
 
     private readonly AssetCatalogCache _catalogs = new(new AssetCatalogReader(reader, protectionProvider));
-    private readonly ParticleShaderCache _shaders = new(reader, protectionProvider);
+    private readonly ParticleShaderCache _shaders = new(reader, protectionProvider, umodel);
     private readonly ConcurrentDictionary<string, Task<LocatedObject?>> _searches = new(StringComparer.OrdinalIgnoreCase);
     private Task<IReadOnlyDictionary<string, string>?>? _packageFiles;
 
@@ -57,8 +57,11 @@ public sealed partial class ParticleAssetFinder(
     {
         var list = emitters.ToArray();
         var materials = list.Where(emitter => emitter.Material is not null)
-            .GroupBy(emitter => emitter.Material!, StringComparer.OrdinalIgnoreCase)
-            .Select(group => (Name: group.Key, Package: group.Select(emitter => emitter.MaterialPackage).FirstOrDefault(alias => alias is not null)))
+            .Select(emitter => new ParticleMeshMaterial(emitter.Material!, emitter.MaterialPackage))
+            .Concat(list.SelectMany(e => e.MeshMaterials ?? []).OfType<ParticleMeshMaterial>())
+            .Concat(list.Select(e => e.MeshFallback).OfType<ParticleMeshMaterial>())
+            .GroupBy(slot => slot.Name, StringComparer.OrdinalIgnoreCase)
+            .Select(group => (Name: group.Key, Package: group.Select(slot => slot.Package).FirstOrDefault(alias => alias is not null)))
             .ToArray();
         var meshes = list.Where(emitter => emitter.Mesh is not null)
             .GroupBy(emitter => emitter.Mesh!, StringComparer.OrdinalIgnoreCase)
@@ -82,26 +85,45 @@ public sealed partial class ParticleAssetFinder(
                 if (await MeshAsync(mesh.Name, mesh.Package, token) is { } file) meshFiles[mesh.Name] = file;
                 Step();
             });
-        return new ParticleEditorAssets(textures, meshFiles);
+        var fields = new Dictionary<string, ParticleVectorField>(StringComparer.OrdinalIgnoreCase);
+        var names = list.SelectMany(e => e.Modules).Where(m => m.Class == "particlemodulelocalvectorfield")
+            .Select(m => m.Values.GetValueOrDefault("vectorfield")).OfType<string>().Distinct(StringComparer.OrdinalIgnoreCase);
+        foreach (var name in names.Take(32))
+        {
+            try
+            {
+                var entry = await FindObjectAsync(name, "vectorfield", null, cancellationToken);
+                if (entry?.Entry.SerialSize is not (> 0 and <= ParticleVectorField.MaximumExportBytes)) continue;
+                using var stream = new LogicalPackageStream(entry.Catalog.Summary, protectionProvider);
+                stream.Position = entry.Entry.SerialOffset;
+                var data = new byte[entry.Entry.SerialSize];
+                await stream.ReadExactlyAsync(data, cancellationToken);
+                if (LevelProperties.Read(data, entry.Catalog.Names, out _) is { } properties &&
+                    ParticleVectorField.Read(properties) is { } field) fields[name] = field;
+            }
+            catch (Exception ex) when (ex is IOException or InvalidDataException or UnauthorizedAccessException)
+            {
+                log($"Could not load vector field {name}: {ex.Message}");
+            }
+        }
+        return new ParticleEditorAssets(textures, meshFiles) { ShaderIndex = shaders, Fields = fields };
     }
 
-    // The material's first texture, blend mode and settings (texture5.json) and its game shaders (shader7.json).
+    // The material's first texture, blend mode and settings (texture5.json) and its game shaders.
     private async Task<ParticleEditorTexture?> TextureAsync(string material, string? package, ShaderCacheIndex? shaders,
         CancellationToken cancellationToken)
     {
-        var folder = Path.Combine(cacheRoot, SafeFolderName(material));
-        // Version 3 records also hold the material's colour and scalar settings; version 4 follows instances that set
-        // no parameters to their parent.
-        var record = Path.Combine(folder, "texture5.json");
         try
         {
+            var folder = MaterialFolder(cacheRoot, material, package);
+            var record = Path.Combine(folder, "texture5.json");
             ParticleEditorTexture? texture = null;
             if (File.Exists(record))
             {
                 texture = JsonSerializer.Deserialize<ParticleEditorTexture>(await File.ReadAllTextAsync(record, cancellationToken));
                 Core.Mods.ArkiveCacheCleanup.MarkUsed(folder);
             }
-            var found = texture is null || shaders is not null && !File.Exists(Path.Combine(folder, "shader7.json"))
+            var found = texture is null || shaders is not null && !File.Exists(Path.Combine(folder, ParticleShaderCache.RecordName))
                 ? await FindObjectAsync(material, "material", package, cancellationToken)
                 : null;
             if (texture is null)
@@ -126,6 +148,20 @@ public sealed partial class ParticleAssetFinder(
             log($"Particle material texture not found: material={material}, error={exception.Message}");
             return null;
         }
+    }
+
+    internal static string MaterialFolder(string root, string material, string? package)
+    {
+        var name = SafeFolderName(material);
+        var legacy = Path.Combine(root, name);
+        if (string.IsNullOrEmpty(package)) return legacy;
+        var alias = SafeFolderName(package);
+        var qualified = Path.Combine(root, name + "@" + alias);
+        if (Directory.Exists(qualified)) return qualified;
+        // Older exports were indexed by object name alone, which need not be unique across packages.
+        var export = Path.Combine(legacy, "export", alias);
+        return Directory.Exists(export) && Directory.EnumerateFiles(export, name + ".props.txt", SearchOption.AllDirectories).Any()
+            ? legacy : qualified;
     }
 
     // The mesh as glTF (mesh.txt holds its path).
@@ -225,7 +261,11 @@ public sealed partial class ParticleAssetFinder(
         return match is null ? null : InPackage(match.SourcePath, name, classFragment);
     }
 
-    private static string SafeFolderName(string value) => SafeName().Replace(value, "_");
+    private static string SafeFolderName(string value)
+    {
+        var name = SafeName().Replace(value, "_").TrimEnd('.');
+        return name.Length == 0 ? "_" : name;
+    }
 
     [GeneratedRegex(@"[^A-Za-z0-9_.-]")]
     private static partial Regex SafeName();

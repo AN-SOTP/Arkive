@@ -50,11 +50,10 @@ public sealed class AssetDiscoveryService
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(limit);
 
         var normalizedQuery = query.Trim();
+        var parsed = new AssetQuery(normalizedQuery);
         var entitySuggestions = metadata.Entities
             .Where(entity => MatchesArchetype(metadata, entity.Associations, archetype))
-            .Where(entity => AssetSearch.MatchesDisplayNames(
-                normalizedQuery,
-                [entity.DisplayName, entity.Category, entity.Detail]))
+            .Where(entity => parsed.MatchesDisplayNames(entity.DisplayName, entity.Category, entity.Detail))
             .Select(entity => new AssetDiscoverySuggestion(
                 AssetDiscoverySuggestionKind.CharacterOrNpc,
                 entity.DisplayName,
@@ -67,9 +66,7 @@ public sealed class AssetDiscoveryService
         var associationSuggestions = metadata.Associations
             .Where(association => string.IsNullOrWhiteSpace(archetype) ||
                                   metadata.MatchesArchetype(association.Archetype, archetype))
-            .Where(association => AssetSearch.MatchesDisplayNames(
-                normalizedQuery,
-                [association.DisplayName]))
+            .Where(association => parsed.MatchesDisplayNames(association.DisplayName))
             .GroupBy(association => new SuggestionKey(
                 association.DisplayName.Trim(),
                 association.Archetype?.Trim() ?? string.Empty,
@@ -156,8 +153,6 @@ public sealed class AssetDiscoveryService
     {
         var score = 0;
         var reasons = new List<string>();
-        var names = match.GameMetadata.Select(item => item.DisplayName).Distinct(
-            StringComparer.OrdinalIgnoreCase).ToArray();
         if (terms.Count == 0)
         {
             score = LinkWeight(match.GameMetadata);
@@ -168,8 +163,10 @@ public sealed class AssetDiscoveryService
             foreach (var term in terms)
             {
                 var objectScore = FieldScore(match.ObjectName, term);
-                var nameScore = names.Select(name => FieldScore(name, term)).DefaultIfEmpty(0).Max();
-                if (scope == PackageIndexSearchScope.ObjectName) nameScore = 0;
+                var nameScore = 0;
+                if (scope != PackageIndexSearchScope.ObjectName)
+                    for (var i = 0; i < match.GameMetadata.Count && nameScore < 320; i++)
+                        nameScore = Math.Max(nameScore, FieldScore(match.GameMetadata[i].DisplayName, term));
                 if (scope == PackageIndexSearchScope.InGameName) objectScore = 0;
                 var best = Math.Max(objectScore, nameScore);
                 score += best;
@@ -183,7 +180,8 @@ public sealed class AssetDiscoveryService
         var reason = reasons.Count == 0
             ? Evidence(match.GameMetadata)
             : string.Join(" + ", reasons.Distinct(StringComparer.OrdinalIgnoreCase));
-        if (match.GameMetadata.Count > 0) reason += $" · {Evidence(match.GameMetadata)}";
+        if (match.GameMetadata.Count > 0 && terms.Count > 0 && reasons.Count > 0)
+            reason += $" · {Evidence(match.GameMetadata)}";
         return new RankedPackageIndexMatch(match, score, reason);
     }
 

@@ -1,3 +1,5 @@
+using System.Text.Json;
+using System.Text.Json.Serialization;
 using Arkive.Core.Assets;
 
 namespace Arkive.Core.Discovery;
@@ -10,7 +12,17 @@ public sealed record PackageIndexDocument(
     long LastWriteUtcTicks,
     DateTimeOffset IndexedAt,
     IReadOnlyList<IndexedAsset> Assets,
-    string? Error);
+    string? Error) : IJsonOnDeserialized
+{
+    void IJsonOnDeserialized.OnDeserialized()
+    {
+        // A damaged cache can still be valid JSON. Reject the document before any of its rows
+        // are added to results or to the package name filter.
+        if (SourcePath is null || PhysicalPackageName is null || PackageAlias is null || Assets is null ||
+            Assets.Any(asset => asset is not { ClassName: not null, ObjectName: not null }))
+            throw new JsonException("Incomplete package index document.");
+    }
+}
 
 public sealed record IndexedAsset(
     int ExportIndex,
@@ -18,7 +30,13 @@ public sealed record IndexedAsset(
     string ClassName,
     string ObjectName,
     long SerialSize,
-    long SerialOffset);
+    long SerialOffset)
+{
+    // Let the JSON reader populate the init properties directly. Buffering six constructor arguments
+    // boxes four values and allocates an argument array for every asset in a package scan.
+    [JsonConstructor]
+    private IndexedAsset() : this(default, default, null!, null!, default, default) { }
+}
 
 public sealed record PackageIndexProgress(
     int CompletedPackages,

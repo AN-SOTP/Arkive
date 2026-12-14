@@ -12,18 +12,18 @@ public partial class MainWindow
 
     private IEnumerable<SearchChoice> SearchWorkspace(string query)
     {
-        foreach (var destination in _destinations.Where(d => AssetSearch.Matches(query, d.Label, d.Workspace, d.Section)))
+        var parsed = new AssetQuery(query);
+        foreach (var destination in _destinations.Where(d => parsed.Matches(d.Label, d.Workspace, d.Section)))
             yield return new($"{destination.Workspace}   /   {destination.Label}", () => Navigate(destination));
-        if (AssetSearch.Matches(query, "Settings theme density updates"))
+        if (parsed.Matches("Settings theme density updates"))
             yield return new("Settings", () => AppearanceSettingsButton_Click(this, new RoutedEventArgs()));
-        if (AssetSearch.Matches(query, "Index library setup game database"))
+        if (parsed.Matches("Index library setup game database"))
             yield return new("Explore   /   Library setup & database", OpenLibrarySetup);
         if (string.IsNullOrWhiteSpace(query)) yield break;
-        foreach (var row in _modLibraryRows.Where(row =>
-            AssetSearch.Matches(query, row.DisplayName, row.Author, row.Group?.Pack?.Name, row.FileName)).Take(30))
+        foreach (var row in _modLibraryRows.Where(row => MatchesMod(row, parsed)).Take(30))
             yield return new($"Mod   /   {row.DisplayName}   ·   {row.Author}", () => SelectLibraryMod(row.Entry.ModId));
         foreach (var row in LibraryGrid.Items.OfType<LibraryAssetRow>().Where(row =>
-            AssetSearch.Matches(query, row.ObjectName, row.PackageAlias, row.ClassName, row.InGameNames)).Take(15))
+            parsed.Matches(row.ObjectName, row.PackageAlias, row.ClassName, row.InGameNames)).Take(15))
             yield return new($"Asset   /   {row.ObjectName}   ·   {row.PackageAlias}", () =>
             {
                 MainTabControl.SelectedItem = LibraryTab;
@@ -100,14 +100,25 @@ public partial class MainWindow
 
     private void TechnicalColumns_Click(object sender, RoutedEventArgs e)
     {
+        var technical = TechnicalColumns.IsChecked == true;
+        LibraryNameColumn.Header = technical ? "In-game name" : "In-game name / object";
+        LibraryNameColumn.CellTemplate = (DataTemplate)FindResource(technical ? "LibraryTechnicalName" : "LibraryIdentity");
+        LibraryObjectColumn.Visibility = technical ? Visibility.Visible : Visibility.Collapsed;
+        LibraryTypeColumn.Header = technical ? "Category" : "Type";
+        LibraryTypeColumn.Binding = new System.Windows.Data.Binding(technical ? nameof(LibraryAssetRow.Category) : nameof(LibraryAssetRow.TypeTitle));
+        LibraryPackageColumn.Header = technical ? "Decoded filename" : "Package";
+        LibrarySizeColumn.Header = technical ? "Bytes" : "Size";
+        LibrarySizeColumn.Binding = new System.Windows.Data.Binding(technical ? nameof(LibraryAssetRow.Size) : nameof(LibraryAssetRow.DisplaySize));
         foreach (var column in LibraryGrid.Columns.Skip(5))
-            column.Visibility = TechnicalColumns.IsChecked == true ? Visibility.Visible : Visibility.Collapsed;
+            column.Visibility = LibraryObjectColumn.Visibility;
     }
 
     private void AssetActions_Click(object sender, RoutedEventArgs e)
+        => OpenActionsMenu((Button)sender, LibraryGrid.ContextMenu);
+
+    private static void OpenActionsMenu(Button anchor, ContextMenu menu)
     {
-        var menu = LibraryGrid.ContextMenu;
-        menu.PlacementTarget = (Button)sender;
+        menu.PlacementTarget = anchor;
         menu.Placement = PlacementMode.Bottom;
         menu.Closed += ResetPlacement;
         menu.IsOpen = true;
@@ -120,9 +131,44 @@ public partial class MainWindow
         }
     }
 
+    private void UpdateLibraryProjectActions()
+    {
+        if (LibraryAddAsset is null || AuthoringModComboBox is null) return;
+        var row = LibraryGrid.SelectedItem as LibraryAssetRow;
+        var editable = row is not null && CanSendToWorkshop(row);
+        var mesh = editable && CanReconnoitreSkeletalMesh(row!.Kind, row.ClassName);
+        var ready = editable && AuthoringModComboBox.IsEnabled && !_authoringLoading && !_modSetBusy &&
+            _authoringDraft is not null && AuthoringModComboBox.SelectedItem is AuthoringChoice choice &&
+            choice.Id == _authoringDraft.DraftId;
+        LibraryAddAsset.IsEnabled = ready;
+        LibraryAddKit.Visibility = mesh ? Visibility.Visible : Visibility.Collapsed;
+        LibraryAddKit.IsEnabled = ready && _skeletalMeshAssetKitService is not null;
+        LibraryProjectHint.Text = row is null ? "Select an asset to add to a working mod."
+            : !editable ? "This asset cannot be added in Workshop."
+            : _authoringDraft is null ? "Choose a mod or create one in Workshop."
+            : mesh ? "Linked textures and materials start unchecked."
+            : "Creates a working copy in the selected mod.";
+    }
+
+    private void LibraryAddAsset_Click(object sender, RoutedEventArgs e)
+    {
+        UpdateLibraryProjectActions();
+        if (sender is not Button { IsEnabled: true } || !ReferenceEquals(LibraryProject.SelectedItem, AuthoringModComboBox.SelectedItem)
+            || LibraryGrid.SelectedItem is not LibraryAssetRow row || !ShowInWorkshop(row)) return;
+        WorkingFilter.Clear();
+        // Use the same extraction, cancellation and progress as the Workshop buttons.
+        if (sender == LibraryAddKit) WorkshopExtractAssetKitButton_Click(sender, e);
+        else WorkshopBeginButton_Click(sender, e);
+    }
+
     private void FindInWorkshop_Click(object sender, RoutedEventArgs e)
     {
-        if (LibraryGrid.SelectedItem is not LibraryAssetRow row || _workshopBusy || !CanSendToWorkshop(row)) return;
+        if (LibraryGrid.SelectedItem is LibraryAssetRow row) ShowInWorkshop(row);
+    }
+
+    private bool ShowInWorkshop(LibraryAssetRow row)
+    {
+        if (_workshopBusy || !CanSendToWorkshop(row)) return false;
         MainTabControl.SelectedItem = WorkshopTab;
         AuthoringSearchExpander.IsExpanded = true;
         WorkshopSearchTextBox.Text = row.ObjectName;
@@ -133,5 +179,6 @@ public partial class MainWindow
         WorkshopStatusText.Text = _authoringDraft is null
             ? "Choose or create a mod to add the selected library asset."
             : $"Selected from the library: {row.PackageAlias} · export {row.ExportIndex}.";
+        return ReferenceEquals(WorkshopSearchResultsGrid.SelectedItem, row);
     }
 }

@@ -21,9 +21,17 @@ public static class BossAttackReader
         foreach (var action in actions)
         {
             if (action.Id < 1000 || !action.Notifies.Any(notify => notify.Kind == "Anim" && notify.Asset is not null)) continue;
-            var stages = WithWarnings(action.Stages.Select((stage, index) => ReadStage(stage, index, action.Stages.Count, hits, decals, projectiles)).ToArray());
+            var stages = new List<BossAttackStage>(action.Stages.Count);
+            for (var variant = 0; variant < action.VariantStarts.Count; variant++)
+            {
+                var start = action.VariantStarts[variant];
+                var end = variant + 1 < action.VariantStarts.Count ? action.VariantStarts[variant + 1] : action.Stages.Count;
+                var block = Enumerable.Range(start, end - start)
+                    .Select(i => ReadStage(action.Stages[i], i, start, end, hits, decals, projectiles)).ToArray();
+                stages.AddRange(WithWarnings(block));
+            }
             var (title, number) = BossAttackTitles.Read(action.Name);
-            attacks.Add(new BossAttack(action.Id, action.Name, title, number, stages));
+            attacks.Add(new BossAttack(action.Id, action.Name, title, number, stages) { VariantStarts = action.VariantStarts });
         }
         return attacks.OrderBy(attack => attack.Number ?? int.MaxValue).ThenBy(attack => attack.Id).ToArray();
     }
@@ -67,7 +75,7 @@ public static class BossAttackReader
         }).ToArray();
     }
 
-    private static BossAttackStage ReadStage(SkillActionStage stage, int index, int count, Func<long, BossHit?> hits,
+    private static BossAttackStage ReadStage(SkillActionStage stage, int index, int start, int end, Func<long, BossHit?> hits,
         Func<int, (string Description, string Look)?> decals, Func<long, BossProjectile?> projectiles)
     {
         var events = new List<BossAttackEvent>();
@@ -82,10 +90,12 @@ public static class BossAttackReader
                     BossHitKind.Summon => "summon",
                     _ => "effect",
                 };
+                var projectile = hit.Kind == BossHitKind.Projectile ? projectiles(hit.Reference) : null;
                 events.Add(new BossAttackEvent(kind, notify.Start, notify.Duration)
                 {
                     Hit = hit,
-                    Projectile = hit.Kind == BossHitKind.Projectile ? projectiles(hit.Reference) : null,
+                    Projectile = projectile,
+                    Effects = projectile is null ? [] : ProjectileEffects.Place(projectile, hit.Area, projectiles),
                 });
             }
             else if (notify.Decal is { } decal && hits(decal.SkillEffectId) is { } shape)
@@ -107,7 +117,9 @@ public static class BossAttackReader
             {
                 // A plain move goes to the following stage; a condition's targets must be stages of this action, or -1
                 // for staying in this one.
-                var stages = branch.IsNext ? (index + 1 < count ? [index + 1] : []) : branch.Stages.Where(target => target >= -1 && target < count).ToArray();
+                var stages = branch.IsNext ? (index + 1 < end ? [index + 1] : []) : branch.Stages
+                    .Where(target => target >= -1 && target < end - start)
+                    .Select(target => target < 0 ? -1 : start + target).ToArray();
                 var valid = branch.IsNext || stages.Length == branch.Stages.Count;
                 events.Add(new BossAttackEvent("move", notify.Start, 0)
                 {
@@ -126,8 +138,17 @@ public static class BossAttackReader
                 events.Add(new BossAttackEvent("stagger", notify.Start, notify.Duration));
             }
         }
+        if (stage.NextStage is { } next && next > index - start && next < end - start && stage.Duration > 0 &&
+            !events.Any(item => item.Kind == "move"))
+            events.Add(new BossAttackEvent("move", stage.Duration, 0) { Condition = "Next", Stages = [start + next] });
         var anim = stage.Notifies.FirstOrDefault(notify => notify.Kind == "Anim" && notify.Asset is not null)?.Asset;
-        return new BossAttackStage(index, stage.Name, stage.Duration, anim, events.OrderBy(item => item.Start).ToArray());
+        var visualEnd = stage.Notifies.Where(n => n.IsParticle && !n.IsCamera && n.Asset is not null)
+            .Select(n => n.Start + Math.Max(0.6f, n.Duration)).DefaultIfEmpty().Max();
+        return new BossAttackStage(index, stage.Name, stage.Duration, anim, events.OrderBy(item => item.Start).ToArray())
+        {
+            VisualEnd = Math.Max(visualEnd, events.SelectMany(e => e.Effects.Select(f =>
+                e.Start + f.Delay + Math.Max(.8f, f.Duration))).DefaultIfEmpty().Max()),
+        };
     }
 
     private const string ClassPrefix = "CEFSequenceSummons";
@@ -141,6 +162,7 @@ public static class BossAttackReader
     private sealed record ProjectileAction(string Name, int NameEnd, int End)
     {
         public long Row { get; init; }
+        public SkillActionNotify? Particle { get; init; }
         public IReadOnlyList<ProjectileAction> Children { get; init; } = [];
         public float Delay { get; init; }
         public int Count { get; init; } = 1;
@@ -163,16 +185,35 @@ public static class BossAttackReader
         var kind = classes[0].Name[ProjectilePrefix.Length..];
         var actions = classes.Where(item => item.Name.StartsWith(ActionPrefix, StringComparison.Ordinal)).ToArray();
         var result = new List<BossProjectileHit>();
+        var effects = new List<ProjectileEffect>();
         var timed = false;
         var certain = true;
+        var nestedRepeats = 256;
         var index = 0;
         while (index < actions.Length)
             Collect(ParseAction(data, actions, ref index), 0, 1, 0);
         var (speed, lifetime) = actions.Length > 0 ? Flight(data, actions[0].Start) : (null, null);
-        return new BossProjectile(id, kind, result.OrderBy(hit => hit.Delay).ToArray(), timed) { Speed = speed, Lifetime = lifetime, Certain = certain };
+        if (kind == "Missile" && actions.Length > 0 && lifetime is { } flightTime)
+        {
+            var slots = SkillActionReader.ProjectileParticles(data[..actions[0].Start]);
+            if (slots is [var launch, var impact, _])
+            {
+                if (launch is not null) effects.Add(new(launch, 0, 1, 0));
+                if (impact is not null) effects.Add(new(impact, flightTime, 1, 0));
+                var tail = SkillActionReader.ProjectileParticles(data[actions[^1].End..]);
+                if (tail.Count > (actions[^1].Name == ActionPrefix + "CreateFX" ? 1 : 0) && tail[^1] is { } loop)
+                    effects.Add(new(loop, 0, 1, 0));
+            }
+        }
+        return new BossProjectile(id, kind, result.OrderBy(hit => hit.Delay).ToArray(), timed)
+        {
+            Speed = speed, Lifetime = lifetime, Certain = certain, Effects = effects,
+        };
 
         void Collect(ProjectileAction action, float delay, int repeats, float interval)
         {
+            if (action.Particle is { } particle)
+                effects.Add(new ProjectileEffect(particle, delay, repeats, interval));
             if (action.Name == HitAction)
             {
                 if (hits(action.Row) is { } hit) result.Add(new BossProjectileHit(delay, hit) { Repeats = repeats, Interval = interval });
@@ -181,21 +222,37 @@ public static class BossAttackReader
             if (action.Name != TimerAction) return;
             timed = true;
             certain &= action.TimerRead;
+            if (repeats > 1 && action.Count > 1)
+            {
+                // Two independent cadences cannot be represented by a single repeat interval.
+                for (var i = 0; i < repeats; i++)
+                {
+                    if (nestedRepeats-- <= 0) { certain = false; break; }
+                    foreach (var child in action.Children)
+                        Collect(child, delay + i * interval + action.Delay, action.Count, action.Interval);
+                }
+                return;
+            }
             foreach (var child in action.Children)
                 Collect(child, delay + action.Delay, action.Count > 1 ? action.Count : repeats, action.Count > 1 ? action.Interval : interval);
         }
     }
 
-    private static ProjectileAction ParseAction(ReadOnlySpan<byte> data, (int Start, int End, string Name)[] actions, ref int index)
+    private static ProjectileAction ParseAction(ReadOnlySpan<byte> data, (int Start, int End, string Name)[] actions, ref int index, int depth = 0)
     {
         var (_, end, name) = actions[index++];
+        if (name == ActionPrefix + "CreateFX")
+        {
+            var next = index < actions.Length ? actions[index].Start : data.Length;
+            return new ProjectileAction(name, end, -1) { Particle = SkillActionReader.ProjectileParticles(data[end..next]).FirstOrDefault() };
+        }
         if (name == HitAction)
             return new ProjectileAction(name, end, end + 40) { Row = end + 36 <= data.Length ? BinaryPrimitives.ReadInt32LittleEndian(data[(end + 32)..]) : 0 };
         if (name != TimerAction) return new ProjectileAction(name, end, -1);
         var count = end + 4 <= data.Length ? BinaryPrimitives.ReadInt32LittleEndian(data[end..]) : 0;
         var children = new List<ProjectileAction>();
-        for (var child = 0; child < count && count <= 64 && index < actions.Length; child++)
-            children.Add(ParseAction(data, actions, ref index));
+        for (var child = 0; child < count && count <= 64 && depth < 24 && index < actions.Length; child++)
+            children.Add(ParseAction(data, actions, ref index, depth + 1));
         // The timer's own values follow its last action: straight after it when its length is known, otherwise
         // somewhere before the next action of the list.
         var last = children.Count > 0 ? children[^1].End : end + 4;
@@ -242,7 +299,7 @@ public static class BossAttackReader
         var lifetime = BinaryPrimitives.ReadSingleLittleEndian(data[(at + 20)..]);
         var speed = BinaryPrimitives.ReadInt32LittleEndian(data[(at + 24)..]);
         var scale = BinaryPrimitives.ReadSingleLittleEndian(data[at..]);
-        if (scale is < 0.05f or > 20 || lifetime is <= 0 or > 600 || speed is < 0 or > 100_000) return (null, null);
+        if (scale is not (>= 0.05f and <= 20) || lifetime is not (> 0 and <= 600) || speed is < 0 or > 100_000) return (null, null);
         return (speed, lifetime);
     }
 

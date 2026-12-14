@@ -191,7 +191,8 @@ public sealed partial class PackageIndexStore
         string directory,
         Textures.NativeTextureExportService? textureExport,
         IProgress<ZoneSceneProgress>? progress = null,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        bool includeArenaFloors = false)
     {
         var files = await PackageFilesByAliasAsync(rootPath, metadata, cancellationToken).ConfigureAwait(false) ??
                     throw new InvalidOperationException("The Asset Library's index is not ready yet.");
@@ -226,7 +227,7 @@ public sealed partial class PackageIndexStore
             }
         if (Directory.Exists(directory)) Directory.Delete(directory, recursive: true);
         Directory.CreateDirectory(directory);
-        return await new ZoneMapSceneBuilder(files, indexed, protectionProvider, textureExport).BuildAsync(map, directory, progress, cancellationToken)
+        return await new ZoneMapSceneBuilder(files, indexed, protectionProvider, textureExport, includeArenaFloors).BuildAsync(map, directory, progress, cancellationToken)
             .ConfigureAwait(false);
     }
 

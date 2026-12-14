@@ -14,6 +14,10 @@ internal static class ViewerSmokeTests
         new("reads and evaluates a shader map's uniform expressions", TestUniformExpressions),
         new("keys shader permutations by their static parameter set", TestStaticParameterSet),
         new("translates pixel shader disassembly to GLSL with D3D register semantics", TestDxbcTranslation),
+        new("pairs particle shaders with the factory following each counted list", TestShaderFactories),
+        new("resolves group-local shader blobs across skipped shader families", TestShaderGroups),
+        new("checks shader registers and component masks, excluding rasterizer inputs", TestShaderSignatures),
+        new("distinguishes scene colour samples from scalar depth reads", TestSceneSamples),
         new("reads texture sampling settings from cooked properties", TestTextureProbe),
         new("keys and trims the model viewer cache", TestViewerCache),
         new("rebuilds a viewer scene when any package it read changes", TestPackageStamps),
@@ -102,6 +106,37 @@ internal static class ViewerSmokeTests
                leaf.ReferencedTextures!.SequenceEqual(["diffuse"]),
             "base material flags and referenced textures were not read");
 
+        Write(root, "Material3", "wave", """
+            ReferencedTextures[2] =
+            {
+                ReferencedTextures[0] = Texture2D'tex.line'
+                ReferencedTextures[1] = Texture2D'tex.noise'
+            }
+            CollectedTextureParameters[1] =
+            {
+                CollectedTextureParameters[0] =
+                {
+                    Texture = Texture2D'tex.noise'
+                    Name = noise
+                }
+            }
+            """);
+        Write(root, "MaterialInstanceConstant", "wave_inst", """
+            Parent = Material3'wave'
+            TextureParameterValues[1] =
+            {
+                TextureParameterValues[0] =
+                {
+                    ParameterValue = None
+                    ParameterName = maintex
+                }
+            }
+            """);
+        var key = MaterialInstanceDescriptionReader.Key("MaterialInstanceConstant", "wave_inst");
+        Assert(MaterialInstanceDescriptionReader.ReadExportFolder(root, particleDefaults: true)[key].Textures["maintex"] == "line" &&
+               !MaterialInstanceDescriptionReader.ReadExportFolder(root)[key].Textures.ContainsKey("maintex"),
+            "the particle mask was not recovered or the fallback affected ordinary materials");
+
         static void Write(string root, string className, string name, string text)
         {
             var directory = Path.Combine(root, "PKG", className);
@@ -162,6 +197,7 @@ internal static class ViewerSmokeTests
             "fmaterialuniformexpressionappendvector", "fmaterialuniformexpressionconstant",
             "fmaterialuniformexpressionfoldedmath", "fmaterialuniformexpressionclamp",
             "fmaterialuniformexpressiontextureparameter", "haircolor", "edge", "texture_diffuse",
+            "fmaterialuniformexpressionfmod", "fmaterialuniformexpressiontime",
         ];
         using var stream = new MemoryStream();
         using (var writer = new BinaryWriter(stream, Encoding.UTF8, leaveOpen: true))
@@ -173,9 +209,10 @@ internal static class ViewerSmokeTests
             Name(0); Name(7); Color(1, 1, 1, 1);
             Name(2); Name(3); Color(0.5f, 0, 0, 0); writer.Write((byte)1); Name(1); Name(8); writer.Write(0.25f); writer.Write(1);
             // Scalars: clamp(edge * edge, 0.1, 1)
-            writer.Write(1);
+            writer.Write(2);
             Name(5); Name(4); Name(1); Name(8); writer.Write(0.25f); Name(1); Name(8); writer.Write(0.25f); writer.Write((byte)2);
             Name(3); Color(0.1f, 0, 0, 0); writer.Write((byte)1); Name(3); Color(1, 0, 0, 0); writer.Write((byte)1);
+            Name(10); Name(11); Name(3); Color(0.5f, 0, 0, 0); writer.Write((byte)1);
             // Textures: texture_diffuse in material texture 3
             writer.Write(1);
             Name(6); Name(9); writer.Write(3);
@@ -190,6 +227,10 @@ internal static class ViewerSmokeTests
         var colour = UniformExpressionEvaluator.Evaluate(expressions.Vectors[0], Vector, Scalar);
         var append = UniformExpressionEvaluator.Evaluate(expressions.Vectors[1], Vector, Scalar);
         var clamp = UniformExpressionEvaluator.Evaluate(expressions.Scalars[0], Vector, Scalar);
+        var periodic = expressions.Scalars[1];
+        var nodes = UniformAnimation.Bind(periodic, Vector, Scalar);
+        Assert(UniformExpressionEvaluator.Evaluate(periodic, Vector, Scalar, -1.25f)[0] == -0.25f &&
+            nodes.Count == 3 && nodes[2] is { Op: "math", Count: 12, Args: [0, 1] }, "remainder lost its sign or clock");
         Assert(colour.SequenceEqual([0.3f, 0.2f, 0.1f, 1]) && append[0] == 0.5f && Math.Abs(append[1] - 0.2f) < 1e-6 &&
                Math.Abs(clamp[0] - 0.1f) < 1e-6,
             "uniform expressions did not evaluate with the material's parameters");
@@ -288,9 +329,133 @@ internal static class ViewerSmokeTests
         Assert(refused, "an unknown instruction was translated instead of refused");
     }
 
+    private static void TestShaderSignatures()
+    {
+        using var stream = new MemoryStream();
+        using var writer = new BinaryWriter(stream);
+        writer.Write("DXBC"u8);
+        stream.Position = 24;
+        writer.Write(85); writer.Write(1); writer.Write(36);
+        writer.Write("ISGN"u8); writer.Write(41); writer.Write(1); writer.Write(8);
+        writer.Write(32); writer.Write(1); writer.Write(0); writer.Write(3); writer.Write(2);
+        writer.Write(0x030f); writer.Write("TEXCOORD\0"u8);
+        var bytes = stream.ToArray();
+        var input = DxbcStageSignature.Read(bytes, false)!.Single();
+        Assert(input == new DxbcStageParameter("TEXCOORD", 1, 2, 3, 15, 3), "unexpected input signature");
+        Assert(DxbcStageSignature.Read(bytes.AsSpan(0, bytes.Length - 1), false) is null, "truncated signature accepted");
+        var output = input with { Usage = 12 };
+        Assert(DxbcStageSignature.Covers([output], [input, input with { Name = "SV_ISFRONTFACE" }]), "valid inputs rejected");
+        Assert(!DxbcStageSignature.Covers([output], [input with { Register = 3 }]), "wrong register accepted");
+        Assert(!DxbcStageSignature.Covers([output], [input with { Usage = 7 }]), "unwritten component accepted");
+    }
+
+    private static void TestShaderGroups()
+    {
+        using var stream = new MemoryStream();
+        using var writer = new BinaryWriter(stream);
+        stream.Position = 17;
+        writer.Write(3);
+        foreach (var type in new[] { 42, 77, 43 })
+        {
+            WriteNameReference(writer, type);
+            writer.Write(1);
+            writer.Write(new byte[24]);
+            writer.Write(1);
+            writer.Write(4);
+            writer.Write(4);
+            writer.Write(type);
+        }
+        var offsets = new List<long>();
+        var groups = new List<ShaderGroup>();
+        var cache = new ShaderCacheExport("", stream.Length, 0, 0, stream.Length);
+        ShaderCacheIndex.ReadGroups(stream, cache, 42, 43, offsets, groups, default);
+        Assert(groups.Count == 2 && offsets.Count == 2 && groups[1].FirstBlob == 1 &&
+               BitConverter.ToInt32(stream.ToArray(), (int)offsets[1] + 8) == 43, "vertex table reused the pixel blob");
+        try
+        {
+            ShaderCacheIndex.ReadGroups(stream, cache with { Size = cache.Size - 1 }, 42, 43, [], [], default);
+            Assert(false, "shader blob crossing the export boundary was accepted");
+        }
+        catch (InvalidDataException) { }
+    }
+
+    private static void TestShaderFactories()
+    {
+        using var stream = new MemoryStream();
+        using var writer = new BinaryWriter(stream);
+        writer.Write(868); writer.Write(16); writer.Write(0L); writer.Write(3);
+        var names = new Dictionary<int, string> { [1] = "sprite", [2] = "unused", [3] = "mesh" };
+        void Shader(int type, byte id)
+        {
+            WriteNameReference(writer, type);
+            writer.Write(Enumerable.Repeat(id, 16).ToArray());
+            WriteNameReference(writer, type);
+        }
+        writer.Write(2); Shader(42, 1); Shader(43, 2); WriteNameReference(writer, 1);
+        writer.Write(0); WriteNameReference(writer, 2);
+        writer.Write(1); Shader(42, 3); WriteNameReference(writer, 3);
+        var data = stream.ToArray();
+        var shaders = ShaderCacheIndex.ReadFactoryShaders(data, 42, names);
+        Assert(shaders?.Count == 2 && shaders["sprite"] == string.Concat(Enumerable.Repeat("01", 16)) &&
+               shaders["mesh"] == string.Concat(Enumerable.Repeat("03", 16)), "a shader crossed a factory boundary");
+        Assert(ShaderCacheIndex.ReadFactoryShaders(data.AsSpan(0, data.Length - 1), 42, names) is null,
+            "truncated factory list was accepted");
+        BitConverter.GetBytes(int.MaxValue).CopyTo(data, 20);
+        Assert(ShaderCacheIndex.ReadFactoryShaders(data, 42, names) is null, "invalid shader count was accepted");
+    }
+
+    private static void TestSceneSamples()
+    {
+        const string discarded = """
+            mad r0.xyzw, cb2[0].xyxy, l(-1.000000, 1.000000, -1.000000, 1.000000), cb2[0].wzwz
+            dp2 r1.x, r0.zwzz, r0.zwzz
+            add r1.x, r1.x, l(-0.100000)
+            lt r1.x, r1.x, l(0.000000)
+            discard_nz r1.x
+            """;
+        Assert(DxbcGlslTranslator.DiscardsZeroOffset(discarded), "Constant zero displacement was not detected");
+        Assert(!DxbcGlslTranslator.DiscardsZeroOffset(discarded.Replace("cb2[0].xyxy", "r0.xyxy")), "Variable distortion was removed");
+        Assert(!DxbcGlslTranslator.DiscardsZeroOffset(discarded.Replace("discard_nz", "discard_z")), "Reversed discard was ignored");
+        var colour = DxbcGlslTranslator.ColourSamples("""
+            sample_l r0.y, r0.xyxx, t0.yxzw, s0, l(0)
+            sample_b r0.xyz, r0.xyxx, t1.xyzw, s1, l(0)
+            sample r0.w, r0.xyxx, t2.xywy, s2
+            sample r1.xyzw, r0.xyxx, t3.xxxx, s3
+            """);
+        Assert(colour.SetEquals([1, 2]), "texture swizzle or destination mask ignored");
+        var bindings = DxbcGlslTranslator.SamplerSlots("""
+            sample_indexable(texture2d)(float,float,float,float) r0.xyz, r0.xyxx, t4.xyzw, s0
+            sample_b_indexable(texture2d)(float,float,float,float) r0.x, r0.xyxx, t1.xyzw, s4, l(0.000000)
+            sample_l r0.y, r0.xyxx, t1.yxzw, s2, l(0)
+            sample r0.x, r0.xyxx, t1.xyzw, s4
+            sample r0.x, r0.xyxx, t1.xyzw, s16
+            """);
+        Assert(bindings.Count == 2 && bindings[4] is [0] && bindings[1].Order().SequenceEqual(new uint[] { 2, 4 }),
+            "texture and sampler registers must be mapped independently");
+        const string brdf = """
+            sample_indexable(texture2d)(float,float,float,float) r12.xy, r4.xyxx, t6.xyzw, s7
+            mul r13.xyz, r5.xyzx, r12.yyyy
+            mad r10.xyz, r10.xyzx, r12.xxxx, r13.xyzx
+            div r3.w, l(1.000000, 1.000000, 1.000000, 1.000000), r12.y
+            add r3.w, r3.w, l(-1.000000)
+            """;
+        Assert(DxbcGlslTranslator.EnvironmentBrdfSlot(brdf) == 6, "missing environment lookup in lit material");
+        Assert(DxbcGlslTranslator.EnvironmentBrdfSlot("""
+            sample_indexable(texture2d)(float,float,float,float) r0.yz, r8.xyxx, t10.zxyw, s11
+            add r0.x, r0.x, r8.x
+            div r0.y, l(1.000000), r0.z
+            add r0.y, r0.y, l(-1.000000)
+            """) == 10, "packed environment lookup used sampler index or ignored the swizzle");
+        Assert(DxbcGlslTranslator.EnvironmentBrdfSlot(brdf.Replace("r13.xyz", "r12.xyz")) is null &&
+            DxbcGlslTranslator.EnvironmentBrdfSlot(brdf.Replace("t6.xyzw", "t6.yxzw")) is null &&
+            DxbcGlslTranslator.EnvironmentBrdfSlot(brdf.Replace("l(-1.000000)", "l(0.000000)")) is null,
+            "an unrelated two-channel sample was treated as an environment lookup");
+    }
+
     private static void TestTextureProbe()
     {
-        var names = new[] { "None", "SRGB", "BoolProperty", "CompressionSettings", "ByteProperty", "TextureCompressionSettings", "TC_NormalmapBC5" }
+        var names = new[] { "None", "SRGB", "BoolProperty", "CompressionSettings", "ByteProperty", "TextureCompressionSettings", "TC_NormalmapBC5",
+            "AddressY", "TextureAddress", "TA_Clamp" }
             .Select((value, index) => new UnrealNameEntry(index, value, 0)).ToArray();
         using var stream = new MemoryStream();
         using (var writer = new BinaryWriter(stream, Encoding.UTF8, leaveOpen: true))
@@ -298,10 +463,13 @@ internal static class ViewerSmokeTests
             writer.Write(-1);
             WriteNameReference(writer, 3); WriteNameReference(writer, 4); writer.Write(8); writer.Write(0);
             WriteNameReference(writer, 5); WriteNameReference(writer, 6);
+            WriteNameReference(writer, 7); WriteNameReference(writer, 4); writer.Write(8); writer.Write(0);
+            WriteNameReference(writer, 8); WriteNameReference(writer, 9);
             WriteNameReference(writer, 1); WriteNameReference(writer, 2); writer.Write(0); writer.Write(0); writer.Write((byte)1);
             WriteNameReference(writer, 0);
         }
         var info = TexturePropertyProbe.Read(stream.ToArray(), names);
+        Assert(info.AddressX is null && info.AddressY == "TA_Clamp", "texture axis settings were lost");
         Assert(info.Srgb && info.CompressionSettings == "TC_NormalmapBC5" && !TexturePropertyProbe.SamplesSrgb(info),
             "normal-map compression did not force linear sampling");
         Assert(TexturePropertyProbe.SamplesSrgb(new TextureSamplingInfo(true, "TC_Default", "PF_DXT5")) &&
@@ -373,7 +541,11 @@ internal static class ViewerSmokeTests
             File.WriteAllBytes(Path.Combine(directory, "scene.json"), new byte[30 << 20]);
             Directory.SetLastWriteTimeUtc(directory, DateTime.UtcNow.AddMinutes(i));
         }
+        var preparing = cache.Prepare("preparing");
+        File.WriteAllText(Path.Combine(preparing, "material.mat"), "pending");
+        Directory.SetLastWriteTimeUtc(preparing, DateTime.UtcNow.AddMinutes(-10));
         cache.Trim(keepKey: "scene0");
+        Assert(File.Exists(Path.Combine(preparing, "material.mat")), "trim evicted an in-progress export");
         Assert(cache.IsReady("scene0") && cache.IsReady("scene2") && !cache.IsReady("scene1") && cache.CurrentBytes() <= 64L << 20,
             "the cache did not evict the least recently used scene while keeping the requested one");
 

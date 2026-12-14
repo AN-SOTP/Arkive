@@ -48,7 +48,8 @@ public sealed class ParticleEffectEditWorkspaceStore(string rootDirectory)
         Diagnostics.StoreWalks.Record(Diagnostics.StoreWalks.ParticleEdits);
         await Task.CompletedTask.ConfigureAwait(ConfigureAwaitOptions.ForceYielding);
         if (!Directory.Exists(RootDirectory)) return [];
-        var paths = Directory.EnumerateFiles(RootDirectory, DocumentFileName, SearchOption.AllDirectories).ToArray();
+        var paths = await Mods.WorkingRecordReader.ManifestPathsAsync(
+            RootDirectory, DocumentFileName, cancellationToken).ConfigureAwait(false);
         // One damaged working copy must not hide the others.
         var entries = await Mods.WorkingRecordReader.ReadAllAsync(paths,
             (path, token) => _parsed.GetAsync(path, LoadEntryAsync, token),

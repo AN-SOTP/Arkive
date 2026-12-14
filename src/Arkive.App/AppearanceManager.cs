@@ -58,7 +58,7 @@ internal static class AppearanceManager
         resources["TabPadding"] = compactDensity
             ? new Thickness(10, 6, 10, 6)
             : new Thickness(13, 8, 13, 8);
-        resources["WorkspaceRowHeight"] = compactDensity ? 31d : 45d;
+        resources["WorkspaceRowHeight"] = compactDensity ? 31d : 46d;
         resources["RowHeight"] = compactDensity ? 27d : 31d;
         return effective;
     }

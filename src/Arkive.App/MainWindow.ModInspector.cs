@@ -18,18 +18,55 @@ public partial class MainWindow
         ModRenameButton.IsEnabled = idle && row is not null && !row.Status.FileMissing;
         ModSelectionTitle.Text = several ? $"{selected.Length:N0} mods selected" : row?.DisplayName ?? "No mod selected";
         ModSelectionTitle.ToolTip = ModSelectionTitle.Text;
-        ModSelectionMetadata.Text = row is null ? string.Empty : several
-            ? $"{selected.Count(r => r.Enabled)} enabled  ·  {selected.Count(r => !r.Enabled)} disabled"
-            : string.Join("   ·   ", new[] { row.AuthorText, $"v{row.Version}", row.State }.Where(value => !string.IsNullOrWhiteSpace(value)));
-        ModOverviewText.Text = row is null ? "Select a mod to see its assets and priority." : several
-            ? string.Join("\n", selected.Select(r => $"{r.DisplayName}   ·   {r.Priority}"))
-            : row.Entry.Manifest.Description ?? string.Empty;
+        ModSelectionKind.Text = several ? "SELECTION" : row?.Group?.Pack?.Name.ToUpperInvariant() ?? "MOD";
+        ModSelectionIcon.Visibility = ModPriorityActions.Visibility;
+        ModInspectorBody.MinHeight = several ? 410 : 320;
+        if (several)
+        {
+            var enabled = selected.Count(r => r.Enabled);
+            ModGroupEnabled.Text = enabled.ToString("N0");
+            ModGroupDisabled.Text = (selected.Length - enabled).ToString("N0");
+            ModGroupTotal.Text = selected.Sum(r => r.Entry.Manifest.Assets.Count).ToString("N0");
+        }
+        ModSelectionMetadata.Text = row is null ? string.Empty
+            : string.Join("  ·  ", new[] { row.AuthorText, $"v{row.Version}" }.Where(value => !string.IsNullOrWhiteSpace(value)));
+        ModSelectionState.Visibility = ModPriorityActions.Visibility;
+        ModOverviewText.Text = row is null ? "Select a mod to see its assets and priority."
+            : several ? string.Empty : row.Entry.Manifest.Description ?? string.Empty;
         ModOverviewText.Visibility = string.IsNullOrWhiteSpace(ModOverviewText.Text) ? Visibility.Collapsed : Visibility.Visible;
         ModOverviewFields.Visibility = ModPriorityActions.Visibility;
+        ModGroupList.Visibility = ModGroupActions.Visibility;
         ModConflictCard.Visibility = !several && row is not null && HasConflict(row) ? Visibility.Visible : Visibility.Collapsed;
+        if (ModConflictCard.Visibility == Visibility.Visible) ShowModOverlapSummary(row!);
         if (several && !ModLibraryPlanTab.IsSelected) ModOverviewTab.IsSelected = true;
         foreach (TabItem tab in ModLibraryDetailTabs.Items)
             if (tab != ModLibraryPlanTab && tab != ModOverviewTab) tab.Visibility = several ? Visibility.Collapsed : Visibility.Visible;
+    }
+
+    private void ShowModOverlapSummary(ModLibraryRow row)
+    {
+        var tied = row.Status.TiedCount > 0;
+        ModConflictIcon.SetResourceReference(System.Windows.Shapes.Path.DataProperty, tied ? "Icon.alert" : "Icon.check");
+        ModConflictIcon.SetResourceReference(System.Windows.Shapes.Shape.StrokeProperty, tied ? "WarningTextBrush" : "SuccessTextBrush");
+        var id = row.Entry.ModId;
+        var overlap = _modOverlaps.FirstOrDefault(item => !item.Tied && (item.WinnerModId == id || item.OtherModId == id));
+        ModConflictSummary.Text = tied ? "Choose which mod takes priority before applying."
+            : overlap is null ? string.Empty
+            : new ModOverlapRow(new(overlap.WinnerModId, overlap.WinnerName, overlap.WinnerPriority, null),
+                new(overlap.OtherModId, overlap.OtherName, overlap.OtherPriority, null), false, overlap.SharedAssets).Text;
+        ModConflictSummary.Visibility = ModConflictSummary.Text.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
+    }
+
+    private void DeselectMod_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is Button { DataContext: ModLibraryRow row }) ModLibraryGrid.SelectedItems.Remove(row);
+    }
+
+    private void ModRowActions_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is not Button { DataContext: ModLibraryRow row } anchor) return;
+        if (!ModLibraryGrid.SelectedItems.Contains(row)) ModLibraryGrid.SelectedItem = row;
+        OpenActionsMenu(anchor, ModLibraryRowMenu);
     }
 
     private void ShowModConflicts_Click(object sender, RoutedEventArgs e) => ModLibraryConflictsTab.IsSelected = true;

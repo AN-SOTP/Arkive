@@ -283,6 +283,21 @@ internal static class DiscoverySmokeTests
         var metadataIndex = GameAssetMetadataIndex.Load(metadataPath);
         var store = new PackageIndexStore(cache);
 
+        var plan = new GameAssetMetadataIndex.SearchPlan(
+            new Dictionary<string, HashSet<string>>(StringComparer.Ordinal)
+            {
+                ["RAID_PACKAGE"] = new(StringComparer.Ordinal) { "BOSS_SNAKE" },
+                ["ECHIDNA_PACKAGE"] = new(StringComparer.Ordinal) { "SECOND" }
+            },
+            new HashSet<string>(StringComparer.Ordinal) { "PORTRAIT" });
+        var candidates = plan.ForPackage("raid_package", "echidna_package.upk");
+        foreach (var name in new[] { "boss_snake", "boss_snake-sk", "boss_snakes", "second_d", "portrait", "portraits" })
+        {
+            var expected = new[] { "BOSS_SNAKE", "SECOND", "PORTRAIT" }.Any(reference =>
+                GameAssetMetadataIndex.IsAssetFamilyMember(name.ToUpperInvariant(), reference));
+            Assert(candidates.MayContain(name) == expected, $"package family lookup changed the match for {name}");
+        }
+
         var allFieldsBuiltRouting = false;
         foreach (var query in new[] { "raid_package", "raid_package.upk", "echidna_package.upk", "boss_snake", "Echidna" })
         {
@@ -294,6 +309,14 @@ internal static class DiscoverySmokeTests
         }
         // A game-name term in an all-field search is routed through the game database too.
         Assert(allFieldsBuiltRouting, "the all-field search for a game name did not build routing");
+
+        var numeric = store.SearchAsync(root, "2 -rock", null, metadataIndex).GetAwaiter().GetResult();
+        Assert(numeric.Matches.Any(item => item.ObjectName == "global_portrait") &&
+               numeric.Matches.All(item => item.ObjectName != "environment_rock"),
+            "numeric export matches or exclusions changed");
+        var exportOnly = store.SearchAsync(root, "1 -snake", null).GetAwaiter().GetResult();
+        Assert(exportOnly.TotalMatches == 1 && exportOnly.Matches[0].ObjectName == "environment_rock",
+            "export number without game metadata did not match");
 
         var objectOnly = store.SearchAsync(
                 root,
@@ -437,18 +460,43 @@ internal static class DiscoverySmokeTests
             [new IndexedAsset(3, AssetKind.Texture, "Texture2D", "compressed_texture", 20, 4)],
             Error: null);
         var cachePath = Path.Combine(cache, "fixture.json.gz");
-        using (var file = File.Create(cachePath))
-        using (var gzip = new GZipStream(file, CompressionLevel.Fastest))
+        void Write(PackageIndexDocument value, CompressionLevel level = CompressionLevel.Fastest)
         {
-            JsonSerializer.Serialize(gzip, document);
+            using var file = File.Create(cachePath);
+            using var gzip = new GZipStream(file, level);
+            JsonSerializer.Serialize(gzip, value);
         }
-
-        var result = new PackageIndexStore(cache)
-            .SearchAsync(root, "compressed texture", "Texture")
+        Write(document);
+        var store = new PackageIndexStore(cache);
+        var result = store.SearchAsync(root, "compressed texture", "Texture")
             .GetAwaiter()
             .GetResult();
         Assert(result.TotalMatches == 1, "compressed cached asset was not found");
         Assert(result.Matches[0].PackageAssetCount == 1, "package asset count was not attached to the match");
+        // Scan without the trigram filter. The same store must read the current bytes every time.
+        PackageIndexSearchResult Search() =>
+            store.SearchAsync(root, "sk", null, searchScope: PackageIndexSearchScope.ObjectName).GetAwaiter().GetResult();
+        var asset = new IndexedAsset(8, AssetKind.Texture, "Texture2D", "sk_a", 4_500_000_000L, 8_000_000_000L);
+        Write(document with { Assets = [asset] }, CompressionLevel.NoCompression);
+        var stamp = File.GetLastWriteTimeUtc(cachePath);
+        var length = new FileInfo(cachePath).Length;
+        Assert(Search().Matches.Single() is { ExportIndex: 8, Kind: AssetKind.Texture, ClassName: "Texture2D",
+            ObjectName: "sk_a", SerialSize: 4_500_000_000L, SerialOffset: 8_000_000_000L }, "decoded asset fields changed");
+        Write(document with { Assets = [asset with { ObjectName = "sk_b" }] }, CompressionLevel.NoCompression);
+        File.SetLastWriteTimeUtc(cachePath, stamp);
+        Assert(new FileInfo(cachePath).Length == length && Search().Matches.Single().ObjectName == "sk_b",
+            "same-size replacement returned a stale asset");
+
+        var bytes = File.ReadAllBytes(cachePath);
+        bytes[^8] ^= 1; // Damage the gzip CRC without touching the JSON.
+        File.WriteAllBytes(cachePath, bytes);
+        Assert(Search().TotalMatches == 0, "a bad gzip checksum returned a match");
+        Write(document with { Assets = [asset, null!] });
+        Assert(Search().TotalMatches == 0, "an incomplete package returned partial matches");
+        Write(document with { Assets = [asset] });
+        Assert(Search().TotalMatches == 1, "a repaired package remained hidden");
+        File.Delete(cachePath);
+        Assert(Search().TotalMatches == 0, "a missing package returned a stale match");
     }
 
     private static void TestPackageNameFilter()
@@ -672,6 +720,15 @@ internal static class DiscoverySmokeTests
             1, "English", fixtureDirectory, DateTimeOffset.UtcNow, [association])));
         var metadata = GameAssetMetadataIndex.Load(metadataPath);
         var service = new AssetDiscoveryService();
+        var parsed = new AssetQuery("wEaR\t-upper");
+        Assert(parsed.MatchesDisplayNames("Romantic Wear") && !parsed.MatchesDisplayNames("Facewear") &&
+               !parsed.MatchesDisplayNames("Romantic Wear", "Upper") &&
+               parsed.Matches(null, "Facewear") && !parsed.Matches("Wear", "UPPER"),
+            "reusing a parsed query changed token boundaries or exclusions");
+        Assert(new AssetQuery("roman upper").MatchesNames([association], "shirt_upper") &&
+               !parsed.MatchesNames([association], "shirt_upper"),
+            "object-and-display-name terms were not combined across fields");
+
         var suggestions = service.Suggest(metadata, "Roman", "Female Warrior");
         Assert(suggestions.Any(item => item.DisplayName == "Romantic Wear" &&
                                        item.Archetype == "Female Warrior"),
@@ -689,6 +746,9 @@ internal static class DiscoverySmokeTests
         Assert(ranked[0].Match.PackageAlias == "PC_WR_F_AV_237B" &&
                ranked[0].MatchReason.Contains("in-game name", StringComparison.OrdinalIgnoreCase),
             "discovery relevance did not prefer the verified in-game-name match");
+        var reason = service.Rank(matches, "item.romanticwear", PackageIndexSearchScope.AllFields)
+            .Single(item => item.Match == matches[0]).MatchReason;
+        Assert(reason == "verified dependency", "the inspector repeated link evidence when no name matched");
         var facets = service.BuildFacets(matches);
         Assert(facets.Any(item => item.Group == "Category" && item.Value == "SkeletalMesh") &&
                facets.Any(item => item.Group == "Class type" && item.Value == "Female Warrior") &&

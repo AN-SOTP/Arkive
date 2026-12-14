@@ -19,6 +19,7 @@ public sealed record ClassLook(string Name, LookMesh? DefaultMesh, IReadOnlyDict
 {
     /// <summary>The effects the look plays on the model all the time (a boss's aura, its wings' glow), as PACKAGE.Object.</summary>
     public IReadOnlyList<string> Effects { get; init; } = [];
+    public IReadOnlyList<SkillActionNotify> Attachments { get; init; } = [];
 
     /// <summary>The look's AnimSets (the body's, then the class's own, which holds its skill animations).</summary>
     public IReadOnlyList<LookMesh> AnimSets { get; init; } = [];
@@ -96,7 +97,7 @@ public static partial class CharacterLooks
         foreach (var entry in candidates)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            var look = ModelLook(Path.GetFileNameWithoutExtension(entry.Path), SkillActionReader.Strings(LostArkDataArchive.Read(stream, entry)));
+            var look = ReadLookData(Path.GetFileNameWithoutExtension(entry.Path), LostArkDataArchive.Read(stream, entry));
             if (look.DefaultMesh?.Object.Equals(meshObject, StringComparison.OrdinalIgnoreCase) == true) return look;
             first ??= look;
         }
@@ -122,7 +123,13 @@ public static partial class CharacterLooks
         var entry = LostArkDataArchive.ReadEntries(stream, cancellationToken)
             .FirstOrDefault(item => item.Path.Contains("/LookInfo/", StringComparison.OrdinalIgnoreCase) &&
                                     Path.GetFileNameWithoutExtension(item.Path).Equals(lookName, StringComparison.OrdinalIgnoreCase));
-        return entry is null ? null : ModelLook(Path.GetFileNameWithoutExtension(entry.Path), SkillActionReader.Strings(LostArkDataArchive.Read(stream, entry)));
+        return entry is null ? null : ReadLookData(Path.GetFileNameWithoutExtension(entry.Path), LostArkDataArchive.Read(stream, entry));
+    }
+
+    internal static ClassLook ReadLookData(string name, ReadOnlySpan<byte> data)
+    {
+        var tokens = SkillActionReader.Tokenise(data);
+        return ModelLook(name, tokens.Select(t => t.Value).ToArray(), data, tokens);
     }
 
     /// <summary>
@@ -132,7 +139,8 @@ public static partial class CharacterLooks
     /// </summary>
     public static ClassLook ReadModelLook(string name, IReadOnlyList<string> strings) => ModelLook(name, strings);
 
-    private static ClassLook ModelLook(string name, IReadOnlyList<string> strings)
+    private static ClassLook ModelLook(string name, IReadOnlyList<string> strings, ReadOnlySpan<byte> data = default,
+        IReadOnlyList<SkillActionReader.Token>? tokens = null)
     {
         var animSets = strings.Select(value => ObjectPath().Match(value))
             .Where(match => match.Success && match.Groups["class"].Value.Equals("AnimSet", StringComparison.OrdinalIgnoreCase))
@@ -177,7 +185,29 @@ public static partial class CharacterLooks
             if (socket is null) parts.TryAdd($"Part{parts.Count + 1}", mesh);
             else weapons.Add(new LookWeapon(name, mesh, socket, partAnimSet?.Package, partAnimSet?.Object) { BattleSocket = socket });
         }
-        return new ClassLook(name, Mesh(strings), parts, weapons) { AnimSets = animSets, Effects = LookEffects(strings) };
+        var attachments = new List<SkillActionNotify>();
+        for (var i = 0; i + 2 < strings.Count; i++)
+        {
+            if (!strings[i].Equals("CEFParticleData", StringComparison.OrdinalIgnoreCase)) continue;
+            var path = ObjectPath().Match(strings[i + 1]);
+            if (!path.Success || !path.Groups["class"].Value.Equals("ParticleSystem", StringComparison.OrdinalIgnoreCase)) continue;
+            var socket = strings[i + 2];
+            if (!SocketName().IsMatch(socket) || socket.StartsWith("CEF", StringComparison.OrdinalIgnoreCase) ||
+                socket.Equals("None", StringComparison.OrdinalIgnoreCase)) continue;
+            var system = $"{path.Groups["package"].Value}.{path.Groups["object"].Value}";
+            var effect = new SkillActionNotify("PlayParticleEffect", 0, 0, null, system, socket, []) { Attach = true };
+            if (tokens != null)
+            {
+                var start = tokens[i + 2].End;
+                var end = i + 3 < tokens.Count ? tokens[i + 3].Offset : data.Length;
+                effect = SkillActionReader.WithTransform(data[start..end], effect, 0);
+            }
+            attachments.Add(effect);
+        }
+        return new ClassLook(name, Mesh(strings), parts, weapons)
+        {
+            AnimSets = animSets, Effects = LookEffects(strings), Attachments = attachments
+        };
     }
 
     [GeneratedRegex(@"^[A-Za-z][A-Za-z0-9_]*$")]

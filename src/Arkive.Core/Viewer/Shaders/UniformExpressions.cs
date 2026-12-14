@@ -79,6 +79,7 @@ public sealed class UniformExpressionReader(Stream stream, IReadOnlyList<string>
                 case "clamp": return new UniformClamp(ReadExpression(), ReadExpression(), ReadExpression());
                 case "max": return new UniformMath(10, ReadExpression(), ReadExpression());
                 case "min": return new UniformMath(11, ReadExpression(), ReadExpression());
+                case "fmod": return new UniformMath(12, ReadExpression(), ReadExpression());
                 case "periodic": return new UniformUnary("periodic", ReadExpression());
                 case "abs": return new UniformUnary("abs", ReadExpression());
                 case "floor": return new UniformUnary("floor", ReadExpression());
@@ -130,7 +131,7 @@ public sealed class UniformExpressionReader(Stream stream, IReadOnlyList<string>
     private float ReadSingle() => BitConverter.Int32BitsToSingle(ReadInt32());
 }
 
-/// <summary>Evaluates uniform expressions with a material's parameter values (time is frozen at zero).</summary>
+/// <summary>Evaluates uniform expressions with a material's parameter values at the given time.</summary>
 public static class UniformExpressionEvaluator
 {
     public static float[] Evaluate(
@@ -175,6 +176,7 @@ public static class UniformExpressionEvaluator
                         5 => a[i] * b[i],
                         10 => Math.Max(a[i], b[i]),
                         11 => Math.Min(a[i], b[i]),
+                        12 => b[i] == 0 ? 0 : a[i] % b[i],
                         _ => a[i],
                     };
                 return result;

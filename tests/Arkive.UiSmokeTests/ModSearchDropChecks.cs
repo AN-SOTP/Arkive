@@ -24,6 +24,8 @@ internal static class ModSearchDropChecks
         Check(all.Length >= 3 && search.Text.Length == 0 && count.Text.Length == 0 && !clear.IsEnabled,
             $"The Mods list search did not start empty with every mod shown: mods={string.Join(", ", all)}, search={search.Text}.");
 
+        search.Text = ".arkive";
+        Check(Names(grid).Length == all.Length, "The Mods search did not include filenames.");
         search.Text = "SKY";
         Check(Names(grid).SequenceEqual(["UI pack - sky"]) && count.Text == $"Showing 1 of {all.Length:N0} mods." && clear.IsEnabled &&
               grid.SelectedItem is not null && Name(grid.SelectedItem) == "UI pack - sky",

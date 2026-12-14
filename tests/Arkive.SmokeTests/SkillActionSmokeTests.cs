@@ -1,3 +1,5 @@
+using Arkive.Core.Assets;
+using Arkive.Core.Particles;
 using Arkive.Core.Skills;
 
 namespace Arkive.SmokeTests;
@@ -7,6 +9,7 @@ internal static class SkillActionSmokeTests
     public static IReadOnlyList<SmokeTestCase> Cases { get; } =
     [
         new("reads a skill action's stages, effect timings, sockets and effect parameters", TestReader),
+        new("matches recorded trail templates by package, particle type and full object name", TestTrailTemplates),
         new("splits a skill action into the versions the preview offers", TestBranches),
     ];
 
@@ -38,6 +41,9 @@ internal static class SkillActionSmokeTests
         Text("None"); writer.Write(0);
         Text("Lifetime"); writer.Write(1); writer.Write(0.4f); Zeros(48);
         Text("None"); writer.Write(0);
+        Text("CEFActionNotify_Trails"); Zeros(16); writer.Write(.5f); writer.Write(.5f); writer.Write(.35f); Zeros(12);
+        Text("EFData_AnimNotify_Trails'MN_Sample_AnimNotify_Trails.Motion_1'");
+        Text("ParticleSystem'FX_Sample.Slash'"); Zeros(36);
         return stream.ToArray();
     }
 
@@ -47,7 +53,7 @@ internal static class SkillActionSmokeTests
         Assert(actions.Count == 1 && actions[0].Id == 49410 && actions[0].Name == "가디언즈 크래쉬", "the action's id or name was not read");
         var stage = actions[0].Stages.Single();
         Assert(stage.Name == "일반 상태" && Math.Abs(stage.Duration - 1.1f) < 1e-6 && stage.Rate == 1, "the stage's name or length was not read");
-        Assert(stage.Notifies.Count == 2 && stage.Notifies[0] is { Kind: "Anim", Asset: "SK_NotosCrash_01" },
+        Assert(stage.Notifies.Count == 3 && stage.Notifies[0] is { Kind: "Anim", Asset: "SK_NotosCrash_01" },
             "the animation notify was not read: " + string.Join(", ", stage.Notifies.Select(notify => $"{notify.Kind}:{notify.Asset}")));
         var effect = stage.Notifies[1];
         Assert(effect.IsParticle && Math.Abs(effect.Start - 0.22f) < 1e-6 && effect.Name == "Wing" &&
@@ -59,7 +65,32 @@ internal static class SkillActionSmokeTests
         Assert(effect.Offset is [10, 0, 5] && effect.Lift is [0, 0, 150] && effect.Rotation is [270, 0, 90] && effect.Scale is [1, 1, 2],
             "the effect's offset, height, turn or scale was not read: " +
             $"offset={Show(effect.Offset)} lift={Show(effect.Lift)} rotation={Show(effect.Rotation)} scale={Show(effect.Scale)}");
-        Assert(actions[0].ParticleSystems.SequenceEqual(["FX_PC_DDK_03.Par_S_DDK_NotosCrash_Wing_01"]), "the action's effects were not listed");
+        Assert(stage.Notifies[2] is { TrailTrack: "MN_Sample_AnimNotify_Trails.Motion_1", Asset: "FX_Sample.Slash",
+            Attach: true, Start: .5f, Duration: .35f, Socket: null }, "lost recorded trail motion or material");
+        Assert(actions[0].ParticleSystems.SequenceEqual(["FX_PC_DDK_03.Par_S_DDK_NotosCrash_Wing_01", "FX_Sample.Slash"]), "the action's effects were not listed");
+        var choices = SkillTrailIndex.ForSystem([
+            new("FX_Sample.Slash", "Hero.Side", "Hero", 2),
+            new("fx_sample.SLASH", "Hero.Up", "Hero", 1),
+            new("FX_Sample.Slash", "hero.side", "Hero", 3),
+            new("FX_Other.Slash", "Hero.Down", "Hero", 0),
+            new("FX_Sample.Slash_2", "Hero.Up2", "Hero", 0)
+        ], "fx_sample", "slash");
+        Assert(choices.Select(b => b.Track).SequenceEqual(["Hero.Up", "Hero.Side"]),
+            "standalone trails must match the whole package and system, without duplicate paths");
+    }
+
+    private static void TestTrailTemplates()
+    {
+        UnrealNameEntry[] names = [new(0, "FX_A", 0), new(1, "FX_B", 0), new(2, "Slash", 0), new(3, "ParticleSystem", 0)];
+        UnrealObjectImport Entry(int index, int owner, int name, int type = 3, int number = 0) =>
+            new(index, default, new(type, 0), owner, new(name, number));
+        UnrealObjectImport[] imports =
+        [
+            Entry(-1, 0, 0), Entry(-2, 0, 1), Entry(-3, -1, 2), Entry(-4, -2, 2), Entry(-5, -1, 2, 0),
+            Entry(-6, -1, 2, number: 1), Entry(-7, -7, 2), Entry(-8, int.MinValue, 2), Entry(-9, -3, 2)
+        ];
+        Assert(ParticleEffectModels.TrailTemplates(imports, names, "fx_a", "SLASH").SetEquals([-3, -9]),
+            "direct template resolution crossed package, class or numbered name boundaries, or followed a broken outer");
     }
 
     private static string Show(float[]? values) => values is null ? "none" : string.Join(",", values);
