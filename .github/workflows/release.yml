@@ -52,15 +52,31 @@ jobs:
       - name: Verify and build installer
         shell: pwsh
         run: ./eng/Build-Installer.ps1 -Version $env:ARKIVE_VERSION -IsccPath "$env:RUNNER_TEMP/inno/ISCC.exe"
-      - name: Create draft release
+      - name: Create draft release or refresh its installer
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          $tag = '${{ github.ref_name }}'
+          $installer = "./dist/releases/Arkive-Setup-$env:ARKIVE_VERSION-win-x64"
+          $files = @("$installer.exe", "$installer.sha256")
+          foreach ($file in $files) {
+            if (-not (Test-Path -LiteralPath $file -PathType Leaf)) { throw "Missing release file: $file" }
+          }
+          $releases = gh release list --limit 100 --json tagName,isDraft
+          if ($LASTEXITCODE -ne 0) { throw 'Could not check existing releases.' }
+          $existing = $releases | ConvertFrom-Json | Where-Object { $_.tagName -eq $tag }
+          if ($existing) {
+            if ($existing.isDraft -ne $true) { throw "Refusing to modify published release $tag." }
+            # Keep the draft's review link, title and any hand-edited notes.
+            gh release upload $tag @files --clobber
+            if ($LASTEXITCODE -ne 0) { throw "Could not refresh the installer for $tag." }
+            return
+          }
           # Notes written for the version (eng/release-notes/X.Y.Z.txt) are used when present.
           $notes = "eng/release-notes/$env:ARKIVE_VERSION.txt"
           if (-not (Test-Path -LiteralPath $notes)) {
             $notes = Join-Path $env:RUNNER_TEMP 'release-notes.txt'
             Set-Content -LiteralPath $notes -Encoding utf8 -Value "Draft for Arkive $env:ARKIVE_VERSION (public preview). Before publishing, replace these notes with a summary of changes and review the installer and its SHA-256 file. Publishing offers this update to every installed copy of Arkive."
           }
-          gh release create '${{ github.ref_name }}' ./dist/releases/*.exe ./dist/releases/*.sha256 --repo '${{ github.repository }}' --verify-tag --draft --title "Arkive $env:ARKIVE_VERSION" --notes-file $notes
+          gh release create $tag @files --verify-tag --draft --title "Arkive $env:ARKIVE_VERSION" --notes-file $notes

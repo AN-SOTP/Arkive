@@ -11,6 +11,7 @@ Arkive 0.9.2 improves boss animation playback, model and effect previews, and th
 
 ### Mods
 
+- Startup progress now appears only in the Mods banner. You can browse while files are checked without a separate “Starting Arkive” window.
 - Follow file verification progress and retry an incomplete check. Missing packages or an unavailable game folder no longer look like a successful check.
 - See when search or filters hide pending changes and use Show all to review them before applying. The library distinguishes fully overridden mods from partially active ones.
 
