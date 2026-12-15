@@ -18,9 +18,6 @@ namespace Arkive.App;
 /// </summary>
 public partial class MainWindow
 {
-    /// <summary>A remembered list was shown at launch, so the startup progress window is not needed.</summary>
-    private bool _readyFromMemory;
-
     /// <summary>The working-file index and remembered list are saved (not in a measuring run without --save-caches).</summary>
     private bool _saveLaunchCaches;
 

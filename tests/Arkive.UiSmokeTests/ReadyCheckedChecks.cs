@@ -13,6 +13,8 @@ using static Program;
 internal static class ReadyCheckedChecks
 {
     private const BindingFlags Private = BindingFlags.Instance | BindingFlags.NonPublic;
+    private static readonly PropertyInfo CheckDelay = typeof(MainWindow).GetProperty("ModsCheckDelayForTests",
+        BindingFlags.Static | BindingFlags.NonPublic)!;
 
     /// <summary>The game database the window has loaded, or null.</summary>
     public static object? GameDatabase(MainWindow window) =>
@@ -24,14 +26,34 @@ internal static class ReadyCheckedChecks
     public static Task UntilCheckedAsync(MainWindow window) =>
         UntilAsync(() => !Checking(window), () => "Launch did not finish checking the mods.", TimeSpan.FromSeconds(60));
 
+    public static async Task VerifyFirstLaunchAsync(MainWindow window)
+    {
+        CheckDelay.SetValue(null, TimeSpan.FromSeconds(3));
+        try
+        {
+            window.Show();
+            var stage = Control<TextBlock>(window, "ModCheckTitle");
+            await UntilAsync(() => stage.Text.Contains("2 of 5"), () => "First launch did not reach the working file check.");
+            await Task.Delay(1800); // The former startup window appeared after 1.5 seconds.
+            Check(Checking(window) && stage.IsVisible && stage.Text.Contains("working files") &&
+                  !window.OwnedWindows.OfType<Window>().Any(w => w.IsVisible),
+                "A slow first launch should show progress only in the Mods banner.");
+            await UntilCheckedAsync(window);
+            Console.WriteLine("PASS: slow first launch shows mod progress inline without a separate window");
+        }
+        finally
+        {
+            CheckDelay.SetValue(null, TimeSpan.Zero);
+        }
+    }
+
     public static async Task VerifyAsync(string root, Func<string, MainWindow> create, string? screenshotDirectory)
     {
         var remembered = Path.Combine(root, "cache", "mods-list-state.json");
         // The window just closed remembered its last verified list (written in the background after each refresh).
         await UntilAsync(() => File.Exists(remembered), () => "No Mods list was remembered for the next launch.");
         await Task.Delay(500);
-        var delay = typeof(MainWindow).GetProperty("ModsCheckDelayForTests", BindingFlags.Static | BindingFlags.NonPublic)!;
-        delay.SetValue(null, TimeSpan.FromSeconds(6));
+        CheckDelay.SetValue(null, TimeSpan.FromSeconds(6));
         MainWindow? window = null;
         try
         {
@@ -149,7 +171,7 @@ internal static class ReadyCheckedChecks
         }
         finally
         {
-            delay.SetValue(null, TimeSpan.Zero);
+            CheckDelay.SetValue(null, TimeSpan.Zero);
             if (window is not null)
             {
                 window.Close();

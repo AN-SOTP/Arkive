@@ -83,8 +83,7 @@ internal static class Program
     {
         CreateLibraryFixture(root);
         var window = CreateWindow(root);
-        window.Show();
-        await ReadyCheckedChecks.UntilCheckedAsync(window);
+        await ReadyCheckedChecks.VerifyFirstLaunchAsync(window);
         var tabs = Control<TabControl>(window, "MainTabControl");
         Check(tabs.SelectedItem == Control<TabItem>(window, "ModifiedUpksTab"), "Mods was not the initial destination.");
         // The game database is not loaded at launch: the Asset Library loads it when first shown, then runs its restored search.

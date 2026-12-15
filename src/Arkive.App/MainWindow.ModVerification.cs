@@ -34,7 +34,6 @@ public partial class MainWindow
             _ => (5, "Reviewing changes and conflicts"),
         };
         var title = $"{(background ? "Background check  ·  " : string.Empty)}Step {step} of 5  ·  {label}…";
-        if (_modsChecking) ReportStartup(title);
         ShowModCheckBanner(title, incomplete: false);
         ModLibraryCheckingText.Text = _modsChecking
             ? "You can browse now. Editing and Apply are paused until the initial file checks finish."
@@ -53,7 +52,6 @@ public partial class MainWindow
             if (count.Completed <= shown || !stillChecking()) return;
             shown = count.Completed;
             ModCheckTitle.Text = $"{title}  {shown:N0} / {count.Total:N0}";
-            if (_modsChecking) ReportStartup(ModCheckTitle.Text);
         });
     }
 

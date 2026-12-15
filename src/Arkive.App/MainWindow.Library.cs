@@ -31,42 +31,6 @@ public partial class MainWindow : Window
     private string FileHashCachePath => Path.Combine(_projectRoot, "cache", "file-hashes.json");
     private string OutsideChangeCachePath => Path.Combine(_projectRoot, "cache", "outside-changes.json");
 
-    private StartupProgressWindow? _startupWindow;
-    private (string Text, bool Done) _startupMods = ("Loading your working files…", false);
-    private (string Text, bool Done) _startupDatabase = ("Waiting for the mods…", false);
-    private bool _startupFinished;
-
-    /// <summary>Updates the startup window's lines (kept for when it appears).</summary>
-    private void ReportStartup(string? mods = null, bool modsDone = false, string? database = null, bool databaseDone = false)
-    {
-        if (mods is not null) _startupMods = (mods, modsDone);
-        if (database is not null) _startupDatabase = (database, databaseDone);
-        _startupWindow?.ShowMods(_startupMods.Text, _startupMods.Done);
-        _startupWindow?.ShowDatabase(_startupDatabase.Text, _startupDatabase.Done);
-    }
-
-    /// <summary>
-    /// Shows the startup window only when loading takes long enough to notice, and never once the remembered Mods list
-    /// is on screen.
-    /// </summary>
-    private async Task ShowStartupWindowWhenSlowAsync()
-    {
-        await Task.Delay(TimeSpan.FromSeconds(1.5));
-        if (_startupFinished || _readyFromMemory || !IsVisible || WindowState == WindowState.Minimized) return;
-        _startupWindow = new StartupProgressWindow { Owner = this, ShowActivated = false };
-        _startupWindow.Closed += (_, _) => _startupWindow = null;
-        ReportStartup();
-        _startupWindow.Show();
-    }
-
-    /// <summary>Logs the end of loading; "Startup loading took" now means the mods have been checked.</summary>
-    private void FinishStartup(Stopwatch watch)
-    {
-        _startupFinished = true;
-        _startupWindow?.Close();
-        Log($"Startup loading took {watch.Elapsed.TotalSeconds:N1}s.");
-    }
-
     private async void MainWindow_Loaded(object sender, RoutedEventArgs e) => await RunStartupAsync();
 
     // Work loading the game database starts and leaves running (see RestoredBackgroundWork).
@@ -85,8 +49,8 @@ public partial class MainWindow : Window
     /// through <paramref name="steps"/>: Ready (the remembered Mods list shown), then Checked (see
     /// MainWindow.ReadyChecked). The game database is not loaded here: the pages that use it load it when first shown
     /// (see MainWindow.Databases). A measuring run (<see cref="StartupMeasurement.Current"/>) runs every loading step in
-    /// the same order but skips what writes user state or only matters on screen: the update offer, the startup
-    /// progress window, the clean-up jobs, settings and cache saves (unless --save-caches), the package-build trim, the
+    /// the same order but skips what writes user state or only matters on screen: the update offer, the
+    /// clean-up jobs, settings and cache saves (unless --save-caches), the package-build trim, the
     /// game-update notice, importing mod files passed on the command line, and the background pass (unless
     /// --wait-background, which runs and times it).
     /// </summary>
@@ -97,7 +61,6 @@ public partial class MainWindow : Window
         var measuring = measurement is not null;
         // A newer Arkive is offered before anything loads, so installing it does not wait for the mods.
         if (!measuring && _restoredSettings.CheckForUpdatesOnStartup && await OfferApplicationUpdateAtStartupAsync()) return;
-        if (!measuring) _ = ShowStartupWindowWhenSlowAsync();
         steps ??= new StartupSteps(Dispatcher);
         steps.Log = Log;
         _saveLaunchCaches = measurement is null || measurement.SaveCaches;
@@ -168,19 +131,15 @@ public partial class MainWindow : Window
         // Launch waits only for what the Mods tab shows. The advanced views (exports, baselines, meshes, materials,
         // package projects, mod sets, mesh packages, the game update check, the conflict audit) read theirs when
         // first opened; see MainWindow.ViewLoading.
+        bool readyFromMemory;
         ShowModCheckStage(ModCheckStage.Library);
         try
         {
-            ReportStartup(database: "Loaded when a page needs it.", databaseDone: true);
             await steps.RunAsync("library", InitializeArkiveModLibraryAsync);
             // Ready: the list as Arkive last verified it, while the mods are checked again.
-            _readyFromMemory = await steps.RunAsync("remembered-list", ShowRememberedModListAsync,
+            readyFromMemory = await steps.RunAsync("remembered-list", ShowRememberedModListAsync,
                 shown => shown ? "shown" : "none usable");
-            if (_readyFromMemory)
-            {
-                _startupWindow?.Close();
-                ReachLaunchMoment("ready", steps, startup, "remembered list");
-            }
+            if (readyFromMemory) ReachLaunchMoment("ready", steps, startup, "remembered list");
             ShowModCheckStage(ModCheckStage.WorkingFiles);
             await steps.RunAsync("mods-list", CheckModsAsync);
         }
@@ -189,18 +148,15 @@ public partial class MainWindow : Window
             FinishModsCheck();
         }
         // Without a remembered list the verified one is the first shown.
-        if (!_readyFromMemory) ReachLaunchMoment("ready", steps, startup, "verified list");
+        if (!readyFromMemory) ReachLaunchMoment("ready", steps, startup, "verified list");
         ReachLaunchMoment("checked", steps, startup);
-        ReportStartup(_modCheckIssue is not null ? "Check incomplete · " + _modCheckIssue :
-            $"{_arkiveModLibraryManifest.Mods.Count:N0} mod(s), " +
-                      $"{_arkiveModLibraryManifest.Mods.Count(mod => mod.Enabled):N0} enabled.", modsDone: true);
         Log($"Startup mods loaded in {startup.Elapsed.TotalSeconds:N1}s.");
 
         if (!measuring)
             await steps.RunAsync("preview-cache-cleanup", () => CleanupGuidedPreviewCacheAsync(TimeSpan.FromHours(12), interactive: false));
         else steps.Skip("preview-cache-cleanup", "measuring run: clean-up jobs delete files");
 
-        FinishStartup(startup);
+        Log($"Startup loading took {startup.Elapsed.TotalSeconds:N1}s.");
         Log(
             $"Workspace restoration completed: root={_libraryRootPath ?? "none"}, " +
             $"metadataLoaded={_gameMetadataIndex is not null}, tab={MainTabControl.SelectedIndex}.");
