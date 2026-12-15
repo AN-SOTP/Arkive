@@ -6,6 +6,7 @@ Arkive 0.9.2 improves boss animation playback, model and effect previews, and th
 - Equipment and body parts follow timed visibility changes, including when scrubbing backwards. Mordum switches between unarmed, single and paired hammer poses. Other supported equipment changes include Thaemine’s stance switches and Aegir’s arm attachment.
 - Restored masked geometry such as Mordum’s head and corrected armour and wings that were being attached to nonexistent sockets.
 - Corrected stray spear effects caused by particle rotation settings. Recognised editor labels such as “Additive Basic” are filtered out of both new and cached previews.
+- Detailed effect meshes have a separate geometry allowance. If one attack needs WebGL fallback, the next attack retries Direct3D 11 unless you switched it off.
 
 ### Mods
 

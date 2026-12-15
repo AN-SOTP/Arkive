@@ -23,7 +23,8 @@ export function captureFrame(viewer, player, live = false, scene = null) {
   const groups = [], meshes = [];
   const center = camera.position.clone();
   const geometryIds = new Map();
-  let budget = 600000, omitted = 0, needsColour = false;
+  // Static geometry is shared across instances and frames; it must not consume the simulation allowance.
+  let meshWords = 2_400_000, budget = 600000, omitted = 0, needsColour = false;
   for (const { effect } of player.effects) {
     for (const e of effect.drawEmitters ?? effect.emitters) {
       const offset = live && e.distortion;
@@ -50,7 +51,7 @@ export function captureFrame(viewer, player, live = false, scene = null) {
           const indices = e.geometry.index?.array;
           const stride = arkUv2 || arkUv3 ? 24 : 20;
           const size = position.count * stride + (indices?.length ?? 0);
-          if (size + n * 20 > budget) { omitted++; continue; }
+          if (size > meshWords || indices?.length > 120000) { omitted++; continue; }
           let packed = geometryCache.get(key);
           if (!packed) {
             const vertices = [];
@@ -73,7 +74,7 @@ export function captureFrame(viewer, player, live = false, scene = null) {
           }
           geometryIds.set(key, meshes.length);
           meshes.push(packed);
-          budget -= size;
+          meshWords -= size;
         }
         meshIndex = geometryIds.get(key);
       }

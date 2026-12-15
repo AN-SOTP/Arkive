@@ -331,6 +331,20 @@ overlap.dispose();
   assert.deepEqual([...new Int32Array(wire, 38 * 4, 2)], [3, 0]);
   assert.equal(writeFrame(wire, packet, new Map()), initial);
   const extended = new THREE.PlaneGeometry(1, 1);
+  const mirror = new THREE.PlaneGeometry(1, 1, 220, 220);
+  mirror.setIndex([0, 1, 2]);
+  meshes.loadedMeshes.set('b', { geometry: mirror });
+  const detailed = new ParticleEffect({ root, parent, assets: meshes, model: { emitters: [slab(12, 0, 'other')] } });
+  detailed.update(.1);
+  detailed.write();
+  const captureMirror = () => captureFrame({ camera: nativeCamera, renderer: { domElement: { width: 4 } } },
+    { time: .1, effects: [{ effect: detailed }] }, true, {});
+  const large = captureMirror();
+  assert.equal(large.omitted, 0);
+  assert.ok(large.meshes[0].vertices.length > 600000);
+  assert.ok(writeFrame(new ArrayBuffer(5 * 1024 * 1024), { ...packet, meshes: large.meshes, groups: large.groups }) > 2400000);
+  detailed.dispose();
+  mirror.dispose();
   extended.setAttribute('uv3', extended.attributes.uv.clone());
   meshes.meshes.extra = 'c';
   meshes.loadedMeshes.set('c', { geometry: extended });
@@ -1451,6 +1465,14 @@ playback.stop();
   assert.equal(shown, before + 3);
   assert.equal(released.at(-1), shared);
   assert.match(button.title, /Unexpected frame order/);
+  assert.equal(playback.enabled, false);
+  playback.switchAttack();
+  assert.equal(playback.enabled, true);
+  playback.start();
+  assert.equal(messages.at(-1).type, 'nativeStart');
+  toggle();
+  playback.switchAttack();
+  assert.equal(playback.enabled, false);
   playback.stop();
 }
 {

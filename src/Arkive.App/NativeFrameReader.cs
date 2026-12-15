@@ -57,7 +57,7 @@ internal ref struct NativeFrameReader(ReadOnlySpan<byte> data)
         var shaders = new (string Material, string Factory)[hints ? Count(128) : 0];
         for (int i = 0; i < shaders.Length; i++) shaders[i] = (Name(), Name());
         var meshes = new NativeParticleMesh[Count(1024)];
-        int remaining = 600000;
+        int remaining = 2_400_000;
         for (int i = 0; i < meshes.Length; i++)
         {
             int prior = reuse ? Count(previous.Length) : 0;

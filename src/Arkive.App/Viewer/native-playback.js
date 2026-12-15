@@ -42,6 +42,7 @@ export function createEffectPreview(button, host, viewerWindow) {
 export function createNativePlayback(button, status, post, ready, viewerWindow, onDisabled, onArenaFrame, effectsOnly = false) {
   const host = window.chrome?.webview;
   let enabled = button.hasAttribute?.('data-default') ?? false, session = 0, serial = 0, buffer, canvas, timer, last;
+  let preferred = enabled;
   let slotBytes, nextSlot = 0, slots = 1;
   const pending = [];
   const images = [];
@@ -99,7 +100,7 @@ export function createNativePlayback(button, status, post, ready, viewerWindow, 
     post({ type: 'nativeStart', session });
   }
   button.addEventListener('click', () => {
-    enabled = !enabled;
+    preferred = enabled = !enabled;
     stop();
     start();
   });
@@ -278,10 +279,13 @@ export function createNativePlayback(button, status, post, ready, viewerWindow, 
       return !!canvas && !canvas.hidden;
     } catch (error) { stop(error.message); return false; }
   }
-  return { render, capture, show, start, stop, clear, enable: () => { enabled = true; stop(); start(); },
+  return { render, capture, show, start, stop, clear, enable: () => { preferred = enabled = true; stop(); start(); },
     get enabled() { return enabled; },
     get awaiting() { return !!session && !buffer; },
     refresh: () => { if (programs) viewerWindow()?.arkiveSkills?.external?.setSimulation(programs, true); },
     get preparing() { return !!session && (!buffer || pending.some(frame => frame.upload)); },
-    switchAttack: () => stop(null, true) };
+    switchAttack() {
+      enabled = preferred;
+      stop(null, true);
+    } };
 }

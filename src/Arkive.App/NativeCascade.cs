@@ -152,7 +152,7 @@ internal sealed partial class NativeCascade
         var view = NativeParticleFrame.Matrix(frame.View);
         List<float>? lights = null;
         int count = 0;
-        int budget = 600000 - frame.Meshes.Sum(m => m.Vertices.Length + m.Indices.Length);
+        int budget = 600000;
         for (int i = 0; i < groups.Length; i++)
         {
             var group = groups[i];
