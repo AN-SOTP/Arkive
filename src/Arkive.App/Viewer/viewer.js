@@ -1355,7 +1355,7 @@ function animationBones(includeAttached = false) {
   const visit = (object, inAttached) => {
     const here = inAttached || !!object.userData.attached;
     if (object.isBone && (!here || includeAttached)) {
-      const name = object.name.replace(/__ARKIVE_\d+$/, '');
+      const name = object.name.replace(/__ARKIVE_\d+$/, '').toLowerCase();
       if (!byName.has(name)) byName.set(name, []);
       byName.get(name).push(object);
     }
@@ -1485,7 +1485,7 @@ async function playAnimation(file) {
   const clip = parseClip(await (await fetch(animation.base + file)).arrayBuffer(), info);
   rememberRestPose();
   const byName = animationBones();
-  clip.bones = (animation.bones ?? []).map((name) => byName.get(name) ?? null);
+  clip.bones = (animation.bones ?? []).map((name) => byName.get(name.toLowerCase()) ?? null);
   animation.clip = clip;
   animation.time = 0;
   $('animationStatus').textContent = `${info.frames} frames · ${(info.frames / (info.rate || 30)).toFixed(1)} s`;
@@ -1558,7 +1558,9 @@ async function loadSkillClip(baseUrl, bones, info) {
   const clip = parseClip(await (await fetch(baseUrl + info.file)).arrayBuffer(), info);
   rememberRestPose();
   const byName = animationBones();
-  clip.bones = bones.map((name) => byName.get(name) ?? null);
+  clip.bones = bones.map((name) => byName.get(name.toLowerCase()) ?? null);
+  const bound = clip.bones.filter(Boolean).length;
+  if (!bound || (bound === 1 && byName.size > 1 && bones.length > 1)) return null;
   return clip;
 }
 
@@ -1572,7 +1574,7 @@ async function loadPartClip(baseUrl, bones, info, part) {
     if (!object.isBone) return;
     marked ||= !object.userData.ownRest;
     object.userData.ownRest = true;
-    byName.set(object.name.replace(/__ARKIVE_\d+$/, ''), [object]);
+    byName.set(object.name.replace(/__ARKIVE_\d+$/, '').toLowerCase(), [object]);
   });
   // The corrections are worked out again so the part's bones get their own.
   if (marked) {
@@ -1580,7 +1582,7 @@ async function loadPartClip(baseUrl, bones, info, part) {
     animation.rest = null;
   }
   rememberRestPose();
-  clip.bones = bones.map((name) => byName.get(name) ?? null);
+  clip.bones = bones.map((name) => byName.get(name.toLowerCase()) ?? null);
   return clip;
 }
 

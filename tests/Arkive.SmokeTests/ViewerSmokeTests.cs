@@ -1,4 +1,5 @@
 using Arkive.Core.Viewer;
+using Arkive.Core.Skills;
 using Arkive.Core.Viewer.Shaders;
 
 namespace Arkive.SmokeTests;
@@ -21,7 +22,37 @@ internal static class ViewerSmokeTests
         new("reads texture sampling settings from cooked properties", TestTextureProbe),
         new("keys and trims the model viewer cache", TestViewerCache),
         new("rebuilds a viewer scene when any package it read changes", TestPackageStamps),
+        new("binds boss and NPC skill stages to the right form and skeleton across packages", TestSkillAnimations),
     ];
+
+    private static void TestSkillAnimations()
+    {
+        var look = new ClassLook("form", new("base", "body"), new Dictionary<string, LookMesh>(),
+            [new("form", new("part", "prop"), "slot", "part", "PROP_ANI")])
+        {
+            AnimSets = [new("base", "base_ani"), new("part", "prop_ani")],
+        };
+        var sources = SkillAnimationResolver.Candidates(look, "FORM",
+            [new("base", "base_ani"), new("part", "prop_ani"), new("alternate", "form_ani")]).ToArray();
+        Assert(sources.Select(s => s.Name).SequenceEqual(["form_ani", "base_ani", "prop_ani"]),
+            "The socketed set was treated as a body or the selected action's form lost priority.");
+        var variant = look with { AnimSets = [new("phase", "phase_evt2_ani")] };
+        Assert(SkillAnimationResolver.Candidates(variant, "shared",
+                   [new("base", "base_ani"), new("phase", "phase_evt2_ani"), new("phase", "phase_ani")]).First().Name == "phase_ani",
+            "A shared mesh or cinematic set overrode the look's own combat animations.");
+        var resolver = new SkillAnimationResolver(["root", "hips", "spine", "head"], ["Swing", "Hit", "HIT", "Absent"]);
+        static ModelViewerAnimation Clip(string name, int frames = 20) => new(name, "Other", frames, 30, "0000.bin");
+        Assert(!resolver.Include(new("prop", "a", ["root", "handle", "tip"], [Clip("Swing"), Clip("Hit")])),
+            "A matching name and a shared root cannot animate the body.");
+        Assert(resolver.Include(new("form", "b", ["ROOT", "Hips", "Spine"], [Clip("SWING"), Clip("hit", 0)])) &&
+               resolver.Missing.SetEquals(["Hit", "Absent"]), "The resolver did not verify the actual form clips.");
+        resolver.Include(new("base", "c", ["root", "head", "spine", "hips"], [Clip("Swing"), Clip("hit"), Clip("Idle")]));
+        Assert(resolver.Sets.Count == 2 && resolver.Sets[0].Animations.Single().Name == "SWING" &&
+               resolver.Sets[1].Animations.Single().Name == "hit" && resolver.Missing.SetEquals(["Absent"]),
+            "A fallback lost a clip, changed an earlier stage, or hid missing data.");
+        Assert(resolver.Include(new(sources[2].Name, "d", ["root", "hips", "spine"], [Clip("Absent")])) &&
+               resolver.Missing.Count == 0, "A socketed part may share the body's animation set.");
+    }
 
     private static void TestPropertyTree()
     {
@@ -91,6 +122,14 @@ internal static class ViewerSmokeTests
             bIsMasked = true
             BlendMode = BLEND_Masked (1)
             OpacityMaskClipValue = 0.001
+            CollectedTextureParameters[1] =
+            {
+                CollectedTextureParameters[0] =
+                {
+                    Texture = Texture2D'tex.variation'
+                    Name = texture_mask_variation
+                }
+            }
             ReferencedTextures[1] =
             {
                 ReferencedTextures[0] = Texture2D'tex.diffuse'
@@ -98,6 +137,10 @@ internal static class ViewerSmokeTests
             """);
         var materials = MaterialInstanceDescriptionReader.ReadExportFolder(root);
         var leaf = materials[MaterialInstanceDescriptionReader.Key("MaterialInstanceConstant", "leaf_mi")];
+        Assert(leaf.Vectors["mask_variation_visible"] is [1, 1, 1, 1], "an intact part inherited a disabled visibility mask");
+        var sprite = Arkive.Core.Particles.ParticleMaterialInfo.Read(["FX_E_AdBa.png", "fx_e_trli.png", "flare.png"], "flare");
+        Assert(sprite.TexturePath == "flare.png" && Arkive.Core.Particles.ParticleMaterialInfo.IsEditorLabel("FX_E_AdSi"),
+            "a master material's label was used as the sprite");
         Assert(leaf.ParentChain.SequenceEqual(["hair_msk", "hair_msk"]) && leaf.RootMaterial == "hair_msk",
             "a master instance and its same-named base material were not both followed");
         Assert(leaf.Vectors["haircolor"].SequenceEqual([0.25f, 0.5f, 0.75f, 1f]) && leaf.Scalars["power"] == 2,

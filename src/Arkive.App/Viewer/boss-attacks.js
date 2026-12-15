@@ -1119,6 +1119,8 @@ function draw() {
   const step = state.path.find((item) => time >= item.start && time < item.end) ?? state.path.at(-1);
   $('mapNote').textContent = state.attack ? [
     step ? `${step.stage.anim ?? step.stage.name}` : '',
+    state.mode === '3d' && view3d.ready === view3d.wanted &&
+      viewerWindow()?.arkiveSkills?.player.missing?.has(step?.stage.anim?.toLowerCase()) ? 'Animation unavailable' : '',
     activeCue?.kind === 'counter' ? 'COUNTER WINDOW' : '',
     activeCue?.guard ? 'JUST GUARD' : '',
     stagger ? 'STAGGER CHECK' : '',

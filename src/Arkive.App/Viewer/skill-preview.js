@@ -21,7 +21,7 @@ export function createSkillPreview(context) {
   const panel = $('tab-skills');
   const ui = { offer: null, loadingOffer: false, classFile: '', skill: 0, branch: 0, effectSet: DEFAULT_SET, progress: null, ground: true };
   const assets = new EffectAssets();
-  const player = { data: null, clips: new Map(), time: 0, playing: false, speed: 1, loop: true, effects: [], fired: new Set(), last: 0, stages: [], weapons: [],
+  const player = { data: null, clips: new Map(), time: 0, playing: false, speed: 1, loop: true, effects: [], fired: new Set(), last: 0, stages: [], weapons: [], bodyParts: [],
     warm: null, frames: 0, sets: [], ground: null, revision: 0 };
   let settled;
   assets.onGeometry = () => { player.revision++; requestRender(); };
@@ -186,6 +186,7 @@ export function createSkillPreview(context) {
     }
     const matches = new Map();
     for (const weapon of player.weapons) {
+      if (!weapon.root.visible) continue;
       const socket = weapon.sockets?.find((item) => item.name.toLowerCase() === lower);
       const bone = socket ? bonesIn(weapon.root, true).get(socket.bone.toLowerCase()) : null;
       const mount = weapon.socket.toLowerCase();
@@ -201,8 +202,13 @@ export function createSkillPreview(context) {
   // look uses in several sockets is in the scene once per socket). They stay there for the model's later skills.
   function attachWeapons(weapons) {
     player.weapons = [];
+    player.bodyParts = [];
     const root = model();
     if (!root) return;
+    for (const { part, partIndex } of player.data.bodyParts ?? []) {
+      const piece = root.children.find(child => child.userData.partName?.toLowerCase() === part.toLowerCase());
+      if (piece) player.bodyParts.push({ root: piece, partIndex });
+    }
     if (root.userData.skillWeapons) {
       player.weapons = root.userData.skillWeapons;
       return;
@@ -219,7 +225,9 @@ export function createSkillPreview(context) {
       part.position.copy(holder.socket ? socketOffset(holder.socket) : new THREE.Vector3());
       part.quaternion.copy(holder.socket ? rotator(holder.socket.rotation, 65536) : new THREE.Quaternion());
       part.scale.setScalar(1);
-      player.weapons.push({ ...weapon, root: part, clips: new Map() });
+      const animatedArm = weapon.partIndex >= 0 && weapon.animations?.list?.length &&
+        /^wp_\d+$/i.test(weapon.socket) && /[-_]forearm(?:__ARKIVE_\d+)?$/i.test(holder.bone.name);
+      player.weapons.push({ ...weapon, animatedArm, root: part, clips: new Map() });
     }
     root.userData.skillWeapons = player.weapons;
     requestRender();
@@ -301,6 +309,7 @@ export function createSkillPreview(context) {
     player.data = data;
     const key = player.pendingKey;
     player.loadedKey = null;
+    player.missing = null;
     player.motion = null;
     player.origin = null;
     attachWeapons(data.weapons);
@@ -322,15 +331,18 @@ export function createSkillPreview(context) {
     if (!player.sets.includes(ui.effectSet)) ui.effectSet = DEFAULT_SET;
     renderTimeline();
     player.clips.clear();
-    const list = data.animations.list;
+    const sources = Array.isArray(data.animations) ? data.animations : [data.animations];
     const wanted = [...new Set(player.stages.map((stage) => stage.anim).filter(Boolean))];
     for (const [index, anim] of wanted.entries()) {
       progress(`Loading ${data.name}'s animations (${index + 1} of ${wanted.length})…`, 0.95 + 0.05 * index / wanted.length);
-      const info = list.find((item) => item.name.toLowerCase() === anim.toLowerCase());
-      if (info) {
-        const clip = await animation.load(data.animations.baseUrl, data.animations.bones, info);
+      for (const source of sources) {
+        const info = source.list.find((item) => item.name.toLowerCase() === anim.toLowerCase());
+        if (!info) continue;
+        const clip = await animation.load(source.baseUrl, source.bones, info);
         if (player.data !== data) return;
+        if (!clip) continue;
         player.clips.set(anim, clip);
+        break;
       }
     }
     // A part with animations of its own (a boss's coffin) plays the one named like its owner's.
@@ -346,6 +358,19 @@ export function createSkillPreview(context) {
       }
     }
     if (player.data !== data) return;
+    const stances = data.stances ?? [];
+    const poses = stances.length ? new Map(player.clips) : player.clips;
+    for (const { anim } of stances) {
+      if (poses.has(anim)) continue;
+      for (const source of sources) {
+        const info = source.list.find(item => item.name.toLowerCase() === anim.toLowerCase());
+        if (!info) continue;
+        const clip = await animation.load(source.baseUrl, source.bones, info);
+        if (player.data !== data) return;
+        if (clip) { poses.set(anim, clip); break; }
+      }
+    }
+    resolvePartVisibility(player.stages, player.weapons, poses, stances, data.equipment);
     computeMotion();
     const launchFrames = new Map();
     for (const stage of player.stages) for (const { projectile } of stage.notifies) {
@@ -356,9 +381,10 @@ export function createSkillPreview(context) {
     }
     // The areas stand where the monster is when each appears, which is known now that its animations are.
     if (external.on ? player.groundSource : true) buildGround(external.on ? player.groundSource : undefined);
-    const missing = player.stages.filter((stage) => stage.anim && !player.clips.has(stage.anim)).length;
+    const missing = wanted.filter(anim => !player.clips.has(anim));
+    player.missing = new Set(missing.map(name => name.toLowerCase()));
     status(`${data.name}${data.branch && data.branch !== 'Default' ? ` (${data.branch})` : ''}: ${player.stages.length} stage(s), ` +
-      `${player.stages.reduce((n, s) => n + s.notifies.length, 0)} effect(s)${missing ? `, ${missing} animation(s) not found` : ''}.`);
+      `${player.stages.reduce((n, s) => n + s.notifies.length, 0)} effect(s)${missing.length ? `, ${missing.length} animation(s) not found: ${missing.join(', ')}` : ''}.`);
     player.loadedKey = key;
     replay();
   }
@@ -633,14 +659,15 @@ export function createSkillPreview(context) {
     placeModel(null);
     flash.w = 0;
     for (const weapon of player.weapons) weapon.root.visible = true;
+    for (const part of player.bodyParts) part.root.visible = true;
     animation.end();
     requestRender();
     render();
   }
 
-  // The parts with animations of their own play the one named like the stage's. A part whose bone the body's
-  // animation has put away is not drawn.
+
   function poseWeapons(stage, local) {
+    for (const part of player.bodyParts) part.root.visible = !hiddenPart(stage, local, part.partIndex);
     for (const weapon of player.weapons) {
       const clip = stage.anim ? weapon.clips?.get(stage.anim) : null;
       if (clip) animation.posePart(clip, clipTime(stage, clip, local));
@@ -648,7 +675,9 @@ export function createSkillPreview(context) {
       const replaced = (player.data?.replacesHandWeapons && /^wp_\d+$/i.test(weapon.socket)) ||
         (player.data?.unarmed && (/^wp_[12]$/i.test(weapon.socket) ||
           (/^wp_3$/i.test(weapon.socket) && weapon.sockets?.some(s => /^startcontrol1$/i.test(s.name)))));
-      weapon.root.visible = !replaced && !(bone?.isBone && animation.parked?.(bone));
+      const inactiveArm = weapon.animatedArm && stage.anim && !clip?.tracks?.some(t => t.rotations > 1 || t.positions > 1);
+      weapon.root.visible = !replaced && !inactiveArm && !hiddenPart(stage, local, weapon.partIndex) &&
+        !(bone?.isBone && animation.parked?.(bone));
     }
   }
 
@@ -810,6 +839,64 @@ export function createSkillPreview(context) {
       }
     },
   };
+}
+
+function hiddenPart(stage, local, index) {
+  if (!(index >= 0)) return false;
+  if (!stage.visibility?.length) return stage.initialHidden?.includes(index) ?? false;
+  const time = Math.min(local, Math.max(0, (stage.visibilityEnd ?? stage.duration) - 0.0001));
+  let hidden = stage.initialHidden?.includes(index) ?? false;
+  let explicit = false;
+  for (const cue of stage.visibility) {
+    if (time < cue.start) break;
+    if (cue.duration > 0 && time >= cue.start + cue.duration) continue;
+    if (!explicit && cue.hide) {
+      hidden = false;
+      explicit = true;
+    }
+    if (cue.parts.includes(-1) || cue.parts.includes(index)) hidden = cue.hide;
+  }
+  return hidden;
+}
+
+export function resolvePartVisibility(stages, weapons, clips, stances, equipment) {
+  const mounts = [...new Set(weapons.filter(w => w.partIndex >= 0).map(w => w.root.parent))];
+  if (!mounts.length) return;
+  function grip(clip) {
+    if (!clip?.tracks) return null;
+    const tracks = mounts.map(bone => clip.tracks[clip.bones.findIndex(group => group?.includes(bone))]);
+    return tracks.every(Boolean) ? tracks.flatMap(t => Array.from(t.position.slice(0, 3))) : null;
+  }
+  const references = stances.map(s => ({ ...s, grip: grip(clips.get(s.anim)) })).filter(s => s.grip);
+  const alternate = references.length > 1 && mounts.length < weapons.length;
+  const idle = references.find(s => /^idle_battle_/i.test(s.anim));
+  let previous;
+  for (const stage of stages) {
+    const pose = grip(clips.get(stage.anim));
+    const matches = pose && references.filter(s => s.grip.every((value, i) => Math.abs(value - pose[i]) < .001));
+    const match = matches?.length && matches.every(s => s.hidden.join() === matches[0].hidden.join()) ? matches[0] : null;
+    const cues = stage.visibility ?? [];
+    // A few actions repeat the idle's hidden list with the opposite flag. Require a matching
+    // grip on every mount and an identical list before treating that lone flag as inverted.
+    if (match && cues.length === 1 && !cues[0].hide && cues[0].start === 0 &&
+        [...cues[0].parts].sort((a, b) => a - b).join() === match.hidden.join()) {
+      stage.visibility = [{ ...cues[0], hide: true }];
+    }
+    const stance = equipment && /^(?:att|idle|move|turn)_(battle|status\d+)_/i.exec(stage.anim)?.[1].toLowerCase();
+    const inferred = stance && !cues.length ? equipment[stance] : null;
+    stage.initialHidden = match?.hidden ?? inferred ?? (alternate ? previous ?? (stage.anim ? idle?.hidden : null) : null);
+    if (alternate && (stage.initialHidden || cues.length)) {
+      if (cues.length) stage.visibilityEnd = Math.min(stage.duration,
+        Math.max(...cues.map(c => c.duration > 0 ? c.start + c.duration : stage.duration)));
+      previous = weapons.filter(w => hiddenPart(stage, Infinity, w.partIndex)).map(w => w.partIndex);
+    }
+  }
+  const first = stages.find(s => s.anim || s.visibility?.length);
+  const initial = first ? weapons.filter(w => hiddenPart(first, 0, w.partIndex)).map(w => w.partIndex) : idle?.hidden;
+  for (const stage of stages) {
+    if (stage === first) break;
+    stage.initialHidden = initial;
+  }
 }
 
 export function distributeSockets(notifies) {

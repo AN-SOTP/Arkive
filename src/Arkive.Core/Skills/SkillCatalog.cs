@@ -20,12 +20,14 @@ public sealed partial class SkillCatalog
 {
     private readonly Dictionary<string, IReadOnlyList<SkillCatalogEntry>> _classes;
     private readonly Dictionary<string, IReadOnlyList<SkillCatalogEntry>> _silent;
+    private readonly Dictionary<string, SkillAction> _stances;
 
     private SkillCatalog(Dictionary<string, IReadOnlyList<SkillCatalogEntry>> classes, Dictionary<string, IReadOnlyList<SkillCatalogEntry>> silent,
-        IReadOnlyList<GameNpcAction> npcs)
+        IReadOnlyList<GameNpcAction> npcs, Dictionary<string, SkillAction> stances)
     {
         _classes = classes;
         _silent = silent;
+        _stances = stances;
         Npcs = npcs;
     }
 
@@ -45,6 +47,48 @@ public sealed partial class SkillCatalog
 
     public IReadOnlyList<SkillCatalogEntry> Skills(string classFile) =>
         _classes.TryGetValue(classFile, out var skills) ? skills : [];
+
+    public IReadOnlyList<SkillActionStage> Stances(string classFile) =>
+        _stances.GetValueOrDefault(classFile)?.Stages ?? [];
+
+    public IReadOnlyDictionary<string, int[]> EquipmentStates(string classFile)
+    {
+        if (_stances.ContainsKey(classFile)) return new Dictionary<string, int[]>();
+        return EquipmentStates(Skills(classFile).Concat(_silent.GetValueOrDefault(classFile) ?? [])
+            .SelectMany(s => s.Action.Stages));
+    }
+
+    internal static IReadOnlyDictionary<string, int[]> EquipmentStates(IEnumerable<SkillActionStage> stages)
+    {
+        var states = new Dictionary<string, int[]>(StringComparer.OrdinalIgnoreCase);
+        var ambiguous = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var stage in stages)
+        {
+            if (stage.Duration <= 0 || !stage.Notifies.Any(n => n.MeshParts.Count > 0)) continue;
+            var name = stage.Notifies.FirstOrDefault(n => n.Kind == "Anim")?.Asset;
+            if (name is null) continue;
+            // The first status pair switches from battle to status 1 and back. Higher numbered
+            // exits can lead to other stances, so only use their entry animations.
+            var state = name.ToLowerInvariant().Split('_') switch
+            {
+                ["idle", "status1", "end", "1"] => "battle",
+                ["idle", var status, "start", "1"] when status.StartsWith("status", StringComparison.Ordinal) => status,
+                _ => null
+            };
+            if (state is null) continue;
+            // The switch can finish before the animation's recovery frames.
+            var at = stage.Notifies.Where(n => n.MeshParts.Count > 0)
+                .Max(n => n.Duration > 0 ? Math.Min(n.Start + n.Duration, stage.Duration) : stage.Duration) - 0.001f;
+            if (at < stage.Duration * 0.75f) continue;
+            var active = stage.Notifies.Where(n => n.MeshParts.Count > 0 && n.Start <= at &&
+                (n.Duration <= 0 || n.Start + n.Duration > at)).ToArray();
+            if (active.Length == 0 || active.Any(n => !n.HideParts || n.MeshParts.Contains(-1))) continue;
+            var hidden = active.SelectMany(n => n.MeshParts).Distinct().Order().ToArray();
+            if (!states.TryAdd(state, hidden) && !states[state].SequenceEqual(hidden)) ambiguous.Add(state);
+        }
+        foreach (var state in ambiguous) states.Remove(state);
+        return states.Count > 1 ? states : new Dictionary<string, int[]>();
+    }
 
     /// <summary>
     /// The effects the skills of an action file start (one skill's, or every skill's when <paramref name="skillId"/> is
@@ -106,6 +150,7 @@ public sealed partial class SkillCatalog
             : (new Dictionary<long, GameSkillName>(), (IReadOnlyList<GameNpcAction>)[]);
         var classes = new Dictionary<string, IReadOnlyList<SkillCatalogEntry>>(StringComparer.OrdinalIgnoreCase);
         var silent = new Dictionary<string, IReadOnlyList<SkillCatalogEntry>>(StringComparer.OrdinalIgnoreCase);
+        var stances = new Dictionary<string, SkillAction>(StringComparer.OrdinalIgnoreCase);
         using var stream = File.OpenRead(data3);
         foreach (var entry in SkillEffectNameSidecar.FindActionFiles(LostArkDataArchive.ReadEntries(stream, cancellationToken)))
         {
@@ -121,6 +166,8 @@ public sealed partial class SkillCatalog
             {
                 continue;
             }
+            if (actions.FirstOrDefault(a => a.Id == 0 && a.Notifies.Any(n => n.MeshParts.Count > 0)) is { } stand)
+                stances[file] = stand;
             var skills = actions
                 .Where(action => action.Notifies.Any(notify => notify.Kind == "Anim" && notify.Asset is not null) &&
                                  action.ParticleSystems.Any())
@@ -138,7 +185,7 @@ public sealed partial class SkillCatalog
                 .ToArray();
             if (quiet.Length > 0) silent[file] = quiet;
         }
-        return new SkillCatalog(classes, silent, npcs);
+        return new SkillCatalog(classes, silent, npcs, stances);
     }
 
     /// <summary>

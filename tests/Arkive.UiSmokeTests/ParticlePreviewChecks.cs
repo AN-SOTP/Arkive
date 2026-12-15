@@ -435,8 +435,84 @@ internal static class ParticlePreviewChecks
             await Expect("document.querySelectorAll('#attackList .row').length === 1 && document.querySelector('#paths [data-variant]').value === '0' && document.querySelector('#events').textContent.includes('Counter window')");
             Console.WriteLine("PASS: counter and Just Guard filters, search and badges select their own playable variants");
             Console.WriteLine("PASS: particle WebGL scene samplers, Boss Attacks isolation and native frame request");
+            await Load("index");
+            await CheckSkillClips(page, Expect, embedded: false);
+            await Load("boss-attacks");
+            await page.ExecuteScriptAsync("document.getElementById('view3dButton').click()");
+            await Expect("!!document.querySelector('#view3d iframe').contentWindow.arkiveViewer");
+            await CheckSkillClips(page, Expect, embedded: true);
         }
         finally { window.Close(); }
+    }
+
+    private static async Task CheckSkillClips(CoreWebView2 page, Func<string, Task> expect, bool embedded)
+    {
+        await page.ExecuteScriptAsync($$"""
+            window.frameUnderTest = {{(embedded ? "document.querySelector('#view3d iframe').contentWindow" : "window")}};
+            (async () => {
+              const { Group, Bone } = await import('./vendor/three/three.module.min.js');
+              const model = new Group(), root = new Bone(), joint = new Bone();
+              root.name = 'root';
+              joint.name = 'spine__ARKIVE_1';
+              root.add(joint);
+              model.add(root);
+              frameUnderTest.arkiveViewer.state.model = model;
+              frameUnderTest.arkiveSkills.external.setTime(.5);
+              window.testJoint = joint;
+            })();
+            """);
+        await expect("!!window.testJoint");
+        if (!embedded) page.PostWebMessageAsJson("""{"type":"nativeReady","available":false}""");
+
+        static object Clip(string name, string joint, float distance)
+        {
+            using var buffer = new MemoryStream();
+            using var writer = new BinaryWriter(buffer);
+            writer.Write(3);
+            writer.Write(2);
+            foreach (var bone in new[] { false, true })
+            {
+                writer.Write((byte)(bone ? 2 : 0));
+                writer.Write(new byte[6]);
+                writer.Write(short.MaxValue);
+                foreach (var x in bone ? new[] { 0f, distance, 0f } : new[] { 0f })
+                {
+                    writer.Write(x);
+                    writer.Write(0f);
+                    writer.Write(0f);
+                }
+            }
+            return new { baseUrl = "data:application/octet-stream;base64,", bones = new[] { "root", joint },
+                list = new[] { new { name, frames = 3, rate = 2, file = Convert.ToBase64String(buffer.ToArray()) } } };
+        }
+
+        var skill = new
+        {
+            type = "skill", name = "Two sets", systems = new { },
+            animations = new[] { Clip("start", "prop", 5), Clip("start", "SPINE", 1), Clip("end", "spine", 2), Clip("bad", "prop", 9) },
+            stages = new[] { "Start", "End", "Bad" }.Select(anim => new { anim, duration = 1, timed = true, notifies = Array.Empty<object>() }),
+        };
+        page.PostWebMessageAsJson(JsonSerializer.Serialize<object>(embedded ? new { type = "viewer", message = skill } : skill));
+        try
+        {
+            await expect("frameUnderTest.arkiveSkills.player.missing?.has('bad') && Math.abs(testJoint.position.x - 1) < .01");
+        }
+        catch
+        {
+            Console.Error.WriteLine(await page.ExecuteScriptAsync("""
+                (() => {
+                  const { player, external } = frameUnderTest.arkiveSkills;
+                  return { playing: player.playing, time: player.time, target: external.time, clips: [...player.clips.keys()],
+                    missing: [...(player.missing ?? [])], position: testJoint.position.x, status: frameUnderTest.document.querySelector('#skillStatus')?.textContent };
+                })()
+                """));
+            throw;
+        }
+        await page.ExecuteScriptAsync("frameUnderTest.arkiveSkills.external.setTime(1.5)");
+        await expect("Math.abs(testJoint.position.x - 2) < .01");
+        await page.ExecuteScriptAsync("frameUnderTest.arkiveSkills.external.setTime(.5)");
+        await expect("Math.abs(testJoint.position.x - 1) < .01");
+        Console.WriteLine($"PASS: {(embedded ? "Boss Attacks" : "Asset Viewer")} binds body tracks across sets, seeks and rejects root-only clips");
     }
 
     private static bool DrawSprite(ShaderCacheIndex index, string textures, GameShaderPlan plan, string blend)

@@ -121,6 +121,7 @@ public sealed partial class ParticleAssetFinder(
             if (File.Exists(record))
             {
                 texture = JsonSerializer.Deserialize<ParticleEditorTexture>(await File.ReadAllTextAsync(record, cancellationToken));
+                if (ParticleMaterialInfo.IsEditorLabel(texture?.RelativePath)) texture = null;
                 Core.Mods.ArkiveCacheCleanup.MarkUsed(folder);
             }
             var found = texture is null || shaders is not null && !File.Exists(Path.Combine(folder, ParticleShaderCache.RecordName))

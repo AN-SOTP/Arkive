@@ -64,6 +64,13 @@ assets.textures.spark = { shader: { factories: { fparticlevertexfactory: 'normal
   shaders: { normal: shader, shifted: shader } } };
 const fx = new ParticleEffect({ model, root, parent, assets });
 {
+  const offset = fx.emitters[0];
+  const previous = offset.hasDynamic;
+  offset.hasDynamic = true;
+  assert.equal(offset.pickShader().factory, 'fparticleoffsetcentervertexfactory');
+  offset.hasDynamic = previous;
+}
+{
   const same = new ParticleEffect({ root, parent, assets, model: { emitters: [
     model.emitters[2], { ...model.emitters[0], name: 'AA' },
   ] } });
@@ -1006,7 +1013,34 @@ let tick;
 globalThis.requestAnimationFrame = callback => { tick = callback; };
 globalThis.window = {};
 globalThis.document = { querySelector: () => null, documentElement: { classList: { contains: () => true } } };
-const { createSkillPreview, distributeSockets } = await import(new URL('skill-preview.js', viewer));
+const { createSkillPreview, distributeSockets, resolvePartVisibility } = await import(new URL('skill-preview.js', viewer));
+{
+  const weapons = ['right', 'right', 'left'].map((parent, partIndex) => ({ partIndex, root: { parent } }));
+  const pose = (a, b) => ({ bones: [['right'], ['left']], tracks: [a, b].map(x => ({ position: [x, 0, 0] })) });
+  const clips = new Map([['idle_battle_1', pose(0, 0)], ['dual', pose(.6, .7)], ['swing', pose(.6, .7)]]);
+  const stances = [{ anim: 'idle_battle_1', hidden: [0, 1, 2] }, { anim: 'dual', hidden: [0] }];
+  const stages = [
+    { duration: 5 },
+    { duration: 2, anim: 'swing', visibility: [{ start: 0, duration: 1.99, hide: false, parts: [0] }] },
+    { duration: 1, anim: 'transition' },
+    { duration: 2, anim: 'dual', visibility: [
+      { start: 0, duration: 2, hide: true, parts: [0] }, { start: 1, duration: 1, hide: true, parts: [2] },
+    ] },
+    { duration: 1, anim: 'catch' },
+    { duration: 1, anim: 'idle_battle_1' },
+  ];
+  resolvePartVisibility(stages, weapons, clips, stances);
+  assert.deepEqual(stages[0].initialHidden, [0]);
+  assert.equal(stages[1].visibility[0].hide, true);
+  const switches = ['Att_Battle_2_01', 'att_status1_3_01', 'Att_Status2_3_01', 'Idle_Status1_Start_1']
+    .map(anim => ({ anim, duration: 1, visibility: [] }));
+  switches[3].visibility.push({ start: .5, duration: .1, hide: true, parts: [1] });
+  resolvePartVisibility(switches, weapons, new Map(), [], { battle: [1], status1: [0] });
+  assert.deepEqual(switches.map(stage => stage.initialHidden), [[1], [0], null, null]);
+  assert.deepEqual(stages[2].initialHidden, [0]);
+  assert.deepEqual(stages[4].initialHidden, [0, 2]);
+  assert.deepEqual(stages[5].initialHidden, [0, 1, 2]);
+}
 const { bossCueAt, bossCueRoutes } = await import(new URL('boss-cues.js', viewer));
 {
   const move = { kind: 'move', start: .5, stages: [1, 2] };
@@ -1164,6 +1198,95 @@ assert.deepEqual(wave(9), []);
 assert.deepEqual(wave(7.62), [1]);
 assert.ok(frost.player.effects[0].anchor.position.distanceTo(arrival) < 1e-6);
 wave(0);
+{
+  const boss = new THREE.Group(), wrist = new THREE.Bone(), prop = new THREE.Group();
+  wrist.name = 'wrist';
+  prop.userData.partName = 'prop';
+  boss.add(wrist, prop);
+  const calls = [], status = {};
+  const test = createSkillPreview({ world: root, model: () => boss, scene: () => ({}),
+    $: id => id === 'skillStatus' ? status : {}, requestRender() {},
+    animation: {
+      begin() {}, end() {},
+      async load(url, bones, info) {
+        calls.push([url, bones[0], info.name]);
+        return url === 'wrong' ? null : { frames: 5, rate: 10, bones: [] };
+      },
+      async loadPart(url, bones, info, part) {
+        assert.equal(part, prop);
+        calls.push([url, bones[0], info.name]);
+        return { frames: 5, rate: 10, bones: [] };
+      },
+    } });
+  const source = (baseUrl, bone, ...names) => ({ baseUrl, bones: [bone], list: names.map(name => ({ name })) });
+  test.handle({ type: 'skill', name: 'multi-set', systems: {},
+    animations: [source('wrong', 'handle', 'start'), source('body', 'hips', 'Start'), source('form', 'head', 'End')],
+    weapons: [{ part: 'prop', socket: 'wrist', animations: source('part', 'handle', 'Start') }],
+    stages: ['start', 'End', 'start', 'missing'].map(anim => ({ duration: .4, anim, notifies: [] })) });
+  const { player: multi } = window.arkiveSkills;
+  await multi.loading;
+  assert.deepEqual(calls, [['wrong', 'handle', 'start'], ['body', 'hips', 'Start'], ['form', 'head', 'End'], ['part', 'handle', 'Start']]);
+  assert.deepEqual([...multi.clips.keys()], ['start', 'End']);
+  assert.notEqual(multi.weapons[0].clips.get('start'), multi.clips.get('start'));
+  assert.match(status.textContent, /1 animation\(s\) not found/);
+}
+{
+  const boss = new THREE.Group(), main = new THREE.Bone(), off = new THREE.Bone(), arm = new THREE.Bone();
+  main.name = 'wp_1';
+  off.name = 'wp_2';
+  arm.name = 'bip001-l-forearm__ARKIVE_0010';
+  boss.add(main, off, arm);
+  const weapons = ['wp_1', 'wp_1', 'wp_2', 'wp_3'].map((socket, partIndex) => {
+    const root = new THREE.Group(), part = 'mesh' + partIndex;
+    root.userData.partName = part;
+    boss.add(root);
+    return { part, partIndex, socket };
+  });
+  weapons[3].animations = { list: [{ name: 'paired' }] };
+  const wing = new THREE.Group();
+  wing.userData.partName = 'Wing';
+  boss.add(wing);
+  const test = createSkillPreview({ world: root, model: () => boss,
+    scene: () => ({ sockets: [{ name: 'wp_3', bone: 'bip001-l-forearm' }] }),
+    socketOffset: () => new THREE.Vector3(), rotator: () => new THREE.Quaternion(),
+    $: () => ({}), requestRender() {},
+    animation: {
+      begin() {}, end() {}, pose() {}, posePart() {},
+      async load() { return { frames: 2, rate: 1, bones: [[off]], tracks: [{ positions: 1, position: [.7, 0, 0] }] }; },
+      async loadPart() { return { frames: 2, rate: 1, tracks: [{ positions: 2 }] }; },
+    } });
+  test.handle({ type: 'skill', name: 'switch', systems: {}, weapons, animations: { list: [{ name: 'paired' }] },
+    bodyParts: [{ part: 'wing', partIndex: 5 }, { part: 'absent', partIndex: 4 }],
+    stages: [{ timed: true, duration: .5, notifies: [] },
+      { duration: 2, anim: 'single', notifies: [], visibility: [
+        { start: 0, duration: 1, hide: true, parts: [-1] },
+        { start: 1, duration: 1, hide: true, parts: [1, 2] },
+        { start: 1, duration: 1, hide: false, parts: [0] },
+        { start: 1.25, duration: .25, hide: true, parts: [5] },
+      ] },
+      { duration: 2, anim: 'paired', notifies: [], visibility: [{ start: 0, duration: 2, hide: true, parts: [0] }] },
+    ] });
+  const { player, external } = window.arkiveSkills;
+  await player.loading;
+  function visible(t) {
+    external.setTime(t);
+    tick(t * 1000);
+    return player.weapons.filter(w => w.root.visible).map(w => w.partIndex);
+  }
+  assert.deepEqual(visible(.2), []);
+  assert.deepEqual(visible(1.49), []);
+  assert.equal(wing.visible, false);
+  assert.deepEqual(visible(1.5), [0]);
+  assert.equal(wing.visible, true);
+  assert.deepEqual(visible(1.8), [0]);
+  assert.equal(wing.visible, false);
+  assert.equal(wing.parent, boss);
+  assert.deepEqual(visible(3), [1, 2, 3]);
+  assert.equal(wing.visible, true);
+  assert.deepEqual(visible(4.8), [1, 2, 3]);
+  assert.deepEqual(visible(.7), []);
+  assert.equal(wing.visible, false);
+}
 let resolveClip;
 const delayed = createSkillPreview({ world: root, model: () => parent, $: () => ({}), requestRender() {},
   animation: { begin() {}, end() {}, load: () => new Promise(resolve => { resolveClip = resolve; }) } });

@@ -25,6 +25,8 @@ public sealed record SkillActionNotify(
     IReadOnlyList<SkillEffectParameter> Parameters)
 {
     public string? TrailTrack { get; init; }
+    public IReadOnlyList<int> MeshParts { get; init; } = [];
+    public bool HideParts { get; init; }
     public bool IsParticle => Kind is "PlayParticleEffect" or "PlayCameraParticleEffect" || TrailTrack != null;
 
     public bool IsCamera => Kind == "PlayCameraParticleEffect";
@@ -292,6 +294,23 @@ public static class SkillActionReader
         }
         var notify = new SkillActionNotify(kind, startTime, duration, name, asset, socket, parameters) { Group = group, Attach = attach };
         if (kind == "Trails") return notify with { TrailTrack = track, Attach = true };
+        if (kind == "HidePawn")
+        {
+            var block = data[..(end < tokens.Count ? tokens[end].Offset : data.Length)];
+            if (CombatValuesStart(block, head.End) is not { } at || block.Length - at < 40 ||
+                Int(block, at, 0) != 100 || Int(block, at, 1) is not (0 or 1)) return notify;
+            var count = Int(block, at, 9);
+            if (count is < 1 or > 64 || block.Length - at < 40 + count * 8) return notify;
+            // Type 9 indexes the original look's mesh parts, including parts the preview did not load.
+            var parts = new List<int>();
+            for (var i = 0; i < count; i++)
+            {
+                if (Int(block, at, 10 + 2 * i) != 9) continue;
+                var part = Int(block, at, 11 + 2 * i);
+                if (part >= -1) parts.Add(part);
+            }
+            return notify with { MeshParts = parts, HideParts = Int(block, at, 1) == 1 };
+        }
         if (kind is "Effect" or "PlayDecalEffect" || kind.StartsWith("MonsterMoveNextStage", StringComparison.Ordinal))
         {
             if (CombatValuesStart(data, head.End) is { } values) notify = WithCombatValues(data, notify, values);

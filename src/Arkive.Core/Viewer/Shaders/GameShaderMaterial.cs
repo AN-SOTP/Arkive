@@ -214,6 +214,16 @@ public static class GameShaderMaterial
                 name = only[0];
             // The engine's "null" texture is transparent black; its exported PNG has lost the alpha, which as a
             // decal mask would paint the whole region (Beatrice's face turned white).
+            if (sceneTexture != null && Particles.ParticleMaterialInfo.IsEditorLabel(name))
+            {
+                var bound = Particles.ParticleMaterialInfo.ResolveLabel(name, material.Textures);
+                if (bound is null)
+                {
+                    neutralSlots[slot] = NeutralTexture(name!, false);
+                    continue;
+                }
+                name = bound;
+            }
             if (string.Equals(name, "null", StringComparison.OrdinalIgnoreCase)) neutralSlots[slot] = TextureDefault.Transparent;
             else if (!string.IsNullOrWhiteSpace(name))
             {

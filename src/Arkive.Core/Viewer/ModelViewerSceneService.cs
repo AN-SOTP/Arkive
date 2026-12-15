@@ -119,7 +119,9 @@ public sealed class ModelViewerSceneService
                     .ConfigureAwait(false), JsonOptions);
                 // Linked materials and textures live in other packages; a change to any of them (a mod being
                 // applied or restored) invalidates the scene just like a change to the object's own package.
-                if (cached?.SchemaVersion == CurrentSchemaVersion && cached.Packages?.All(stamp => stamp.Unchanged) == true)
+                if (cached?.SchemaVersion == CurrentSchemaVersion && cached.Packages?.All(stamp => stamp.Unchanged) == true &&
+                    !cached.Materials.Any(m => m.Masked && m.Textures.ContainsKey("texture_mask_variation") &&
+                        !m.Vectors.ContainsKey("mask_variation_visible")))
                 {
                     _cache.Touch(key);
                     return new ModelViewerSceneResult(directory, scenePath, cached, FromCache: true);

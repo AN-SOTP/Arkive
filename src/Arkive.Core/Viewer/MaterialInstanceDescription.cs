@@ -115,10 +115,13 @@ public static class MaterialInstanceDescriptionReader
         // A breakable boss part (Echidna's dress pieces) is a channel of texture_mask_variation, shown while that channel
         // of mask_variation_visible is on. Instances store all channels off and the game switches on the intact parts
         // at runtime, so a model shown whole has them all on.
-        if (vectors.TryGetValue("mask_variation_visible", out var visible) && visible.All(channel => channel == 0))
+        var blendMode = root.Tree.ChildValue("BlendMode") ?? "BLEND_Opaque";
+        var masked = IsTrue(root.Tree.ChildValue("bIsMasked")) || blendMode.Contains("Masked", StringComparison.OrdinalIgnoreCase);
+        if (vectors.TryGetValue("mask_variation_visible", out var visible)
+            ? visible.All(channel => channel == 0)
+            : masked && textures.ContainsKey("texture_mask_variation") && !particleDefaults)
             vectors["mask_variation_visible"] = [1f, 1f, 1f, 1f];
 
-        var blendMode = root.Tree.ChildValue("BlendMode") ?? "BLEND_Opaque";
         var clip = UmodelPropertyTree.TryParseFloat(root.Tree.ChildValue("OpacityMaskClipValue"), out var parsedClip)
             ? parsedClip
             : 0.3333f;
@@ -132,7 +135,7 @@ public static class MaterialInstanceDescriptionReader
             textures,
             switches,
             IsTrue(root.Tree.ChildValue("TwoSided")),
-            IsTrue(root.Tree.ChildValue("bIsMasked")) || blendMode.Contains("Masked", StringComparison.OrdinalIgnoreCase),
+            masked,
             blendMode.Split(' ')[0],
             clip,
             referenced);

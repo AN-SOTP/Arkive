@@ -184,6 +184,9 @@ internal static class BossAttackSmokeTests
             .Text("CEFActionStage").Zeros(48).Text("Main").Floats(3.5f, 1).Zeros(40)
             .Notify("Anim", 0, 3.5f).Text("Anim").Zeros(8).Text("Att_Battle_6_01").Zeros(24)
             .Combat("Effect", 2.35f, 0.1f, 1, 1, 430630601)
+            .Combat("HidePawn", 0, 1.5f, 1, 0, 0, 1, 0, 0, 0, 0, 3, 9, 0, 9, 1, 9, 2)
+            .Combat("HidePawn", 1.5f, 2, 0, 0, 0, 1, 0, 0, 0, 0, 2, 8, 3, 9, 0)
+            .Combat("HidePawn", 2, 1, 1, 0, 0, 1, 0, 0, 0, 0, 4, 9, 2)
             // A hit the developers left a note on: the note comes before the notify's name.
             .Notify("Effect", 1f, 0.1f).Wide("메모").Text("Notify").Ints(100, 1, 1, 430630605).Zeros(8)
             .Combat("MonsterMoveNextStageConditionChangeTarget", 3.2f, 0.1f, 100, 2, 1, 2)
@@ -200,6 +203,9 @@ internal static class BossAttackSmokeTests
             .Bytes;
         var actions = SkillActionReader.Read(data);
         var notifies = actions.Single().Stages.SelectMany(stage => stage.Notifies).ToArray();
+        Assert(notifies.Where(n => n.Kind == "HidePawn").ToArray() is
+            [{ HideParts: true, MeshParts: [0, 1, 2] }, { Start: 1.5f, HideParts: false, MeshParts: [0] }, { MeshParts.Count: 0 }],
+            "mesh visibility mixed part types or read past a truncated list");
         Assert(notifies.Count(notify => notify.SkillEffectId == 430630601) == 1 && notifies.Count(notify => notify.SkillEffectId == 430630605) == 2,
             "an Effect notify's hit was not read: " + string.Join(", ", notifies.Select(notify => $"{notify.Kind}:{notify.SkillEffectId}")));
         var decal = notifies.Single(notify => notify.Kind == "PlayDecalEffect").Decal;
@@ -338,6 +344,7 @@ internal static class BossAttackSmokeTests
             "CEFParticleData", "ParticleSystem'FX_MN_TEST_00.Glow'", "Core",
             "CEFParticleData", "ParticleSystem'FX_MN_TEST_00.Glow'", "Core",
             "CEFParticleData", "ParticleSystem'FX_MN_TEST_00.Face'", "B_Head",
+            "CEFData_MeshLookInfo", "CEFData_PartsMesh", "NONE",
             "CEFData_MeshLookInfo", "CEFData_PartsMesh", "SkeletalMesh'WP_MN_TEST_00.Mesh.WP_MN_TEST_00_SK'",
             "MaterialInstanceConstant'WP_MN_TEST_00.Mat.WP_MN_TEST_00_MI'", "WP_1",
             "CEFData_MeshLookInfo", "CEFData_PartsMesh", "SkeletalMesh'WP_MN_TEST_00.Mesh.WP_MN_TEST_00_SK'", "WP_2",
@@ -349,6 +356,27 @@ internal static class BossAttackSmokeTests
         Assert(look.Parts.Count == 0 && parts == "WP_MN_TEST_00_SK@WP_1:, WP_MN_TEST_00_SK@WP_2:, WP_MN_TEST_01_SK@wp_4:WP_MN_TEST_01_Ani",
             $"the socketed parts were not read with their sockets and animations: {parts} (and {look.Parts.Count} joined to the body)");
         Assert(look.Weapons[2].AnimSetPackage == "WP_MN_TEST_01", "the part's AnimSet package was not read");
+        Assert(look.Weapons.Select(w => w.PartIndex).SequenceEqual([1, 2, 3]), "an absent mesh renumbered the look's parts");
+        var armour = new Writer().Text("CEFData_PartsMesh").Text("NONE")
+            .Text("CEFData_PartsMesh").Text("SkeletalMesh'MN_TEST_00.Mesh.Wing'").Zeros(52).Text("Dead")
+            .Text("CEFData_PartsMesh").Text("SkeletalMesh'MN_TEST_00.Mesh.Plate'").Text("A")
+            .Text("MaterialInstanceConstant'MN_TEST_00.Mat.Plate_MI'").Zeros(52).Text("opacity")
+            .Text("CEFData_PartsMesh").Text("SkeletalMesh'WP_TEST.Mesh.Pole'").Zeros(36).Text("wp_1").Bytes;
+        var joined = CharacterLooks.ReadLookData("MN_TEST_00", armour);
+        static SkillActionStage Switch(string anim, int part) => new("switch", 1.5f, 1,
+        [
+            new("Anim", 0, 1.5f, null, anim, null, []),
+            new("HidePawn", .32f, .65f, null, null, null, []) { HideParts = true, MeshParts = [1 - part] },
+            new("HidePawn", .41f, .75f, null, null, null, []) { HideParts = true, MeshParts = [part] }
+        ]);
+        var enter = Switch("Idle_Status1_Start_1", 0);
+        var exit = Switch("Idle_Status1_End_1", 1);
+        var states = SkillCatalog.EquipmentStates([enter, exit, Switch("Idle_Status2_Start_1", 1) with { Duration = 3 }]);
+        Assert(states.Count == 2 && states["status1"] is [0] && states["battle"] is [1] &&
+            SkillCatalog.EquipmentStates([enter, exit, Switch("Idle_Status1_Start_1", 1)]).Count == 0,
+            "a brief or conflicting hide was used to infer an equipment stance");
+        Assert(joined.Parts.Values.Select(p => p.PartIndex).SequenceEqual([1, 2]) &&
+            joined.Weapons is [{ PartIndex: 3, BattleSocket: "wp_1" }], "material events were mistaken for sockets");
         Assert(look.Attachments is [{ Socket: "Core", Attach: true }, { Socket: "Core" }, { Socket: "B_Head", Asset: "FX_MN_TEST_00.Face" }],
             "the repeated socket bindings or head effect were lost");
         var bytes = new Writer().Text("CEFParticleData").Text("ParticleSystem'FX_TEST.Face'").Text("B_Head")

@@ -1578,7 +1578,8 @@ class Emitter {
       const dynamic = this.hasDynamic ? 'dynamicparameter' : '';
       const subUv = this.interpolation !== 'psuvim_none' ? 'subuv' : '';
       names = this.isTrail ? [`fparticlebeamtrail${dynamic}vertexfactory`, 'fparticlebeamtrailvertexfactory'] : [];
-      if (this.offsetCenter) names.push(`fparticle${subUv}offsetcenter${dynamic}vertexfactory`);
+      if (this.offsetCenter) names.push(`fparticle${subUv}offsetcenter${dynamic}vertexfactory`,
+        `fparticle${subUv}offsetcentervertexfactory`, `fparticleoffsetcenter${dynamic}vertexfactory`, 'fparticleoffsetcentervertexfactory');
       names.push(`fparticle${subUv}${dynamic}vertexfactory`, `fparticle${subUv}offsetcenter${dynamic}vertexfactory`,
         `fparticle${dynamic}vertexfactory`, `fparticleoffsetcenter${dynamic}vertexfactory`, 'fparticlevertexfactory',
         'fparticledynamicparametervertexfactory', 'fparticlesubuvvertexfactory', 'fparticlepointspritevertexfactory');

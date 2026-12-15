@@ -20,6 +20,21 @@ public sealed record ParticleTableModel(
 {
     public byte Operation { get; init; }
     public byte AxisLock { get; init; }
+    internal ParticleTableModel WithOverrides(byte[] bytes, ParticleProperty property)
+    {
+        byte Flag(string key, byte fallback) => property.Child(key) is { Size: 1 } field ? bytes[field.ValueOffset] : fallback;
+        float Time(string key, float fallback) => property.Child(key) is { Size: 4 } field
+            ? BinaryPrimitives.ReadSingleLittleEndian(bytes.AsSpan(field.ValueOffset)) : fallback;
+        var operation = Flag("op", Operation);
+        return this with
+        {
+            Operation = operation is 2 or 3 && ChunkSize == Dimensions * 2 ? operation : Operation,
+            AxisLock = Flag("type", AxisLock),
+            TimeScale = Time("lookuptabletimescale", TimeScale),
+            StartTime = Time("lookuptablestarttime", StartTime)
+        };
+    }
+
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     public ParticleCurveKey[]? Curve { get; init; }
 }
@@ -355,14 +370,11 @@ public static partial class ParticleEffectModels
                 if (property.Child("distribution") is { Size: 4 } reference &&
                     BinaryPrimitives.ReadInt32LittleEndian(bytes.AsSpan(reference.ValueOffset)) == 0 &&
                     property.Child("lookuptable") is null &&
-                    (property.Child("lookuptabletimescale") is not null || property.Child("lookuptablestarttime") is not null) &&
+                    (property.Child("op") != null || property.Child("type") != null ||
+                        property.Child("lookuptabletimescale") != null || property.Child("lookuptablestarttime") != null) &&
                     defaults?.Table(name, property.Name) is { } table)
                 {
-                    values[property.Name.ToLowerInvariant()] = table with
-                    {
-                        TimeScale = property.Child("lookuptabletimescale") is { } scale ? Float(bytes, scale) : table.TimeScale,
-                        StartTime = property.Child("lookuptablestarttime") is { } start ? Float(bytes, start) : table.StartTime
-                    };
+                    values[property.Name.ToLowerInvariant()] = table.WithOverrides(bytes, property);
                 }
                 else unresolved?.Invoke(property);
             }

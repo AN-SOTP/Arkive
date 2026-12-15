@@ -31,9 +31,28 @@ public sealed record ParticleMaterialInfo(string? TexturePath, bool Additive, fl
     // Lost Ark's effect materials name the texture that shapes the particle main_texture, emissive_tex, map_a...
     private static readonly string[] ShapeNames = ["main", "emissive_tex", "emissive_texture", "map_a", "diffuse", "base", "tex"];
 
+    private static readonly HashSet<string> EditorLabels = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "fx_e_adba", "fx_e_addi", "fx_e_adex", "fx_e_adli", "fx_e_adsi",
+        "fx_e_maba", "fx_e_mase", "fx_e_masi", "fx_e_noise", "fx_e_normal",
+        "fx_e_tral", "fx_e_trba", "fx_e_trdi", "fx_e_trex", "fx_e_trli", "fx_e_trmac", "fx_e_trsi"
+    };
+
+    public static bool IsEditorLabel(string? texture) =>
+        Path.GetFileNameWithoutExtension(texture) is { } name && EditorLabels.Contains(name);
+
+    internal static string? ResolveLabel(string? name, IReadOnlyDictionary<string, string> textures)
+    {
+        if (!IsEditorLabel(name)) return name;
+        if (string.Equals(name, "fx_e_normal", StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(name, "fx_e_noise", StringComparison.OrdinalIgnoreCase)) return null;
+        // Some cooked maps call the instance's emissive_tex simply "texture".
+        return textures.TryGetValue("emissive_tex", out var emissive) && !IsEditorLabel(emissive) ? emissive : "null";
+    }
+
     public static ParticleMaterialInfo Read(IReadOnlyList<string> exportedFiles, string material)
     {
-        var pngs = exportedFiles.Where(path => path.EndsWith(".png", StringComparison.OrdinalIgnoreCase)).ToArray();
+        var pngs = exportedFiles.Where(path => path.EndsWith(".png", StringComparison.OrdinalIgnoreCase) && !IsEditorLabel(path)).ToArray();
         string? Png(string name) => pngs.FirstOrDefault(path => Path.GetFileNameWithoutExtension(path).Equals(name, StringComparison.OrdinalIgnoreCase));
         var props = exportedFiles.Where(path => path.EndsWith(".props.txt", StringComparison.OrdinalIgnoreCase)).ToArray();
         // An instance that sets no parameters is exported as its parent, which it draws as.

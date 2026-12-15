@@ -3,7 +3,10 @@ using System.Text.RegularExpressions;
 namespace Arkive.Core.Skills;
 
 /// <summary>A mesh the game names as "Package.Group.Object": the package alias and the object.</summary>
-public sealed record LookMesh(string Package, string Object);
+public sealed record LookMesh(string Package, string Object)
+{
+    public int PartIndex { get; init; } = -1;
+}
 
 /// <summary>A class weapon: its mesh, the socket prefix it attaches by (WP_DDK_R) and its own AnimSet.</summary>
 /// <param name="AnimSetPackage">The package of the weapon's AnimSet (it plays the skill's animations too), or null.</param>
@@ -11,6 +14,7 @@ public sealed record LookWeapon(string Item, LookMesh Mesh, string Slot, string?
 {
     /// <summary>The body socket the weapon is held by during skills (WP_DDK_R_Battle).</summary>
     public string BattleSocket { get; init; } = Slot + "_Battle";
+    public int PartIndex { get; init; } = -1;
 }
 
 /// <summary>A class's default look: the outfit parts a new character wears and its first weapon in each hand.</summary>
@@ -147,18 +151,22 @@ public static partial class CharacterLooks
             .Select(match => new LookMesh(match.Groups["package"].Value, match.Groups["object"].Value)).ToArray();
         var parts = new Dictionary<string, LookMesh>(StringComparer.OrdinalIgnoreCase);
         var weapons = new List<LookWeapon>();
+        var partIndex = -1;
         // Each part: CEFData_PartsMesh, its SkeletalMesh, materials and physics, then the socket it goes in (or NONE).
         for (var index = 0; index < strings.Count; index++)
         {
             if (!strings[index].Equals("CEFData_PartsMesh", StringComparison.OrdinalIgnoreCase)) continue;
+            partIndex++;
             LookMesh? mesh = null;
             LookMesh? partAnimSet = null;
             string? socket = null;
+            var lastPath = index;
             for (var next = index + 1; next < strings.Count && !strings[next].StartsWith("CEFData_", StringComparison.OrdinalIgnoreCase); next++)
             {
                 var value = strings[next];
                 if (ObjectPath().Match(value) is { Success: true } path)
                 {
+                    lastPath = next;
                     if (mesh is null && path.Groups["class"].Value.Equals("SkeletalMesh", StringComparison.OrdinalIgnoreCase))
                         mesh = new LookMesh(path.Groups["package"].Value, path.Groups["object"].Value);
                     // A part with an AnimSet of its own (a boss's coffin, a chain) moves by it: it plays the sequence
@@ -169,7 +177,10 @@ public static partial class CharacterLooks
                 else if (mesh is not null)
                 {
                     // A value between the paths that only reads as text (a stray "?") is not the part's socket.
-                    if (!SocketName().IsMatch(value)) continue;
+                    // The socket follows the mesh references, before the transform and material events.
+                    // Scanning beyond it mistakes event names such as Dead and opacity for bones.
+                    if (tokens is not null && tokens[next].Offset - tokens[lastPath].End > 36) break;
+                    if (value.Length == 1 || !SocketName().IsMatch(value)) continue;
                     // The first plain name after the part's paths is its socket; NONE (or a class name) means it has none.
                     if (!value.Equals("NONE", StringComparison.OrdinalIgnoreCase) &&
                         !value.StartsWith("CEF", StringComparison.OrdinalIgnoreCase)) socket = value;
@@ -182,8 +193,8 @@ public static partial class CharacterLooks
             if (mesh.Package.StartsWith("MN_", StringComparison.OrdinalIgnoreCase) &&
                 !mesh.Package.Equals(name[(name.LastIndexOf('.') + 1)..], StringComparison.OrdinalIgnoreCase) &&
                 !mesh.Package.Equals(Mesh(strings)?.Package, StringComparison.OrdinalIgnoreCase)) continue;
-            if (socket is null) parts.TryAdd($"Part{parts.Count + 1}", mesh);
-            else weapons.Add(new LookWeapon(name, mesh, socket, partAnimSet?.Package, partAnimSet?.Object) { BattleSocket = socket });
+            if (socket is null) parts.TryAdd($"Part{parts.Count + 1}", mesh with { PartIndex = partIndex });
+            else weapons.Add(new LookWeapon(name, mesh, socket, partAnimSet?.Package, partAnimSet?.Object) { BattleSocket = socket, PartIndex = partIndex });
         }
         var attachments = new List<SkillActionNotify>();
         for (var i = 0; i + 2 < strings.Count; i++)

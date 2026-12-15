@@ -150,7 +150,8 @@ public sealed class SkillPreviewService(
     private async Task<IReadOnlyList<SkillPreviewClass>?> NpcClassesAsync(ModelViewerRequest request, CancellationToken cancellationToken)
     {
         var package = request.PackageAlias;
-        if (_npcClasses.TryGetValue(package, out var known)) return known;
+        var modelKey = $"{package}.{request.ObjectName}";
+        if (_npcClasses.TryGetValue(modelKey, out var known)) return known;
         if (await CatalogAsync() is not { } catalog) return null;
         cancellationToken.ThrowIfCancellationRequested();
         static string ModelObject(string model) => model[(model.LastIndexOf('.') + 1)..];
@@ -165,16 +166,14 @@ public sealed class SkillPreviewService(
         // An action file named after the model itself, when the NPC table names none. Files named after its variants
         // (MN_CDKCN_00-2, the mounted phase) belong to other models and stay with them.
         if (catalog.Skills(package).Count > 0) names.TryAdd(package, package);
-        // Only skills the model can play: their first animation is in one of its look's AnimSet packages (an action file
-        // also holds actions for other forms that share it).
-        var sequences = new List<IReadOnlyList<Arkive.Core.Assets.UnrealNameEntry>>();
-        if (libraryRoot() is { Length: > 0 } root && await NpcLookAsync(root, request, cancellationToken) is { } look)
-            foreach (var named in look.AnimSets)
-                if (await assets.FindObjectAsync(named.Object, "animset", named.Package, cancellationToken) is { } located)
-                    sequences.Add(located.Catalog.Names);
-        bool Playable(string? anim) => anim is null || sequences.Count == 0 || sequences.Any(table => HasSequenceName(table, anim));
+        var look = libraryRoot() is { Length: > 0 } root ? await NpcLookAsync(root, request, cancellationToken) : null;
+        var packages = await NpcAnimationPackagesAsync(request, look, cancellationToken);
+        var files = await assets.PackageFilesAsync(cancellationToken);
         var classes = names.Select(pair =>
         {
+            var form = ActionPackage(files, pair.Key);
+            bool Playable(string? anim) => anim is null || look is null || look.AnimSets.Count == 0 ||
+                (form is not null && HasSequenceName(form.Names, anim)) || packages.Values.Any(p => HasSequenceName(p.Names, anim));
             var skills = catalog.Skills(pair.Key).Select(skill => (skill,
                     anim: skill.Action.Notifies.FirstOrDefault(notify => notify.Kind == "Anim" && notify.Asset is not null)?.Asset))
                 .Where(item => Playable(item.anim))
@@ -186,7 +185,7 @@ public sealed class SkillPreviewService(
         }).Where(item => item.Skills.Count > 0).OrderBy(item => item.File.Equals(package, StringComparison.OrdinalIgnoreCase) ? 0 : 1)
           .ThenBy(item => item.Name, StringComparer.OrdinalIgnoreCase).ToArray();
         log($"Skill preview: {package} is used by {classes.Length} NPC action file(s) with skills.");
-        return _npcClasses[package] = classes;
+        return _npcClasses[modelKey] = classes;
     }
 
     /// <summary>
@@ -255,49 +254,29 @@ public sealed class SkillPreviewService(
         }
         Mark("look");
 
-        // The class's skill animations: the AnimSet holding the skill's first animation, exported once with its SK_ sequences.
-        progress("Preparing the skill's animations (the first time for a class takes a while)…", 0.05);
+        progress("Preparing the character and its parts…", 0.04);
+        var (sceneJson, weapons, bones) = await PrepareLookAsync(request, root, classFile, look, edits, cancellationToken);
+        Mark("model");
+
+        progress("Preparing the skill's animations…", 0.08);
         var animNames = branch.Stages.SelectMany(stage => stage.Notifies)
             .Where(notify => notify.Kind == "Anim" && notify.Asset is not null).Select(notify => notify.Asset!).ToArray();
-        var animSet = await FindAnimSetAsync(root, animNames[0], look, cancellationToken) ??
-                      throw new InvalidDataException($"The animation {animNames[0]} was not found in the indexed packages.");
-        // Player skills are the SK_ sequences; a monster's attacks are named anything (Att_Battle_1_01), so all are kept.
-        var set = await animations.PrepareAsync(animSet.Package, animSet.Name, keepAll: npc, cancellationToken: cancellationToken, skills: !npc);
-        if (npc)
-        {
-            // Multiple forms can share both a mesh and clip names, but animate them quite differently.
-            var wanted = animNames.ToHashSet(StringComparer.OrdinalIgnoreCase);
-            int Coverage(ModelViewerAnimationSet clips) => clips.Animations.Select(c => c.Name)
-                .Intersect(wanted, StringComparer.OrdinalIgnoreCase).Count();
-            var best = Coverage(set);
-            var preferred = classFile + "_ani";
-            if (best < wanted.Count || !preferred.Equals(set.AnimSetName, StringComparison.OrdinalIgnoreCase))
+        var equipment = npc && look?.Weapons.Count > 1 ? catalog.EquipmentStates(classFile) : null;
+        var stances = (npc && look?.Weapons.Count > 0 ? catalog.Stances(classFile) : [])
+            .Select(s => new
             {
-                var others = assets.Catalogs.Read(animSet.Package).Assets
-                    .Where(a => a.ClassName.Equals("AnimSet", StringComparison.OrdinalIgnoreCase) &&
-                                !a.ObjectName.Equals(animSet.Name, StringComparison.OrdinalIgnoreCase))
-                    .OrderByDescending(a => a.ObjectName.Equals(preferred, StringComparison.OrdinalIgnoreCase));
-                foreach (var other in others)
-                {
-                    var matchesForm = other.ObjectName.Equals(preferred, StringComparison.OrdinalIgnoreCase);
-                    if (!matchesForm && best == wanted.Count) break;
-                    ModelViewerAnimationSet candidate;
-                    try
-                    {
-                        candidate = await animations.PrepareAsync(animSet.Package, other.ObjectName, keepAll: true, cancellationToken: cancellationToken);
-                    }
-                    catch (Exception ex) when (ex is IOException or InvalidDataException or Arkive.Core.External.UmodelBridgeException)
-                    {
-                        log($"Skill preview: animation set {other.ObjectName} unavailable: {ex.Message}");
-                        continue;
-                    }
-                    var coverage = Coverage(candidate);
-                    if (coverage < best || coverage == best && !matchesForm ||
-                        !candidate.Animations.Any(c => c.Name.Equals(animNames[0], StringComparison.OrdinalIgnoreCase))) continue;
-                    set = candidate;
-                    best = coverage;
-                }
-            }
+                anim = s.Notifies.FirstOrDefault(n => n.Kind == "Anim")?.Asset,
+                hidden = s.Notifies.Where(n => n.Start == 0 && n.HideParts).SelectMany(n => n.MeshParts).Distinct().Order().ToArray()
+            }).Where(s => s.anim != null && s.hidden.Length > 0).DistinctBy(s => s.anim).Take(16).ToArray();
+        IReadOnlyList<ModelViewerAnimationSet> sets = [];
+        if (npc)
+            sets = await NpcAnimationsAsync(request, look, classFile, bones,
+                [.. animNames, .. stances.Select(s => s.anim!)], cancellationToken);
+        else if (animNames.Length > 0)
+        {
+            var animSet = await FindPlayerAnimSetAsync(root, animNames[0], look, cancellationToken) ??
+                          throw new InvalidDataException($"The animation {animNames[0]} was not found in the indexed packages.");
+            sets = [await animations.PrepareAsync(animSet.Package, animSet.Name, skills: true, cancellationToken: cancellationToken)];
         }
         Mark("animations");
 
@@ -390,11 +369,6 @@ public sealed class SkillPreviewService(
             Mark("trails");
         }
 
-        // The character as the skill shows it: the class's weapon in its hand and, for half an outfit, the class's
-        // default other half.
-        progress("Preparing the class's weapon and outfit…", 0.4);
-        var (sceneJson, weapons) = await PrepareLookAsync(request, root, classFile, look, edits, cancellationToken);
-        Mark("weapon");
 
         progress("Preparing the effects' textures, shaders and meshes…", 0.5);
         var emitters = systems.Values.SelectMany(model => model.Emitters).ToArray();
@@ -408,26 +382,25 @@ public sealed class SkillPreviewService(
             .GroupBy(n => n.System, StringComparer.OrdinalIgnoreCase)
             .ToDictionary(g => g.Key, g => g.Select(n => n.Parameters).ToArray(), StringComparer.OrdinalIgnoreCase);
         progress("Starting the skill…", 0.95);
-        var animationFolder = Path.GetRelativePath(sceneCacheRoot, set.Directory).Replace('\\', '/');
         log($"Skill preview ready: class={classFile}, skill={skill.Id} {skill.Name}, branch={branch.Name}, stages={branch.Stages.Count}, " +
-            $"effects={systems.Count}, trail bindings={tracks.Length}, animset={set.AnimSetName}, " +
+            $"effects={systems.Count}, trail bindings={tracks.Length}, animset={string.Join("+", sets.Select(set => set.AnimSetName))}, " +
             $"times: {string.Join(", ", timings)}.");
         return new SkillPlayback(sceneJson, new
         {
             type = "skill",
             weapons,
+            bodyParts = look?.Parts.Values.Where(part => npc && part.PartIndex >= 0 &&
+                    !part.Object.Equals(request.ObjectName, StringComparison.OrdinalIgnoreCase))
+                .Select(part => new { part = part.Object, partIndex = part.PartIndex }),
+            stances,
+            equipment,
             replacesHandWeapons = npc && branch.Stages.Any(UsesPairedWeaponMeshes),
             unarmed = npc && look is not null && UsesBareHands(skill.Action) &&
                 look.Weapons.Any(w => w.BattleSocket.Equals("wp_1", StringComparison.OrdinalIgnoreCase) &&
                     look.Weapons.Any(other => other.BattleSocket.Equals("wp_2", StringComparison.OrdinalIgnoreCase) && other.Mesh == w.Mesh)),
             name = skill.Name,
             branch = branch.Name,
-            animations = new
-            {
-                baseUrl = $"https://scenes.arkive.local/{animationFolder}/",
-                bones = set.Bones,
-                list = set.Animations.Select(item => new { name = item.Name, frames = item.Frames, rate = item.Rate, file = item.File }),
-            },
+            animations = sets.Select(AnimationMessage),
             stages = branch.Stages.Select((stage, index) => new
             {
                 name = stage.Name,
@@ -437,6 +410,8 @@ public sealed class SkillPreviewService(
                 ground = bossStages?[index] is { } boss ? Ground(boss) : null,
                 rate = stage.Rate,
                 anim = stage.Notifies.FirstOrDefault(notify => notify.Kind == "Anim")?.Asset,
+                visibility = stage.Notifies.Where(n => npc && n.MeshParts.Count > 0).OrderBy(n => n.Start)
+                    .Select(n => new { start = n.Start, duration = n.Duration, hide = n.HideParts, parts = n.MeshParts }),
                 notifies = stage.Notifies.Where(notify => notify.IsParticle && !notify.IsCamera && notify.Asset is not null &&
                                                           systems.ContainsKey(SystemKey(notify)))
                     .Select(notify => new
@@ -651,11 +626,11 @@ public sealed class SkillPreviewService(
         };
     }
 
-    private async Task<(string? SceneJson, object[] Weapons)> PrepareLookAsync(
+    private async Task<(string? SceneJson, object[] Weapons, IReadOnlyList<ModelViewerBone> Bones)> PrepareLookAsync(
         ModelViewerRequest request, string root, string classFile, ClassLook? look, ModelViewerEdits? edits,
         CancellationToken cancellationToken)
     {
-        if (look is null) return (null, []);
+        if (look is null) return (null, [], []);
         // The shown mesh keeps all of the mod's edits; the look's other parts and weapons show its texture and material edits.
         var partEdits = edits is null ? null : edits with { MeshGlbPath = null };
         var name = request.ObjectName.ToLowerInvariant();
@@ -707,13 +682,7 @@ public sealed class SkillPreviewService(
                         if (await assets.FindObjectAsync(setName, "animset", setPackage, cancellationToken) is { } located)
                         {
                             var set = await animations.PrepareAsync(located.PackagePath, located.Entry.ObjectName, keepAll: true, cancellationToken: cancellationToken);
-                            var folder = Path.GetRelativePath(sceneCacheRoot, set.Directory).Replace('\\', '/');
-                            own = new
-                            {
-                                baseUrl = $"https://scenes.arkive.local/{folder}/",
-                                bones = set.Bones,
-                                list = set.Animations.Select(item => new { name = item.Name, frames = item.Frames, rate = item.Rate, file = item.File }),
-                            };
+                            own = AnimationMessage(set);
                         }
                     }
                     catch (Exception exception) when (exception is IOException or InvalidDataException or Arkive.Core.External.UmodelBridgeException)
@@ -721,12 +690,14 @@ public sealed class SkillPreviewService(
                         log($"Skill preview: the animations of {weapon.Mesh.Object} could not be prepared: {exception.Message}");
                     }
                 }
-                weapons.Add(new { part = scene.Scene.Object.ObjectName, socket = weapon.BattleSocket, sockets = scene.Scene.Sockets, animations = own });
+                weapons.Add(new { part = scene.Scene.Object.ObjectName, partIndex = weapon.PartIndex,
+                    socket = weapon.BattleSocket, sockets = scene.Scene.Sockets, animations = own });
             }
         }
-        if (pieces.Count == 1) return (null, weapons.ToArray());
+        var bones = pieces[0].Scene.Bones;
+        if (pieces.Count == 1) return (null, weapons.ToArray(), bones);
         log($"Skill preview look: class={classFile}, look={look.Name}, halves={halves.Count}, weapons={weapons.Count}.");
-        return (BodyProportionSceneCombiner.Combine(pieces, sceneCacheRoot).SceneJson, weapons.ToArray());
+        return (BodyProportionSceneCombiner.Combine(pieces, sceneCacheRoot).SceneJson, weapons.ToArray(), bones);
     }
 
     private async Task<ModelViewerRequest?> FindMeshAsync(string root, LookMesh mesh, CancellationToken cancellationToken)
@@ -753,33 +724,94 @@ public sealed class SkillPreviewService(
             match.SerialSize, match.ClassName, match.ObjectName);
     }
 
+    private object AnimationMessage(ModelViewerAnimationSet set)
+    {
+        var folder = Path.GetRelativePath(sceneCacheRoot, set.Directory).Replace('\\', '/');
+        return new
+        {
+            baseUrl = $"https://scenes.arkive.local/{folder}/",
+            bones = set.Bones,
+            list = set.Animations.Select(item => new { name = item.Name, frames = item.Frames, rate = item.Rate, file = item.File }),
+        };
+    }
+
+    private async Task<Dictionary<string, AssetCatalog>> NpcAnimationPackagesAsync(ModelViewerRequest request,
+        ClassLook? look, CancellationToken cancellationToken)
+    {
+        var packages = new Dictionary<string, AssetCatalog>(StringComparer.OrdinalIgnoreCase)
+        {
+            [request.PackagePath] = assets.Catalogs.Read(request.PackagePath),
+        };
+        foreach (var named in (look?.AnimSets ?? []).Distinct())
+        {
+            if (await assets.FindObjectAsync(named.Object, "animset", named.Package, cancellationToken) is { } located)
+                packages.TryAdd(located.PackagePath, located.Catalog);
+        }
+        return packages;
+    }
+
+    // A variant may keep its combat clips beside the action file's namesake, not the look's shared mesh.
+    private AssetCatalog? ActionPackage(IReadOnlyDictionary<string, string>? files, string actionFile)
+    {
+        if (files?.GetValueOrDefault(actionFile) is not { } file || !File.Exists(file)) return null;
+        try { return assets.Catalogs.Read(file); }
+        catch (Exception ex) when (ex is IOException or InvalidDataException or UnauthorizedAccessException)
+        {
+            log($"Skill preview: animation package {actionFile} unavailable: {ex.Message}");
+            return null;
+        }
+    }
+
+    private async Task<IReadOnlyList<ModelViewerAnimationSet>> NpcAnimationsAsync(ModelViewerRequest request,
+        ClassLook? look, string actionFile, IReadOnlyList<ModelViewerBone> bones, string[] clips, CancellationToken cancellationToken)
+    {
+        if (clips.Length == 0) return [];
+        look ??= new ClassLook(actionFile, new LookMesh(request.PackageAlias, request.ObjectName), new Dictionary<string, LookMesh>(), []);
+        var resolver = new SkillAnimationResolver(bones.Select(bone => bone.Name), clips);
+        var packages = await NpcAnimationPackagesAsync(request, look, cancellationToken);
+        var files = await assets.PackageFilesAsync(cancellationToken);
+        if (ActionPackage(files, actionFile) is { } form) packages.TryAdd(form.Summary.FilePath, form);
+        var sources = packages.SelectMany(package => package.Value.Assets
+            .Where(asset => asset.ClassName.Equals("AnimSet", StringComparison.OrdinalIgnoreCase))
+            .Select(asset => new SkillAnimationSource(package.Key, asset.ObjectName)));
+        foreach (var source in SkillAnimationResolver.Candidates(look, actionFile, sources))
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            if (!resolver.Missing.Any(clip => HasSequenceName(packages[source.PackagePath].Names, clip))) continue;
+            try
+            {
+                var set = await animations.PrepareAsync(source.PackagePath, source.Name, keepAll: true, cancellationToken: cancellationToken);
+                if (!resolver.Include(set))
+                    log($"Skill preview: {source.Name} does not match the skeleton of {request.ObjectName}.");
+                if (resolver.Missing.Count == 0) break;
+            }
+            catch (Exception ex) when (ex is IOException or InvalidDataException or Arkive.Core.External.UmodelBridgeException)
+            {
+                log($"Skill preview: animation set {source.Name} unavailable: {ex.Message}");
+            }
+        }
+        if (resolver.Missing.Count > 0)
+            log($"Skill preview: {actionFile} has no matching body clips for {request.ObjectName}: {string.Join(", ", resolver.Missing)}.");
+        return resolver.Sets;
+    }
+
     private readonly Dictionary<string, (string Package, string Name)> _animSets = new(StringComparer.OrdinalIgnoreCase);
 
     /// <summary>
     /// The package and AnimSet holding an animation sequence. The asset index does not list sequences, so the player
     /// AnimSets it lists are checked for the sequence's name in their package's name table.
     /// </summary>
-    private async Task<(string Package, string Name)?> FindAnimSetAsync(string root, string sequence, ClassLook? look,
+    private async Task<(string Package, string Name)?> FindPlayerAnimSetAsync(string root, string sequence, ClassLook? look,
         CancellationToken cancellationToken)
     {
-        // Bosses share sequence names (Att_Battle_1_01, Idle_Battle_1), so the set found is remembered per look.
         var cacheKey = $"{look?.Name ?? "-"}|{sequence}";
         if (_animSets.TryGetValue(cacheKey, out var known)) return known;
         // The class look names its AnimSets; the class's own (listed after the body's) usually holds its skills.
-        (string Package, string Name)? first = null;
         foreach (var named in (look?.AnimSets ?? []).Reverse())
         {
             if (await assets.FindObjectAsync(named.Object, "animset", named.Package, cancellationToken) is not { } located) continue;
-            first ??= (located.PackagePath, located.Entry.ObjectName);
             if (!HasSequenceName(located.Catalog.Names, sequence)) continue;
             return _animSets[cacheKey] = (located.PackagePath, located.Entry.ObjectName);
-        }
-        // A monster's animations are only ever in its look's own sets (a player set with the same sequence name would
-        // play a human animation on it); the first set is tried and the missing clip reported.
-        if (look is { Name: var lookName } && !lookName.StartsWith("EFDLChar_PC_", StringComparison.OrdinalIgnoreCase))
-        {
-            if (first is { } own) _animSets[cacheKey] = own;
-            return first;
         }
         var found = await index.SearchAsync(root, "_ani", "Object", metadata(), PackageIndexSearchScope.ObjectName, null, resultLimit: 5000);
         var candidates = found.Matches

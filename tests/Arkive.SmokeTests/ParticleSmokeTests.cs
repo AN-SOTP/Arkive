@@ -101,6 +101,20 @@ internal static class ParticleSmokeTests
         var seed = new Dictionary<string, object> { ["reset"] = false };
         var values = new Dictionary<string, object> { ["power"] = 0f, ["randomseedinfo"] = seed };
         ParticleEffectModels.Inherit(values, defaults);
+        var turns = new ParticleTableModel([0, 1, 0, 0, 0, 1, 1, 1], 3, 6, 0, 0, null) { Operation = 2 };
+        var rotation = new ParticleProperty("startrotation", "structproperty", "rawdistributionvector", 0, 0, 5,
+            [new("distribution", "objectproperty", null, 0, 0, 4, []), new("op", "byteproperty", null, 0, 4, 1, [])]);
+        var extremes = turns.WithOverrides([0, 0, 0, 0, 3], rotation);
+        Assert(extremes.Operation == 3 && turns.Operation == 2 && extremes.Values == turns.Values,
+            "a seeded rotation lost its extremes-only override or altered the shared class default");
+        var textures = new Dictionary<string, string> { ["emissive_tex"] = "flare" };
+        Assert(ParticleMaterialInfo.ResolveLabel("fx_e_adba", textures) == "flare" &&
+               ParticleMaterialInfo.ResolveLabel("spark", textures) == "spark", "a flare used the master's label or replaced another texture");
+        textures["emissive_tex"] = "fx_e_adsi";
+        Assert(ParticleMaterialInfo.ResolveLabel("fx_e_adba", textures) == "null", "an unbound sprite used an editor label");
+        Assert(ParticleMaterialInfo.IsEditorLabel("cache/FX_E_TRMAC.png") && ParticleMaterialInfo.IsEditorLabel("fx_e_mase") &&
+            !ParticleMaterialInfo.IsEditorLabel("fx_e_noise_002.png") &&
+            ParticleMaterialInfo.ResolveLabel("fx_e_normal", textures) == null, "a master label was sampled or genuine noise suppressed");
         Assert(values["spinaxis"] is "z" && values["power"] is 0f, "explicit zero was lost");
         Assert(seed["randomseeds"] is int[] { Length: 1 } seeds && seeds[0] == 74 && seed["reset"] is false &&
                original["reset"] is true, "a partial seed override changed the inherited settings");

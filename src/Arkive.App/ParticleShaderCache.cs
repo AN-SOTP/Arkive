@@ -45,7 +45,8 @@ public sealed class ParticleShaderCache(UpkPackageReader packageReader, IChunkPr
             if (File.Exists(record))
             {
                 var cached = JsonSerializer.Deserialize<Record>(await File.ReadAllTextAsync(record, cancellationToken))?.Shader;
-                if (cached is null || (cached.VertexPrograms != null || !NeedsVertexSelection(index, cached)) &&
+                if (cached is null || !cached.Shaders.Values.Any(s => s.Samplers.Values.Any(ParticleMaterialInfo.IsEditorLabel)) &&
+                    (cached.VertexPrograms != null || !NeedsVertexSelection(index, cached)) &&
                     (cached.DistortionFactories?.Values.All(id => cached.Shaders.GetValueOrDefault(id)?.ZeroOffset != null)
                         ?? !index.FindMapsByName(cached.MaterialMap).Any(m => m.DistortionPixels != null)))
                     return cached;
