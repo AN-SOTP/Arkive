@@ -1,0 +1,15 @@
+Arkive 0.9.2 improves boss animation playback, model and effect previews, and the checks shown in the Mods workspace.
+
+### Boss Attacks and 3D previews
+
+- Aegir the Oppressor and other bosses can now use body animations from multiple compatible sets. Animated equipment no longer takes the place of a missing body animation. Boss Attacks flags unavailable clips.
+- Equipment and body parts follow timed visibility changes, including when scrubbing backwards. Mordum switches between unarmed, single and paired hammer poses. Other supported equipment changes include Thaemine’s stance switches and Aegir’s arm attachment.
+- Restored masked geometry such as Mordum’s head and corrected armour and wings that were being attached to nonexistent sockets.
+- Corrected stray spear effects caused by particle rotation settings. Recognised editor labels such as “Additive Basic” are filtered out of both new and cached previews.
+
+### Mods
+
+- Follow file verification progress and retry an incomplete check. Missing packages or an unavailable game folder no longer look like a successful check.
+- See when search or filters hide pending changes and use Show all to review them before applying. The library distinguishes fully overridden mods from partially active ones.
+
+Previews remain reconstructions. Separately spawned actors, scripted raid mechanics and some effects can still be missing or differ from the game.
