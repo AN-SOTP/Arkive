@@ -52,6 +52,11 @@ internal static class ViewerSmokeTests
             "A fallback lost a clip, changed an earlier stage, or hid missing data.");
         Assert(resolver.Include(new(sources[2].Name, "d", ["root", "hips", "spine"], [Clip("Absent")])) &&
                resolver.Missing.Count == 0, "A socketed part may share the body's animation set.");
+        var props = new SkillAnimationResolver(["root", "hips"], ["A", "B"]);
+        foreach (var name in new[] { "A", "B" })
+            props.Include(new(name, name, ["root", "hips"], [Clip("idle_battle_1"), Clip(name)]), includeIdleReference: true);
+        Assert(props.Sets.SelectMany(s => s.Animations).Select(a => a.Name).SequenceEqual(["A", "idle_battle_1", "B"]) &&
+               props.Missing.Count == 0, "The prop reference should be optional and included just once.");
     }
 
     private static void TestPropertyTree()

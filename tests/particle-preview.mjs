@@ -1055,6 +1055,21 @@ const { createSkillPreview, distributeSockets, resolvePartVisibility } = await i
   assert.deepEqual(stages[4].initialHidden, [0, 2]);
   assert.deepEqual(stages[5].initialHidden, [0, 1, 2]);
 }
+{
+  const prop = { partIndex: 3, root: { parent: 'mount' }, propIdle: 'idle_battle_1', clips: new Map([['Att_Open', {}]]) };
+  const fixed = (x, positions = 1, rotations = 1) => ({
+    bones: [['mount']], tracks: [{ position: [x, 0, 0], positions, rotations }]
+  });
+  const clips = new Map([
+    ['Idle_Battle_1', fixed(-1, 8)], ['Att_Zero', fixed(.01)], ['Att_Parked', fixed(-1)],
+    ['Att_Hold', fixed(-.6)], ['Att_Move', fixed(-1, 8)], ['Att_Turn', fixed(-1, 1, 8)], ['Att_Open', fixed(-1)]
+  ]);
+  const stages = [null, 'Att_Zero', 'Att_Parked', 'Att_Hold', 'Att_Move', 'Att_Turn', 'Att_Open', 'Att_Unknown', 'Idle_Battle_1']
+    .map(anim => ({ anim, duration: 1 }));
+  resolvePartVisibility(stages, [prop, { partIndex: 0, root: { parent: 'hand' } }], clips, []);
+  assert.deepEqual(stages[0].initialHidden, [3]);
+  assert.deepEqual(stages.filter(s => s.parkedParts?.includes(3)).map(s => s.anim), ['Att_Zero', 'Att_Parked']);
+}
 const { bossCueAt, bossCueRoutes } = await import(new URL('boss-cues.js', viewer));
 {
   const move = { kind: 'move', start: .5, stages: [1, 2] };

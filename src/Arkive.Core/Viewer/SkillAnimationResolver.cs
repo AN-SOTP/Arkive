@@ -39,11 +39,17 @@ public sealed class SkillAnimationResolver(IEnumerable<string> bodyBones, IEnume
         return (matched > 1 || matched == 1 && _bones.Count == 1) && matched * 2 >= Math.Min(_bones.Count, tracks.Count);
     }
 
-    public bool Include(ModelViewerAnimationSet set)
+    public bool Include(ModelViewerAnimationSet set, bool includeIdleReference = false)
     {
         if (!Compatible(set.Bones)) return false;
         var found = set.Animations.Where(clip => clip.Frames > 0 && _missing.Remove(clip.Name)).ToArray();
-        if (found.Length > 0) _sets.Add(set with { Animations = found });
+        if (found.Length == 0) return true;
+        if (includeIdleReference && !found.Any(IsIdle) && !_sets.Any(s => s.Animations.Any(IsIdle)) &&
+            set.Animations.FirstOrDefault(IsIdle) is { } idle)
+            found = [.. found, idle];
+        _sets.Add(set with { Animations = found });
         return true;
+
+        static bool IsIdle(ModelViewerAnimation clip) => clip.Frames > 0 && Names.Equals(clip.Name, "Idle_Battle_1");
     }
 }

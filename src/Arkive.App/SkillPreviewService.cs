@@ -768,6 +768,7 @@ public sealed class SkillPreviewService(
         if (clips.Length == 0) return [];
         look ??= new ClassLook(actionFile, new LookMesh(request.PackageAlias, request.ObjectName), new Dictionary<string, LookMesh>(), []);
         var resolver = new SkillAnimationResolver(bones.Select(bone => bone.Name), clips);
+        var animatedProp = look.Weapons.Count > 1 && look.Weapons.Any(w => w.AnimSetName is not null);
         var packages = await NpcAnimationPackagesAsync(request, look, cancellationToken);
         var files = await assets.PackageFilesAsync(cancellationToken);
         if (ActionPackage(files, actionFile) is { } form) packages.TryAdd(form.Summary.FilePath, form);
@@ -781,7 +782,7 @@ public sealed class SkillPreviewService(
             try
             {
                 var set = await animations.PrepareAsync(source.PackagePath, source.Name, keepAll: true, cancellationToken: cancellationToken);
-                if (!resolver.Include(set))
+                if (!resolver.Include(set, includeIdleReference: animatedProp))
                     log($"Skill preview: {source.Name} does not match the skeleton of {request.ObjectName}.");
                 if (resolver.Missing.Count == 0) break;
             }

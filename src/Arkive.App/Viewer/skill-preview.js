@@ -227,7 +227,11 @@ export function createSkillPreview(context) {
       part.scale.setScalar(1);
       const animatedArm = weapon.partIndex >= 0 && weapon.animations?.list?.length &&
         /^wp_\d+$/i.test(weapon.socket) && /[-_]forearm(?:__ARKIVE_\d+)?$/i.test(holder.bone.name);
-      player.weapons.push({ ...weapon, animatedArm, root: part, clips: new Map() });
+      const propIdle = weapons.length > 1 && weapon.partIndex >= 0 && /^wp_\d+$/i.test(weapon.socket) &&
+        holder.bone.name.replace(/__ARKIVE_\d+$/, '').toLowerCase() === 'b_' + weapon.socket.toLowerCase() &&
+        weapon.animations?.list?.some(item => /^att_/i.test(item.name)) &&
+        weapon.animations.list.find(item => /^idle_battle_1$/i.test(item.name))?.name;
+      player.weapons.push({ ...weapon, animatedArm, propIdle, root: part, clips: new Map() });
     }
     root.userData.skillWeapons = player.weapons;
     requestRender();
@@ -348,7 +352,7 @@ export function createSkillPreview(context) {
     // A part with animations of its own (a boss's coffin) plays the one named like its owner's.
     for (const weapon of player.weapons) {
       if (!weapon.animations || !animation.loadPart) continue;
-      for (const anim of wanted) {
+      for (const anim of weapon.propIdle ? [...wanted, weapon.propIdle] : wanted) {
         const info = weapon.animations.list.find((item) => item.name.toLowerCase() === anim.toLowerCase());
         if (info && !weapon.clips.has(anim)) {
           const clip = await animation.loadPart(weapon.animations.baseUrl, weapon.animations.bones, info, weapon.root);
@@ -359,8 +363,10 @@ export function createSkillPreview(context) {
     }
     if (player.data !== data) return;
     const stances = data.stances ?? [];
-    const poses = stances.length ? new Map(player.clips) : player.clips;
-    for (const { anim } of stances) {
+    const references = new Set(stances.map(s => s.anim));
+    if (player.weapons.some(w => w.propIdle)) references.add('Idle_Battle_1');
+    const poses = references.size ? new Map(player.clips) : player.clips;
+    for (const anim of references) {
       if (poses.has(anim)) continue;
       for (const source of sources) {
         const info = source.list.find(item => item.name.toLowerCase() === anim.toLowerCase());
@@ -671,13 +677,14 @@ export function createSkillPreview(context) {
     for (const weapon of player.weapons) {
       const clip = stage.anim ? weapon.clips?.get(stage.anim) : null;
       if (clip) animation.posePart(clip, clipTime(stage, clip, local));
+      else if (weapon.propIdle && weapon.clips.has(weapon.propIdle)) animation.posePart(weapon.clips.get(weapon.propIdle), 0);
       const bone = weapon.root.parent;
       const replaced = (player.data?.replacesHandWeapons && /^wp_\d+$/i.test(weapon.socket)) ||
         (player.data?.unarmed && (/^wp_[12]$/i.test(weapon.socket) ||
           (/^wp_3$/i.test(weapon.socket) && weapon.sockets?.some(s => /^startcontrol1$/i.test(s.name)))));
       const inactiveArm = weapon.animatedArm && stage.anim && !clip?.tracks?.some(t => t.rotations > 1 || t.positions > 1);
       weapon.root.visible = !replaced && !inactiveArm && !hiddenPart(stage, local, weapon.partIndex) &&
-        !(bone?.isBone && animation.parked?.(bone));
+        !(bone?.isBone && !stage.trackedParts?.includes(weapon.partIndex) && animation.parked?.(bone));
     }
   }
 
@@ -843,15 +850,16 @@ export function createSkillPreview(context) {
 
 function hiddenPart(stage, local, index) {
   if (!(index >= 0)) return false;
-  if (!stage.visibility?.length) return stage.initialHidden?.includes(index) ?? false;
+  const parked = stage.parkedParts?.includes(index) ?? false;
+  if (!stage.visibility?.length) return parked || (stage.initialHidden?.includes(index) ?? false);
   const time = Math.min(local, Math.max(0, (stage.visibilityEnd ?? stage.duration) - 0.0001));
-  let hidden = stage.initialHidden?.includes(index) ?? false;
+  let hidden = parked || (stage.initialHidden?.includes(index) ?? false);
   let explicit = false;
   for (const cue of stage.visibility) {
     if (time < cue.start) break;
     if (cue.duration > 0 && time >= cue.start + cue.duration) continue;
     if (!explicit && cue.hide) {
-      hidden = false;
+      hidden = parked;
       explicit = true;
     }
     if (cue.parts.includes(-1) || cue.parts.includes(index)) hidden = cue.hide;
@@ -862,9 +870,12 @@ function hiddenPart(stage, local, index) {
 export function resolvePartVisibility(stages, weapons, clips, stances, equipment) {
   const mounts = [...new Set(weapons.filter(w => w.partIndex >= 0).map(w => w.root.parent))];
   if (!mounts.length) return;
+  const track = (clip, bone) => clip?.tracks?.[clip.bones.findIndex(group => group?.includes(bone))];
+  const props = weapons.filter(w => w.propIdle).map(w =>
+    ({ weapon: w, idle: track(clips.get('Idle_Battle_1'), w.root.parent) }));
   function grip(clip) {
     if (!clip?.tracks) return null;
-    const tracks = mounts.map(bone => clip.tracks[clip.bones.findIndex(group => group?.includes(bone))]);
+    const tracks = mounts.map(bone => track(clip, bone));
     return tracks.every(Boolean) ? tracks.flatMap(t => Array.from(t.position.slice(0, 3))) : null;
   }
   const references = stances.map(s => ({ ...s, grip: grip(clips.get(s.anim)) })).filter(s => s.grip);
@@ -885,6 +896,17 @@ export function resolvePartVisibility(stages, weapons, clips, stances, equipment
     const stance = equipment && /^(?:att|idle|move|turn)_(battle|status\d+)_/i.exec(stage.anim)?.[1].toLowerCase();
     const inferred = stance && !cues.length ? equipment[stance] : null;
     stage.initialHidden = match?.hidden ?? inferred ?? (alternate ? previous ?? (stage.anim ? idle?.hidden : null) : null);
+    // Independent props can be parked at the origin or on the idle's first key. A held
+    // pose elsewhere, a moving mount or a matching part clip still belongs to the attack.
+    if (/^att_/i.test(stage.anim) && !match && !inferred) for (const { weapon, idle } of props) {
+      const mount = track(clips.get(stage.anim), weapon.root.parent);
+      if (!mount || !idle || !(idle.positions > 1 || idle.rotations > 1)) continue;
+      (stage.trackedParts ??= []).push(weapon.partIndex);
+      if (mount.positions !== 1 || mount.rotations !== 1 || weapon.clips.get(stage.anim)) continue;
+      if (Math.hypot(...mount.position) < .02 ||
+          mount.position.every((value, i) => Math.abs(value - idle.position[i]) < .001))
+        (stage.parkedParts ??= []).push(weapon.partIndex);
+    }
     if (alternate && (stage.initialHidden || cues.length)) {
       if (cues.length) stage.visibilityEnd = Math.min(stage.duration,
         Math.max(...cues.map(c => c.duration > 0 ? c.start + c.duration : stage.duration)));
