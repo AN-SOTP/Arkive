@@ -3,6 +3,7 @@ using System.Reflection;
 using System.Windows;
 using System.Windows.Controls;
 using Arkive.App;
+using Arkive.Core.Mods;
 using static Program;
 
 /// <summary>
@@ -23,7 +24,7 @@ internal static class ReadyCheckedChecks
     public static Task UntilCheckedAsync(MainWindow window) =>
         UntilAsync(() => !Checking(window), () => "Launch did not finish checking the mods.", TimeSpan.FromSeconds(60));
 
-    public static async Task VerifyAsync(string root, Func<string, MainWindow> create)
+    public static async Task VerifyAsync(string root, Func<string, MainWindow> create, string? screenshotDirectory)
     {
         var remembered = Path.Combine(root, "cache", "mods-list-state.json");
         // The window just closed remembered its last verified list (written in the background after each refresh).
@@ -41,6 +42,14 @@ internal static class ReadyCheckedChecks
             Check(Checking(window), "The remembered list was not on screen while the mods were being checked.");
             Check(Control<TextBlock>(window, "ModLibraryCheckingText").Visibility == Visibility.Visible,
                 "The Mods tab does not say it is checking the mods' files.");
+            var stage = Control<TextBlock>(window, "ModCheckTitle");
+            var complete = Control<StackPanel>(window, "ModCheckComplete");
+            await UntilAsync(() => stage.Text.Contains("2 of 5"), () => "Did not reach the working file check: " + stage.Text);
+            Check(stage.Text.Contains("working files") &&
+                  Control<TextBlock>(window, "ModLibraryCheckingText").Text.Contains("Editing") &&
+                  complete.Visibility == Visibility.Collapsed,
+                "A remembered list did not explain which checks are blocking edits: " + stage.Text);
+            if (screenshotDirectory is not null) Capture(window, screenshotDirectory, "mods-checking.png");
             string[] closed =
             [
                 "ModLibraryApplyButton", "ModLibraryNewButton", "ModLibraryImportButton", "ModLibraryRefreshButton",
@@ -92,6 +101,51 @@ internal static class ReadyCheckedChecks
                   note > ready && note < checkedAt,
                 "The session log does not show Ready from the remembered list before Checked.");
             Console.WriteLine("PASS: once the mods are checked the note goes and every action opens; the log has Ready, then Checked");
+            if (typeof(MainWindow).GetField("_backgroundCheck", Private)!.GetValue(window) is Task background) await background;
+            await UntilAsync(() => complete.IsVisible, () => "A clean check did not show completion: " + stage.Text);
+
+            var store = new ArkiveModLibrary(Path.Combine(root, "mods"), Path.Combine(root, "staging", "mod-library"));
+            var broken = Directory.CreateDirectory(Path.Combine(root, "unreadable-game")).FullName;
+            File.WriteAllBytes(Path.Combine(broken, "fixture-package.upk"), [1, 2, 3]);
+            await store.SetGamePackagesDirectoryAsync(broken);
+            // Model a warning from a previous launch, then exercise the real game-file reader and Retry.
+            typeof(MainWindow).GetField("_lastOutsideCount", Private)!.SetValue(window, 1);
+            Control<MenuItem>(window, "ModLibraryRefreshButton").RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
+            var retry = Control<Button>(window, "ModCheckRetry");
+            await UntilAsync(() => retry.IsVisible, () => "An unreadable package was shown as checked: " + stage.Text);
+            var pending = Control<TextBlock>(window, "ModLibraryPendingText");
+            Check(!complete.IsVisible && stage.Text.Contains("Check incomplete") && pending.Text.Contains("Unverified") &&
+                  pending.Text.Contains("1 game file") && retry.IsEnabled,
+                $"The check lost an earlier warning: {stage.Text}, {pending.Text}");
+            if (screenshotDirectory is not null) Capture(window, screenshotDirectory, "mods-incomplete.png");
+            await store.SetGamePackagesDirectoryAsync(Directory.CreateDirectory(Path.Combine(root, "empty-game")).FullName);
+            retry.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            await UntilAsync(() => retry.IsVisible && stage.Text.Contains("fixture-package.upk"),
+                () => "A missing game file was not identified: " + stage.Text);
+            Check(!complete.IsVisible && pending.Text.Contains("Unverified"), "Missing files cleared a previous warning.");
+            await store.SetGamePackagesDirectoryAsync(Path.Combine(root, "Packages"));
+            retry.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            await UntilAsync(() => complete.IsVisible, () => "Retry did not complete: " + stage.Text);
+            Check(!retry.IsVisible && !pending.Text.Contains("Unverified"),
+                "Retry left the previous warning on a verified clean list.");
+            Console.WriteLine("PASS: unreadable and missing game files preserve the previous warning until a successful retry");
+
+            var mixed = Path.Combine(root, "downloads", "Mixed priority.arkive");
+            ModPackChecks.WriteMod(mixed, "Mixed priority", includeUniqueAsset: true);
+            var imported = await store.ImportAsync(mixed);
+            await store.SetEnabledAsync(imported.Entry.ModId, true);
+            Control<MenuItem>(window, "ModLibraryRefreshButton").RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
+            await UntilAsync(() => complete.IsVisible && grid.Items.Count > rows.Length);
+            grid.SelectedItem = grid.Items.Cast<object>().Single(row =>
+                row.GetType().GetProperty("DisplayName")!.GetValue(row) as string == "Mixed priority");
+            Check(Control<TextBlock>(window, "ModConflictTitle").Text == "Partially overridden" &&
+                  Control<TextBlock>(window, "ModConflictSummary").Text.Contains("1 of 2 changes will apply"),
+                "The partial override did not say how many changes apply.");
+            if (screenshotDirectory is not null) Capture(window, screenshotDirectory, "mods-partial.png");
+            Control<TextBox>(window, "ModLibrarySearchTextBox").Text = "sky";
+            Check(Control<Button>(window, "ModHiddenChangesButton").Content as string == "2 hidden mods have pending changes.",
+                "The filtered count included a fully overridden mod or missed a partial one.");
+            Console.WriteLine("PASS: a partial override identifies the winning share and counts once toward pending changes");
         }
         finally
         {

@@ -191,7 +191,7 @@ internal static class LaunchSmokeTests
             "launch did not read each store exactly once: " + string.Join(", ", walks.Select(pair => $"{pair.Key}={pair.Value}")));
         using (var modsList = JsonDocument.Parse(File.ReadAllBytes(dump)))
             Assert(modsList.RootElement.GetProperty("rowCount").GetInt32() == summary.Mods &&
-                   modsList.RootElement.GetProperty("statusText").GetString()!.StartsWith($"{summary.Mods} mod(s)", StringComparison.Ordinal),
+                   modsList.RootElement.GetProperty("statusText").GetString()!.StartsWith($"{summary.Mods:N0} mods, {summary.EnabledMods:N0} enabled,", StringComparison.Ordinal),
                 "the Mods list dump does not hold the fixture's mods: " + modsList.RootElement.GetProperty("statusText").GetString());
         Assert(report.Steps.Where(step => step.Skipped).Select(step => step.Id).Order(StringComparer.Ordinal).SequenceEqual(
                 ["cache-save", "download-and-viewer-cleanup", "game-update-notice", "mod-file-import", "package-build-trim", "preview-cache-cleanup"]),
@@ -212,10 +212,9 @@ internal static class LaunchSmokeTests
 
     private static void TestRememberedLaunch()
     {
-        var root = Path.Combine(fixtureDirectory, "launch-remembered");
-        if (Directory.Exists(root)) Directory.Delete(root, recursive: true);
-        LaunchFixture.CreateAsync(root, new LaunchFixtureOptions(MeshEdits: 24, Textures: 16, Effects: 20, Materials: 12,
-            Packages: 8, BuildsPerPackage: 1, Mods: 8, EnabledShare: 0.5)).GetAwaiter().GetResult();
+        var root = Path.Combine(fixtureDirectory, "launch-incomplete");
+        var fixture = new LaunchFixtureOptions(MeshEdits: 24, Textures: 16, Effects: 20, Materials: 12,
+            Packages: 8, BuildsPerPackage: 1, Mods: 8, EnabledShare: 0.5);
         LaunchMeasurementReport Run(string name, string options)
         {
             var output = Path.Combine(fixtureDirectory, $"launch-remembered-{name}.json");
@@ -229,6 +228,15 @@ internal static class LaunchSmokeTests
         string Dump(string name) => Path.Combine(fixtureDirectory, $"launch-remembered-{name}-mods.json");
         static string? Note(LaunchMeasurementReport report, string step) => report.Steps.Single(item => item.Id == step).Note;
 
+        // LaunchFixture's dummy builds have no deployment-readiness records. The index can be saved,
+        // but an inconclusive install check must not publish a verified Mods list for the next launch.
+        LaunchFixture.CreateAsync(root, fixture).GetAwaiter().GetResult();
+        Run("incomplete", "--wait-background");
+        Assert(File.Exists(WorkingFileIndex.PathFor(root)) && !File.Exists(ArkiveModListMemory.PathFor(root)),
+            "the launch with unreadable package builds did not distinguish the working-file index from a verified list");
+
+        root = Path.Combine(fixtureDirectory, "launch-remembered");
+        LaunchFixture.CreateAsync(root, fixture with { BuildsPerPackage = 0 }).GetAwaiter().GetResult();
         // The first launch has nothing remembered: it reads every working file and keeps the index and the list.
         var first = Run("first", $"--wait-background --dump-mods-list \"{Dump("first")}\"");
         Assert(Note(first, "remembered-list") == "none usable", "the first launch found a remembered Mods list");

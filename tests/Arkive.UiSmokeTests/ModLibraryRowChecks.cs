@@ -85,7 +85,7 @@ internal static class ModLibraryRowChecks
         var material = new ArkiveModFileAsset(
             Guid.NewGuid().ToString("N"), UnifiedPackageAssetKind.MaterialInstanceConstant, "UI material",
             new ArkiveModAssetTarget("fixture_alias", "fixture-package.upk", "MaterialInstanceConstant", "fixture_mi", 4,
-                new string('A', 64), new string('B', 64)), [])
+                ModPackChecks.FixturePackageHash, new string('B', 64)), [])
         {
             Material = new ArkiveModMaterialData([new MaterialScalarEdit("Roughness", 0.5f, 0.8f)], [], [], null),
         };

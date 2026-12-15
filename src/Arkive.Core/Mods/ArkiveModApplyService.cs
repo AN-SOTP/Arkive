@@ -1513,13 +1513,19 @@ public sealed class ArkiveModApplyService
     /// True for a project of <paramref name="knownPackages"/> whose build the caller has just proved in the game with a
     /// receipt this check accepts (see <see cref="ProvesInstalledByThisArkive"/>), so that build is not inspected again.
     /// </param>
+    /// <param name="onUnavailable">Receives skipped package names, or null if the game folder is unavailable.</param>
     public async Task<IReadOnlyList<ArkiveModOutsideChange>> FindOutsideChangesAsync(
         IReadOnlyList<GuidedTexturePackageEntry>? knownPackages,
         CancellationToken cancellationToken = default,
-        Func<GuidedTexturePackageEntry, bool>? installedByThisArkive = null)
+        Func<GuidedTexturePackageEntry, bool>? installedByThisArkive = null,
+        Action<string?>? onUnavailable = null)
     {
         var library = await _context.Library.LoadAsync(cancellationToken).ConfigureAwait(false);
-        if (library.GamePackagesDirectory is not { } gameDirectory || !Directory.Exists(gameDirectory)) return [];
+        if (library.GamePackagesDirectory is not { } gameDirectory || !Directory.Exists(gameDirectory))
+        {
+            if (library.Mods.Any(mod => mod.Manifest.Assets.Count > 0)) onUnavailable?.Invoke(null);
+            return [];
+        }
         var packages = knownPackages ?? await _context.Packages.LoadAsync(cancellationToken).ConfigureAwait(false);
         var changes = new List<ArkiveModOutsideChange>();
         foreach (var group in library.Mods.SelectMany(mod => mod.Manifest.Assets)
@@ -1528,7 +1534,11 @@ public sealed class ArkiveModApplyService
         {
             cancellationToken.ThrowIfCancellationRequested();
             var path = Path.Combine(gameDirectory, group.Key);
-            if (!File.Exists(path)) continue;
+            if (!File.Exists(path))
+            {
+                onUnavailable?.Invoke(group.Key);
+                continue;
+            }
             // A clean file needs no install-state check, which reads every build of its package project.
             var hash = await ArkiveModEditSnapshot.HashFileCachedAsync(path, cancellationToken).ConfigureAwait(false);
             var clean = group.Select(asset => asset.Target.SourcePackageSha256.ToUpperInvariant())

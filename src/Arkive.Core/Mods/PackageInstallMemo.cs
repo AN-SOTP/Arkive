@@ -76,7 +76,11 @@ public sealed record PackageInstallCheck(
     GuidedTexturePackageEntry Package,
     PackageInstallSummary? Summary,
     bool FromMemo,
-    PackageInstallMemoEntry? Entry);
+    PackageInstallMemoEntry? Entry)
+{
+    /// <summary>A check failed, as distinct from a successful check of a file too recent to cache.</summary>
+    public bool Inconclusive { get; init; }
+}
 
 /// <param name="FileChecks">Files whose length and write time were looked at to decide whether an entry still holds.</param>
 public sealed record PackageInstallChecks(
@@ -202,7 +206,8 @@ public static class PackageInstallMemo
         string dataRoot,
         bool useMemo,
         int parallelism = PackageInstallStateService.Parallelism,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        IProgress<(int Completed, int Total)>? progress = null)
     {
         ArgumentNullException.ThrowIfNull(service);
         ArgumentNullException.ThrowIfNull(packages);
@@ -210,7 +215,15 @@ public static class PackageInstallMemo
         foreach (var entry in memo?.Entries ?? [])
             known.TryAdd(Path.GetFullPath(WorkingFileIndex.FullPath(entry.ManifestPath, dataRoot)), entry);
         var results = new PackageInstallCheck[packages.Count];
-        int fromMemo = 0, inspected = 0, notRemembered = 0, checks = 0;
+        int fromMemo = 0, inspected = 0, notRemembered = 0, checks = 0, completed = 0;
+        // Keep the dispatch queue small even for libraries with thousands of packages.
+        var interval = Math.Max(1, (packages.Count + 99) / 100);
+        void ReportPackage()
+        {
+            if (progress is null) return;
+            var count = Interlocked.Increment(ref completed);
+            if (count % interval == 0 || count == packages.Count) progress.Report((count, packages.Count));
+        }
         await Parallel.ForEachAsync(Enumerable.Range(0, packages.Count),
             new ParallelOptions { MaxDegreeOfParallelism = Math.Max(1, parallelism), CancellationToken = cancellationToken },
             async (position, token) =>
@@ -225,6 +238,7 @@ public static class PackageInstallMemo
                     {
                         results[position] = new PackageInstallCheck(package, summary, true, old);
                         Interlocked.Increment(ref fromMemo);
+                        ReportPackage();
                         return;
                     }
                 }
@@ -232,6 +246,7 @@ public static class PackageInstallMemo
                 results[position] = check;
                 Interlocked.Increment(ref inspected);
                 if (check.Entry is null) Interlocked.Increment(ref notRemembered);
+                ReportPackage();
             }).ConfigureAwait(false);
         return new PackageInstallChecks(results, fromMemo, inspected, notRemembered, checks);
     }
@@ -285,7 +300,7 @@ public static class PackageInstallMemo
         var settledBefore = (DateTime.UtcNow - SettleTime).Ticks;
         var (state, files) = await service.ResolveWithFilesAsync(package, cancellationToken).ConfigureAwait(false);
         var summary = PackageInstallSummary.Of(state);
-        if (files is null) return new PackageInstallCheck(package, summary, false, null);
+        if (files is null) return new PackageInstallCheck(package, summary, false, null) { Inconclusive = true };
         var stamps = files.Select(path => WorkingFileIndex.Stamp(path, dataRoot)).ToArray();
         var steady = stamps.All(stamp =>
             (!stamp.Exists || stamp.WriteTicks < settledBefore) &&

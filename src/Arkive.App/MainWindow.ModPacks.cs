@@ -93,7 +93,8 @@ public partial class MainWindow : Window
         var ties = rows.Count(row => row.Tied);
         ModOverlapTitleText.Text = tied
             ? $"{ties:N0} priority {(ties == 1 ? "tie needs" : "ties need")} a choice"
-            : $"{rows.Length:N0} {(rows.Length == 1 ? "overlap" : "overlaps")} resolved";
+            : $"{rows.Length:N0} {(rows.Length == 1 ? "overlap" : "overlaps")}  ·  " +
+              (_modOverlaps.Any(item => item.WinnerPriority == item.OtherPriority) ? "Winners determined" : "Higher priority wins");
         if (_visibleOverlapSignature != signature) ModOverlapDetails.IsExpanded = tied;
         _visibleOverlapSignature = signature;
         ModOverlapList.ItemsSource = rows.Take(3).ToArray();

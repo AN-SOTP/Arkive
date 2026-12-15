@@ -30,6 +30,18 @@ internal static class ModSearchDropChecks
         Check(Names(grid).SequenceEqual(["UI pack - sky"]) && count.Text == $"Showing 1 of {all.Length:N0} mods." && clear.IsEnabled &&
               grid.SelectedItem is not null && Name(grid.SelectedItem) == "UI pack - sky",
             $"Typing part of a name did not filter the Mods list to that mod: shown={string.Join(", ", Names(grid))}, count={count.Text}.");
+        var hidden = Control<Button>(window, "ModHiddenChangesButton");
+        var apply = Control<Button>(window, "ModLibraryApplyButton");
+        Check(hidden.IsVisible && hidden.Content is string label && label.StartsWith("1 hidden mod has pending changes") &&
+              apply.Content as string == "Apply all changes", $"Hidden changes are unclear: {hidden.Content}, {apply.Content}.");
+        var disabled = Control<Panel>(window, "WorkspacePages").Children.OfType<Button>()
+            .Single(button => button.Content as string == "Disabled");
+        disabled.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        Check(hidden.IsVisible && search.Text == "SKY", "Combining sidebar and search filters lost the hidden changes.");
+        hidden.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        Check(!hidden.IsVisible && apply.Content as string == "Apply changes" && search.Text == "" && grid.Items.Count == all.Length,
+            "Revealing hidden changes did not restore the full list and normal Apply label.");
+        Console.WriteLine("PASS: the Mods footer counts hidden pending mods and can reveal the entire selection");
         search.Text = "UI author";
         Check(Names(grid).Length == 1 && Author(grid.Items[0]) == "UI author",
             "Typing an author did not show only that author's mod: " + string.Join(", ", Names(grid)));
@@ -42,7 +54,9 @@ internal static class ModSearchDropChecks
         search.Text = "sky";
         Invoke(window, "ModLibraryRefreshButton_Click", null, new RoutedEventArgs());
         await UntilAsync(() => Control<Button>(window, "ModLibraryApplyButton").IsEnabled && Control<Panel>(window, "BusyOverlay").Visibility != Visibility.Visible);
-        Check(Names(grid).SequenceEqual(["UI pack - sky"]) && count.Text == $"Showing 1 of {all.Length:N0} mods.",
+        await UntilAsync(() => Control<StackPanel>(window, "ModCheckComplete").IsVisible,
+            () => "A valid package did not finish checking: " + Control<TextBlock>(window, "ModCheckTitle").Text);
+        Check(hidden.IsVisible && Names(grid).SequenceEqual(["UI pack - sky"]) && count.Text == $"Showing 1 of {all.Length:N0} mods.",
             "Refreshing the Mods list lost the search: " + string.Join(", ", Names(grid)));
         if (screenshotDirectory is not null) Capture(window, screenshotDirectory, "mod-search.png");
         Check(window.GetType().GetField("_modLibraryRows", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(window) is Array { Length: var total } &&

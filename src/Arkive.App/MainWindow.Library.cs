@@ -168,10 +168,10 @@ public partial class MainWindow : Window
         // Launch waits only for what the Mods tab shows. The advanced views (exports, baselines, meshes, materials,
         // package projects, mod sets, mesh packages, the game update check, the conflict audit) read theirs when
         // first opened; see MainWindow.ViewLoading.
-        ModLibraryCheckingText.Visibility = Visibility.Visible;
+        ShowModCheckStage(ModCheckStage.Library);
         try
         {
-            ReportStartup("Reading the mod library…", database: "Loaded when a page needs it.", databaseDone: true);
+            ReportStartup(database: "Loaded when a page needs it.", databaseDone: true);
             await steps.RunAsync("library", InitializeArkiveModLibraryAsync);
             // Ready: the list as Arkive last verified it, while the mods are checked again.
             _readyFromMemory = await steps.RunAsync("remembered-list", ShowRememberedModListAsync,
@@ -181,7 +181,7 @@ public partial class MainWindow : Window
                 _startupWindow?.Close();
                 ReachLaunchMoment("ready", steps, startup, "remembered list");
             }
-            ReportStartup("Checking your mods' files…");
+            ShowModCheckStage(ModCheckStage.WorkingFiles);
             await steps.RunAsync("mods-list", CheckModsAsync);
         }
         finally
@@ -191,7 +191,8 @@ public partial class MainWindow : Window
         // Without a remembered list the verified one is the first shown.
         if (!_readyFromMemory) ReachLaunchMoment("ready", steps, startup, "verified list");
         ReachLaunchMoment("checked", steps, startup);
-        ReportStartup($"{_arkiveModLibraryManifest.Mods.Count:N0} mod(s), " +
+        ReportStartup(_modCheckIssue is not null ? "Check incomplete · " + _modCheckIssue :
+            $"{_arkiveModLibraryManifest.Mods.Count:N0} mod(s), " +
                       $"{_arkiveModLibraryManifest.Mods.Count(mod => mod.Enabled):N0} enabled.", modsDone: true);
         Log($"Startup mods loaded in {startup.Elapsed.TotalSeconds:N1}s.");
 

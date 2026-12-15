@@ -46,14 +46,28 @@ public partial class MainWindow
     private void ShowModOverlapSummary(ModLibraryRow row)
     {
         var tied = row.Status.TiedCount > 0;
-        ModConflictIcon.SetResourceReference(System.Windows.Shapes.Path.DataProperty, tied ? "Icon.alert" : "Icon.check");
-        ModConflictIcon.SetResourceReference(System.Windows.Shapes.Shape.StrokeProperty, tied ? "WarningTextBrush" : "SuccessTextBrush");
+        var lost = row.Status.OverriddenCount;
+        var won = row.Status.WinningCount;
+        ModConflictIcon.SetResourceReference(System.Windows.Shapes.Path.DataProperty,
+            tied ? "Icon.alert" : lost > 0 ? "Icon.minus" : "Icon.check");
+        ModConflictIcon.SetResourceReference(System.Windows.Shapes.Shape.StrokeProperty,
+            tied ? "WarningTextBrush" : lost > 0 ? "TextSecondaryBrush" : "SuccessTextBrush");
+        ModConflictTitle.Text = tied ? "Priority tie"
+            : lost == 0 ? "Wins all conflicts"
+            : won == 0 ? "Fully overridden" : "Partially overridden";
+
+        // A mod can win one overlap and lose another. Explain a loss first whenever there is one.
         var id = row.Entry.ModId;
-        var overlap = _modOverlaps.FirstOrDefault(item => !item.Tied && (item.WinnerModId == id || item.OtherModId == id));
+        var overlap = _modOverlaps.FirstOrDefault(item => !item.Tied &&
+            (lost > 0 ? item.OtherModId == id : item.WinnerModId == id));
+        var effect = won == 0 ? "None of this mod’s changes will apply."
+            : $"{won:N0} of {won + lost:N0} changes will apply.";
+        var reason = overlap is null ? string.Empty
+            : overlap.WinnerPriority == overlap.OtherPriority ? $"{overlap.WinnerName} wins by save time."
+            : $"{overlap.WinnerName} has higher priority than {overlap.OtherName} ({overlap.WinnerPriority:N0} over {overlap.OtherPriority:N0}).";
         ModConflictSummary.Text = tied ? "Choose which mod takes priority before applying."
-            : overlap is null ? string.Empty
-            : new ModOverlapRow(new(overlap.WinnerModId, overlap.WinnerName, overlap.WinnerPriority, null),
-                new(overlap.OtherModId, overlap.OtherName, overlap.OtherPriority, null), false, overlap.SharedAssets).Text;
+            : lost > 0 ? $"{effect} {reason}".TrimEnd()
+            : reason;
         ModConflictSummary.Visibility = ModConflictSummary.Text.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
     }
 

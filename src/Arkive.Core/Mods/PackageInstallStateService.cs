@@ -191,7 +191,8 @@ public sealed class PackageInstallStateService
     /// </summary>
     public async Task<IReadOnlyDictionary<GuidedTexturePackageEntry, PackageDeploymentState?>> ResolveAllAsync(
         IEnumerable<GuidedTexturePackageEntry> packages,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        Action? onInconclusive = null)
     {
         ArgumentNullException.ThrowIfNull(packages);
         using var gate = new SemaphoreSlim(Parallelism);
@@ -205,7 +206,7 @@ public sealed class PackageInstallStateService
         async Task<PackageDeploymentState?> Resolve(GuidedTexturePackageEntry package)
         {
             await gate.WaitAsync(cancellationToken).ConfigureAwait(false);
-            try { return await ResolveAsync(package, cancellationToken).ConfigureAwait(false); }
+            try { return await ResolveCoreAsync(package, onInconclusive, cancellationToken).ConfigureAwait(false); }
             finally { gate.Release(); }
         }
     }

@@ -287,7 +287,7 @@ internal static class Program
         await CloseGuardChecks.VerifyAsync(window);
         window.Close();
         await UntilAsync(() => !window.IsVisible);
-        await ReadyCheckedChecks.VerifyAsync(root, CreateWindow);
+        await ReadyCheckedChecks.VerifyAsync(root, CreateWindow, screenshotDirectory);
     }
 
     private static void CreateLibraryFixture(string root)

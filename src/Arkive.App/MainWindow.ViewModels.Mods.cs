@@ -64,6 +64,8 @@ public partial class MainWindow : Window
         public string State => NeedsGameUpdate ? "Needs game update" :
             AuthoringPending || Status.ModifiedLocally ? "Unsaved edits" : Status.State;
 
+        public bool PartiallyOverriddenPending => Status.OverriddenCount > 0 && State == "Ready to apply";
+
         public string Conflicts => Status.ConflictSummary;
 
         public string FileName => Entry.FileName;
@@ -78,6 +80,13 @@ public partial class MainWindow : Window
         };
 
         public bool HasActiveAssets => Status.StillInGame;
+
+        // Each row is a snapshot. Count a mod once even when it has edits and pending installs.
+        private bool? _pending;
+        public bool HasPendingChanges => _pending ??= Enabled
+            ? AuthoringPending || Status.ModifiedLocally ||
+              (!Status.InGame && Status.WinningCount > 0 && Status.TiedCount == 0)
+            : HasActiveAssets;
 
         /// <summary>The pack this mod is listed under, or the run of mods outside packs it sits in.</summary>
         public ModListGroup Group { get; set; } = null!;

@@ -51,7 +51,8 @@ public partial class MainWindow
     /// Leave the list as it is (selection, scrolling, open groups) when every row and summary would read the same.
     /// </param>
     private ModLibraryRow[] ShowModList(ArkiveModLibraryManifest library, IReadOnlyList<ArkiveModStatus> statuses,
-        IReadOnlySet<string> authoringPending, int outsideCount, int issueCount, string? selectModId, bool onlyIfChanged = false, int unlisted = 0)
+        IReadOnlySet<string> authoringPending, int outsideCount, int issueCount, string? selectModId, bool onlyIfChanged = false,
+        int unlisted = 0, bool outsideUnverified = false)
     {
         // The Tweaks tab installs and removes its own mod; it isn't one to manage here.
         var rows = statuses
@@ -65,7 +66,7 @@ public partial class MainWindow
             .ThenByDescending(row => row.Priority)
             .ThenBy(row => row.DisplayName, StringComparer.OrdinalIgnoreCase)
             .ToArray();
-        var signature = $"{unlisted}|" + ModListSignature(rows, outsideCount, issueCount);
+        var signature = $"{unlisted}|{outsideUnverified}|" + ModListSignature(rows, outsideCount, issueCount);
         if (onlyIfChanged && signature == _shownModListSignature && selectModId is null)
         {
             Log("Mod library refresh changed no row; the list is left as it is.");
@@ -99,23 +100,25 @@ public partial class MainWindow
         var enabled = rows.Count(row => row.Enabled);
         var inGame = rows.Count(row => row.Status.InGame);
         var ties = rows.Count(row => row.Status.TiedCount > 0);
-        var pending = rows.Count(row => row.Enabled && !row.Status.InGame &&
-                                        row.Status.WinningCount > 0 && row.Status.TiedCount == 0);
-        var disabledActive = rows.Count(row => !row.Enabled && row.HasActiveAssets);
-        var unsaved = rows.Count(row => row.Enabled && (row.Status.ModifiedLocally || row.AuthoringPending));
-        ModLibraryPendingText.Text = unlisted > 0
+        _showSelectionSummary = unlisted == 0 && rows.Length > 0 && outsideCount == 0 && ties == 0;
+        _selectionUpToDate = _showSelectionSummary && !rows.Any(row => row.HasPendingChanges);
+        ModLibraryPendingText.SetResourceReference(System.Windows.Controls.TextBlock.ForegroundProperty,
+            outsideCount > 0 || ties > 0 ? "WarningTextBrush" : "InfoTextBrush");
+        ModLibraryPendingText.Text = outsideUnverified && outsideCount > 0
+            ? $"Unverified · The last check found outside changes in {outsideCount:N0} game {(outsideCount == 1 ? "file" : "files")}."
+            : unlisted > 0
             ? $"{unlisted:N0} installed package(s) are no longer targeted by library mods. Preview changes to review them."
             : rows.Length == 0 ? string.Empty : outsideCount > 0
             ? $"{outsideCount:N0} game file(s) were changed outside this Arkive (another Arkive data folder, another tool or a game patch). " +
               "Restore them with More actions → Restore from another Arkive folder… or Steam's Verify integrity before applying."
             : ties > 0
-            ? $"{ties:N0} conflict(s) need a choice before applying. Select a mod and review Conflicts."
-            : pending + disabledActive + unsaved > 0
-            ? "Changes pending · Review the plan before applying."
-            : "Applied selection is up to date.";
+            ? $"{ties:N0} {(ties == 1 ? "mod has" : "mods have")} tied priorities. Review Conflicts before applying."
+            : _selectionUpToDate ? "Applied selection is up to date."
+            : "Changes pending · Review the plan before applying.";
+        UpdateSelectionSummary();
         ModLibraryStatusText.Text = rows.Length == 0
             ? "No mods yet. Choose New mod to create one, or Import to add a shared .arkive file."
-            : $"{rows.Length:N0} mod(s), {enabled:N0} enabled, {inGame:N0} fully in game. " +
+            : $"{rows.Length:N0} {(rows.Length == 1 ? "mod" : "mods")}, {enabled:N0} enabled, {inGame:N0} fully in game. " +
               (outsideCount > 0 ? "Check game files before applying. " : string.Empty) +
               (issueCount > 0 ? $"{issueCount:N0} mod file(s) could not be loaded or updated (see Diagnostics)." : string.Empty);
         return rows;
@@ -153,8 +156,9 @@ public partial class MainWindow
                 return false;
             }
             _arkiveModLibraryManifest = library;
+            _lastOutsideCount = recalled.OutsideChangeCount;
             ShowModList(library, recalled.Statuses, recalled.AuthoringPending, recalled.OutsideChangeCount,
-                _startupScan?.Issues.Count ?? 0, null);
+                _startupScan?.Issues.Count ?? 0, null, outsideUnverified: true);
             UpdateModLibraryActionState();
             Log($"Remembered Mods list shown: mods={recalled.Statuses.Count}, outsideChanges={recalled.OutsideChangeCount}.");
             return true;
@@ -267,6 +271,7 @@ public partial class MainWindow
             {
                 await WaitForBackgroundCheckTurnAsync(token);
                 var refreshes = _modListRefreshes;
+                ShowModCheckStage(ModCheckStage.WorkingFiles, background: true);
                 var snapshot = await Task.Run(() => ArkiveModEditSnapshot.LoadAsync(_arkiveModEdits, token,
                     WaitForBackgroundCheckTurnAsync), token);
                 await WaitForBackgroundCheckTurnAsync(token);
@@ -283,6 +288,7 @@ public partial class MainWindow
                     await WaitForBackgroundCheckTurnAsync(token);
                     if (refreshes != _modListRefreshes) continue;
                     _modLibraryBusy = true;
+                    ShowModCheckStage(ModCheckStage.WorkingFiles, background: true);
                     UpdateModLibraryActionState();
                     try
                     {
@@ -296,6 +302,7 @@ public partial class MainWindow
                     finally
                     {
                         _modLibraryBusy = false;
+                        ModLibraryCheckingText.Visibility = Visibility.Collapsed;
                         UpdateModLibraryActionState();
                     }
                 }
@@ -314,6 +321,7 @@ public partial class MainWindow
                 await WaitForLaunchCachesAsync();
                 return;
             }
+            ShowModCheckResult("The library changed during the background check.");
             Log("Background check of the working files stopped: changes kept overtaking it; the next refresh reads every working file.");
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested)
@@ -321,6 +329,7 @@ public partial class MainWindow
         }
         catch (Exception exception) when (ArkiveModApplyService.IsOperational(exception))
         {
+            ShowModCheckResult("Working files could not be checked. See Diagnostics for details.");
             Log($"Background check of the working files failed: {exception.Message}");
         }
     }

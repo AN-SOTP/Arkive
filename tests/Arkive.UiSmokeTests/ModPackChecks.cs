@@ -87,6 +87,12 @@ internal static class ModPackChecks
         var bar = Control<TextBlock>(window, "StatusText");
         Check(bar.Text.StartsWith("Turned on the pack UI pack (2 mods).", StringComparison.Ordinal),
             "Turning the pack on did not say so: " + bar.Text);
+        var conflict = Control<TextBlock>(window, "ModConflictTitle");
+        var icon = Control<System.Windows.Shapes.Path>(window, "ModConflictIcon");
+        grid.SelectedItem = Rows(grid).First(row => packIds.Contains(Id(row)));
+        Check(conflict.Text == "Priority tie" && icon.Data == window.FindResource("Icon.alert") &&
+              Control<TextBlock>(window, "ModLibraryPendingText").Text.StartsWith("2 mods have tied priorities"),
+            "The inspector did not flag the priority tie.");
         var overlap = Control<ItemsControl>(window, "ModOverlapList").Items.Cast<object>().Single();
         Check(Text(overlap).Contains("same priority", StringComparison.Ordinal) && !Control<Button>(window, "ModOverlapHideButton").IsVisible,
             "Two mods tied on the same asset did not get a warning that cannot be hidden: " + Text(overlap));
@@ -105,6 +111,14 @@ internal static class ModPackChecks
             () => "Making one mod win did not turn the tie into a named winner.");
         await UntilAsync(() => Control<Panel>(window, "BusyOverlay").Visibility != Visibility.Visible);
         Check(!details.IsExpanded, "A resolved overlap still occupies the expanded banner.");
+        grid.SelectedItem = Rows(grid).Single(row => Name(row) == OtherName(overlap));
+        Check(conflict.Text == "Wins all conflicts" && icon.Data == window.FindResource("Icon.check"),
+            "The winning mod did not receive a success check.");
+        grid.SelectedItem = Rows(grid).Single(row => packIds.Contains(Id(row)) && Name(row) != OtherName(overlap));
+        Check(conflict.Text == "Fully overridden" && icon.Data == window.FindResource("Icon.minus") &&
+              Control<TextBlock>(window, "ModConflictSummary").Text.Contains("None of this mod"),
+            "A fully overridden mod was shown as a successful resolution.");
+        Console.WriteLine("PASS: tied, winning and overridden mods have distinct inspector messages and icons");
         Control<Button>(window, "ModOverlapHideButton").RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
         Check(!banner.IsVisible && store.Load().HiddenOverlapWarning is { Length: > 0 },
             "Hide did not hide the overlap warning and remember it.");
@@ -271,18 +285,28 @@ internal static class ModPackChecks
         return null;
     }
 
-    internal static void WriteMod(string path, string name)
+    // The fixture's package is empty. Its actual hash allows us to distinguish a clean check from an unreadable file.
+    internal static string FixturePackageHash => Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(Array.Empty<byte>()));
+
+    internal static void WriteMod(string path, string name, bool includeUniqueAsset = false)
     {
         Directory.CreateDirectory(Path.GetDirectoryName(path)!);
         var material = new ArkiveModFileAsset(
             Guid.NewGuid().ToString("N"), UnifiedPackageAssetKind.MaterialInstanceConstant, "UI material",
             new ArkiveModAssetTarget("fixture_alias", "fixture-package.upk", "MaterialInstanceConstant", "fixture_mi", 4,
-                new string('A', 64), new string('B', 64)), [])
+                FixturePackageHash, new string('B', 64)), [])
         {
             Material = new ArkiveModMaterialData([new MaterialScalarEdit("Roughness", 0.5f, 0.8f)], [], [], null),
         };
         var manifest = ArkiveModAuthoringService.CreateManifest(Guid.NewGuid().ToString("N"),
             new ArkiveModMetadata(name, "1.0.0"), DateTimeOffset.UtcNow, DateTimeOffset.UtcNow);
-        ArkiveModFileService.WriteAsync(path, manifest, [new ArkiveModPackAsset(material, [])]).GetAwaiter().GetResult();
+        var assets = new List<ArkiveModPackAsset> { new(material, []) };
+        if (includeUniqueAsset)
+            assets.Add(new ArkiveModPackAsset(material with
+            {
+                AssetId = Guid.NewGuid().ToString("N"),
+                Target = material.Target with { ObjectName = "fixture_second_mi", NativeExportIndex = 5 },
+            }, []));
+        ArkiveModFileService.WriteAsync(path, manifest, assets).GetAwaiter().GetResult();
     }
 }

@@ -96,6 +96,9 @@
                 <DataTrigger Binding="{Binding State}" Value="Disabled">
                     <Setter Property="Foreground" Value="{DynamicResource TextSecondaryBrush}"/>
                 </DataTrigger>
+                <DataTrigger Binding="{Binding State}" Value="Fully overridden">
+                    <Setter Property="Foreground" Value="{DynamicResource TextSecondaryBrush}"/>
+                </DataTrigger>
                 <DataTrigger Binding="{Binding Status.FileMissing}" Value="True">
                     <Setter Property="Foreground" Value="{DynamicResource DangerTextBrush}"/>
                 </DataTrigger>
@@ -3514,10 +3517,19 @@
                                     </WrapPanel>
                                     <ScrollViewer MaxHeight="95" VerticalScrollBarVisibility="Auto">
                                         <StackPanel>
-                                    <TextBlock x:Name="ModLibraryCheckingText" Foreground="{DynamicResource InfoTextBrush}"
-                                               TextWrapping="Wrap" Margin="0,0,0,5" Visibility="Collapsed"
-                                               AutomationProperties.Name="Checking your mods' files"
-                                               Text="Checking your mods' files… You can look through your mods now; changing them is possible once the check has finished." />
+                                    <Button x:Name="ModHiddenChangesButton" Visibility="Collapsed" HorizontalAlignment="Left"
+                                            Style="{StaticResource IconAction}" Padding="0,2" Margin="0,0,0,3"
+                                            Foreground="{DynamicResource WarningTextBrush}" Click="ShowAllModChanges_Click"
+                                            ToolTip="Apply includes hidden changes. Clear the search and filters to see all mods.">
+                                        <Button.ContentTemplate>
+                                            <DataTemplate>
+                                                <TextBlock TextWrapping="Wrap">
+                                                    <Run Text="{Binding Mode=OneWay}" FontWeight="SemiBold" Foreground="{DynamicResource WarningTextBrush}"/>
+                                                    <Run Text="  Show all" TextDecorations="Underline" Foreground="{DynamicResource InfoTextBrush}"/>
+                                                </TextBlock>
+                                            </DataTemplate>
+                                        </Button.ContentTemplate>
+                                    </Button>
                                     <TextBlock x:Name="ModLibraryPendingText" Foreground="{DynamicResource InfoTextBrush}" FontWeight="SemiBold"
                                                TextWrapping="Wrap" Margin="0,0,0,5" />
                                     <TextBlock x:Name="ModLibraryStatusText" FontSize="12" Foreground="{DynamicResource TextSecondaryBrush}" TextWrapping="Wrap"
@@ -3564,9 +3576,34 @@
                                         </Button>
                                     </WrapPanel>
                                     <TextBlock Style="{StaticResource PageTitle}" Text="Mod library" />
-                                        <TextBlock x:Name="ModLibraryTotals" FontSize="12" VerticalAlignment="Center" Margin="0,5,0,0"
-                                                   TextTrimming="CharacterEllipsis" Foreground="{DynamicResource TextSecondaryBrush}"/>
+                                        <DockPanel VerticalAlignment="Center" Margin="0,5,0,0" LastChildFill="False">
+                                            <TextBlock x:Name="ModLibraryTotals" FontSize="12" VerticalAlignment="Center"
+                                                       TextTrimming="CharacterEllipsis" Foreground="{DynamicResource TextSecondaryBrush}"/>
+                                            <StackPanel x:Name="ModCheckComplete" Margin="12,0,0,0" Orientation="Horizontal" Visibility="Collapsed"
+                                                        ToolTip="Mod checks completed. Review any conflicts and pending changes below.">
+                                                <Path Style="{StaticResource LineIcon}" Width="13" Height="13" Data="{StaticResource Icon.check}"
+                                                      Stroke="{DynamicResource SuccessTextBrush}" Margin="0,0,4,0"/>
+                                                <TextBlock FontSize="12" Foreground="{DynamicResource SuccessTextBrush}" Text="Files checked"/>
+                                            </StackPanel>
+                                        </DockPanel>
                                     </DockPanel>
+                                    <Border x:Name="ModCheckBanner" Visibility="Collapsed" Padding="10,6" Margin="0,0,0,7"
+                                            Background="{DynamicResource SurfaceBrush}" BorderThickness="2,0,0,0"
+                                            BorderBrush="{Binding Stroke, ElementName=ModCheckIcon}">
+                                        <DockPanel>
+                                            <Button x:Name="ModCheckRetry" DockPanel.Dock="Right" Content="Retry" MinHeight="24"
+                                                    Margin="10,0,0,0" Padding="9,2" Visibility="Collapsed" VerticalAlignment="Center"
+                                                    IsEnabled="{Binding IsEnabled, ElementName=ModLibraryRefreshButton}"
+                                                    Click="ModLibraryRefreshButton_Click" ToolTip="Check the mod library and game files again."/>
+                                            <Path x:Name="ModCheckIcon" Style="{StaticResource LineIcon}" Margin="0,0,9,0" VerticalAlignment="Top"/>
+                                            <StackPanel>
+                                                <TextBlock x:Name="ModCheckTitle" FontWeight="SemiBold" TextWrapping="Wrap"
+                                                           AutomationProperties.LiveSetting="Polite" Foreground="{Binding Stroke, ElementName=ModCheckIcon}"/>
+                                                <TextBlock x:Name="ModLibraryCheckingText" Foreground="{DynamicResource TextSecondaryBrush}"
+                                                           TextWrapping="Wrap" Margin="0,2,0,0" Visibility="Collapsed"/>
+                                            </StackPanel>
+                                        </DockPanel>
+                                    </Border>
                                     <Border x:Name="ModOverlapBanner" Visibility="Collapsed" Padding="9,4" Margin="0,0,0,7"
                                             Background="{DynamicResource SurfaceBrush}" BorderBrush="{DynamicResource AccentBrush}"
                                             BorderThickness="2,0,0,0">
@@ -3878,6 +3915,12 @@
                                                             <DataTrigger Binding="{Binding State}" Value="Conflict needs a choice">
                                                                 <Setter TargetName="StateLabel" Property="Text" Value="Priority tie"/>
                                                             </DataTrigger>
+                                                            <DataTrigger Binding="{Binding PartiallyOverriddenPending}" Value="True">
+                                                                <Setter TargetName="StateLabel" Property="Text" Value="Partly overridden"/>
+                                                            </DataTrigger>
+                                                            <DataTrigger Binding="{Binding State}" Value="Applied · partially overridden">
+                                                                <Setter TargetName="StateLabel" Property="Text" Value="Applied · partial"/>
+                                                            </DataTrigger>
                                                         </DataTemplate.Triggers>
                                                     </DataTemplate>
                                                 </DataGridTemplateColumn.CellTemplate>
@@ -4040,7 +4083,7 @@
                                                             <StackPanel>
                                                                 <DockPanel>
                                                                     <Path x:Name="ModConflictIcon" Style="{StaticResource LineIcon}" Margin="0,0,8,0"/>
-                                                                    <TextBlock Text="{Binding SelectedItem.Conflicts, ElementName=ModLibraryGrid}" TextWrapping="Wrap" FontWeight="SemiBold"
+                                                                    <TextBlock x:Name="ModConflictTitle" TextWrapping="Wrap" FontWeight="SemiBold"
                                                                                Foreground="{Binding Stroke, ElementName=ModConflictIcon}"/>
                                                                 </DockPanel>
                                                                 <TextBlock x:Name="ModConflictSummary" Margin="0,8,0,0" TextWrapping="Wrap" LineHeight="19"

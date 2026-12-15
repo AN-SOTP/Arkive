@@ -16,6 +16,7 @@ internal static class PackageInstallMemoSmokeTests
         new("install memo: each change to a file a state came from has the package checked again", TestEachChangeInvalidates),
         new("install memo: another version, data folder, game folder, format or a damaged file is ignored", TestIgnored),
         new("install memo: the background check corrects a wrong entry", TestBackgroundCorrects),
+        new("install memo: incomplete checks are distinct from uncached results", TestIncomplete),
     ];
 
     private const string Version = "memo-test";
@@ -216,6 +217,22 @@ internal static class PackageInstallMemoSmokeTests
             Assert(after is { FromMemo: 0, Inspected: 1 }, $"{name}: the entry was still used after the change");
             AssertSameAsService(fixture.Setup, after, $"{name}, after");
         }
+    }
+
+    private static void TestIncomplete()
+    {
+        var fixture = NewInstalled("incomplete");
+        var path = fixture.Latest.ModBundleManifestPath;
+        File.SetLastWriteTimeUtc(path, DateTime.UtcNow);
+        var recent = Check(fixture.Setup, null).Packages.Single();
+        Assert(recent.Entry is null && !recent.Inconclusive, "a recent valid bundle was shown as an incomplete check");
+        File.WriteAllText(path, "{broken");
+        var failed = Check(fixture.Setup, null).Packages.Single();
+        Assert(failed.Entry is null && failed.Inconclusive, "an unreadable bundle was shown as checked");
+        var errors = 0;
+        new PackageInstallStateService(fixture.Setup.Context).ResolveAllAsync(Projects(fixture.Setup),
+            onInconclusive: () => Interlocked.Increment(ref errors)).GetAwaiter().GetResult();
+        Assert(errors > 0, "the same check outside launch did not report an inconclusive package");
     }
 
     private static void TestIgnored()

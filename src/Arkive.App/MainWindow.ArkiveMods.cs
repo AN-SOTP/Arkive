@@ -118,12 +118,19 @@ public partial class MainWindow : Window
 
     /// <param name="knownScan">A scan of the mods folder made just now (launch's), so the library is not read again.</param>
     /// <param name="onlyIfRowsChange">Leave the list on screen alone when no row would read differently (a background check).</param>
-    /// <param name="installRead">How the install state is read: only launch and the background pass after it differ.</param>
+    /// <param name="installRead">Launch may use the memo. Explicit refresh and Retry recheck each package.</param>
     private async Task RefreshArkiveModsAsync(string trigger, string? selectModId = null, ArkiveModLibraryScanResult? knownScan = null,
         bool onlyIfRowsChange = false, InstallStateRead installRead = InstallStateRead.Usual)
     {
         if (ModLibraryGrid is null) return;
         var refresh = ++_modListRefreshes;
+        var stage = _modsChecking ? ModCheckStage.WorkingFiles : ModCheckStage.Library;
+        void Stage(ModCheckStage next)
+        {
+            stage = next;
+            if (_modsChecking || onlyIfRowsChange || installRead == InstallStateRead.Recheck)
+                ShowModCheckStage(next, background: onlyIfRowsChange);
+        }
         selectModId ??= _modListPendingSelection;
         _modListPendingSelection = selectModId;
         var released = false;
@@ -150,7 +157,8 @@ public partial class MainWindow : Window
         }
         try
         {
-            var selectionOnly = _selectionOnlyChange;
+            if (!_modsChecking) Stage(ModCheckStage.Library);
+            var selectionOnly = installRead == InstallStateRead.Recheck && !onlyIfRowsChange ? null : _selectionOnlyChange;
             _selectionOnlyChange = null;
             // Reading and checking happen off the window's thread; only showing the list happens on it.
             var scan = knownScan ?? await Task.Run(() => _arkiveModAuthoring.ScanAsync());
@@ -161,40 +169,39 @@ public partial class MainWindow : Window
             Lap("scan");
             // After enabling, disabling or a priority change the working files are as the selection left them, unless
             // the scan found changed mod files.
+            if (!_modsChecking && !onlyIfRowsChange) Stage(ModCheckStage.WorkingFiles);
             var snapshot = selectionOnly is not null && scan.RegisteredModIds.Count + scan.RefreshedModIds.Count +
                 scan.Released.Count == 0
                 ? selectionOnly
                 : await Task.Run(() => ArkiveModEditSnapshot.LoadAsync(_arkiveModEdits));
             if (Superseded()) return;
             Lap("working files");
-            var (activeRevisions, packageRecords, installedHere, installFromMemo, installCorrected) =
-                await InstallStatesAsync(snapshot, library.GamePackagesDirectory, installRead);
+            Stage(ModCheckStage.Packages);
+            var progress = installRead == InstallStateRead.Usual ? null : PackageCheckProgress(
+                () => refresh == _modListRefreshes && stage == ModCheckStage.Packages && ModCheckRetry.Visibility != Visibility.Visible);
+            var (activeRevisions, packageRecords, installedHere, installFromMemo, installCorrected, installIncomplete) =
+                await InstallStatesAsync(snapshot, library.GamePackagesDirectory, installRead, progress);
             if (Superseded()) return;
             Lap("install state");
             // Choosing which mods are on changes no game file, so the last check of the game folder still holds.
             // Applying, restoring and Refresh check again, and every install verifies the game files itself. A launch
             // install state the background pass corrected may have hidden an outside change, so it is checked again.
             var outside = _outsideChanges;
+            string? outsideIssue = null;
             if (selectionOnly is null || !_outsideChangesChecked || installCorrected)
             {
-                outside = [];
-                try
-                {
-                    // The package projects just read for the install state, so they are not read twice, and the builds
-                    // it just proved in the game, so they are not inspected twice.
-                    outside = await Task.Run(() => _arkiveModApply.FindOutsideChangesAsync(packageRecords,
-                        installedByThisArkive: installedHere is null ? null : installedHere.Contains));
-                    _outsideChangesChecked = true;
-                }
-                catch (Exception exception) when (ArkiveModApplyService.IsOperational(exception))
-                { Log($"Checking game files for outside changes failed: {exception.Message}"); }
-                foreach (var change in outside)
-                    Log($"Game file changed outside this Arkive: {change.PhysicalPackageName} ({change.PackageAlias}), " +
-                        $"sha256={change.GameSha256}, changed objects={string.Join(", ", change.ChangedObjects)}.");
+                Stage(ModCheckStage.GameFiles);
+                (outside, outsideIssue) = await CheckModGameFilesAsync(packageRecords, installedHere);
+                if (Superseded()) return;
+                _outsideChangesChecked = outsideIssue is null;
                 _outsideChanges = outside;
+                if (outsideIssue is null)
+                    foreach (var change in outside)
+                        Log($"Game file changed outside this Arkive: {change.PhysicalPackageName} ({change.PackageAlias}), " +
+                            $"sha256={change.GameSha256}, changed objects={string.Join(", ", change.ChangedObjects)}.");
             }
-            if (Superseded()) return;
             Lap("game files");
+            Stage(ModCheckStage.Changes);
             var outsideNames = outside.Select(change => change.PhysicalPackageName).ToArray();
             var statuses = await Task.Run(async () =>
             {
@@ -219,8 +226,21 @@ public partial class MainWindow : Window
             var targeted = library.Mods.SelectMany(mod => mod.Manifest.PhysicalPackageNames)
                 .Select(ArkiveModFileService.PhysicalPackageKey).ToHashSet(StringComparer.OrdinalIgnoreCase);
             var unlisted = activeRevisions.Count(pair => pair.Value is not null && !targeted.Contains(pair.Key));
-            var rows = ShowModList(library, statuses, authoringPending, outside.Count, scan.Issues.Count, selectModId,
-                onlyIfRowsChange, unlisted);
+            // A remembered list has the count and the affected mods, but no package records.
+            // Never replace those warnings with an all-clear when the current check could not finish.
+            if (outsideIssue is not null && _lastOutsideCount > 0 && _outsideChanges.Count == 0)
+            {
+                var warned = _modLibraryRows.Where(row => row.Status.OutsideChange).Select(row => row.Entry.ModId)
+                    .ToHashSet(StringComparer.OrdinalIgnoreCase);
+                statuses = statuses.Select(status => warned.Contains(status.Mod.ModId)
+                    ? status with { OutsideChange = true } : status).ToArray();
+            }
+            _lastOutsideCount = outsideIssue is null ? outside.Count : Math.Max(_lastOutsideCount, outside.Count);
+            var checkIssue = outsideIssue ?? (installIncomplete ? "Some installed packages could not be verified. See Diagnostics."
+                : scan.Issues.Count > 0 ? "Some mod files could not be loaded. See Diagnostics."
+                : statuses.Any(status => status.FileMissing) ? "One or more mod files are missing." : null);
+            var rows = ShowModList(library, statuses, authoringPending, _lastOutsideCount, scan.Issues.Count, selectModId,
+                onlyIfRowsChange, unlisted, outsideUnverified: outsideIssue is not null);
             _modListPendingSelection = null;
             foreach (var issue in scan.Issues)
                 Log($"Mod library file ignored: path={issue.Path}, reason={issue.Message}");
@@ -231,7 +251,7 @@ public partial class MainWindow : Window
                 $"workingFiles={(snapshot.FromIndex ? "index" : "read")}.");
             // What every row shows is kept for the next launch to show at once, when it was verified in full (not with
             // install states remembered from the last launch).
-            if (unlisted == 0 && !snapshot.FromIndex && scan.Released.Count == 0 && !installFromMemo && _launchInstallStates is null)
+            if (checkIssue is null && unlisted == 0 && !snapshot.FromIndex && scan.Released.Count == 0 && !installFromMemo && _launchInstallStates is null)
                 RememberModList(library, statuses, authoringPending, outside.Count);
             // Bug reports carry the session log, so record which mods and packages are in game whenever that changes.
             var state = string.Join(Environment.NewLine, rows.Select(row =>
@@ -253,11 +273,22 @@ public partial class MainWindow : Window
             _lastEditSnapshot = scan.Released.Count > 0 ? null : snapshot;
             // Edit mods works with the records themselves, so it is never handed edits made from the index.
             await RefreshModAuthoringAsync(snapshot: scan.Released.Count > 0 || snapshot.FromIndex ? null : snapshot);
+            if (Superseded()) return;
+            ShowModCheckResult(checkIssue, snapshot.FromIndex || _rowsShowRememberedInstallStates);
             Lap("edit mods");
             Log($"Mod library refresh took: {string.Join(", ", stages)}.");
         }
         catch (Exception exception) when (ArkiveModApplyService.IsOperational(exception))
         {
+            if (Superseded()) return;
+            ShowModCheckResult(stage switch
+            {
+                ModCheckStage.Library => "The mod library could not be read.",
+                ModCheckStage.WorkingFiles => "Working files could not be checked.",
+                ModCheckStage.Packages => "Installed packages could not be checked.",
+                ModCheckStage.GameFiles => "Game files could not be checked.",
+                _ => "Mod changes could not be reviewed.",
+            });
             ModLibraryStatusText.Text = $"The mod library could not be read: {exception.Message}";
             Log($"Mod library refresh failed: trigger={trigger}, error={exception}");
         }
@@ -277,6 +308,8 @@ public partial class MainWindow : Window
 
     // Counts the times _installStates was let go, so a read that began before is not kept.
     private int _installStateGeneration;
+    // A selection change may reuse the displayed status. It must also keep its warning until a fresh read.
+    private bool _installCheckIncomplete;
 
     /// <summary>The package projects the Mods list last read the install state of (also the game folder's candidates).</summary>
     private IReadOnlyList<GuidedTexturePackageEntry> _installStateProjects = [];
@@ -304,7 +337,7 @@ public partial class MainWindow : Window
         /// </summary>
         LaunchMemo,
 
-        /// <summary>The background pass after a launch that showed remembered states: every package checked again.</summary>
+        /// <summary>Check every package again after using remembered states or when the user requests it.</summary>
         Recheck,
     }
 
@@ -333,15 +366,17 @@ public partial class MainWindow : Window
     /// </summary>
     private async Task<(IReadOnlyDictionary<string, GuidedTexturePackageRevision?> Active,
         IReadOnlyList<GuidedTexturePackageEntry>? Records, IReadOnlySet<GuidedTexturePackageEntry>? InstalledHere,
-        bool FromMemo, bool Corrected)>
-        InstallStatesAsync(ArkiveModEditSnapshot snapshot, string? gameDirectory, InstallStateRead how = InstallStateRead.Usual)
+        bool FromMemo, bool Corrected, bool Incomplete)>
+        InstallStatesAsync(ArkiveModEditSnapshot snapshot, string? gameDirectory, InstallStateRead how,
+            IProgress<(int Completed, int Total)>? progress)
     {
-        if (how == InstallStateRead.Usual && _installStates is { } known) return (known, null, null, false, false);
+        if (how == InstallStateRead.Usual && _installStates is { } known) return (known, null, null, false, false, _installCheckIncomplete);
         var generation = _installStateGeneration;
         var service = PackageInstallStates;
         var root = _projectRoot;
         var version = LaunchCacheVersion;
         // Off the window's thread: hundreds of packages, each with its builds, receipts and game file looked at.
+        var incomplete = 0;
         var (read, records, projects, summaries, checks) = await Task.Run(async () =>
         {
             var read = await _guidedTexturePackageWorkspace.LoadAsync();
@@ -356,7 +391,8 @@ public partial class MainWindow : Window
             PackageInstallChecks? checks = null;
             if (how == InstallStateRead.Usual)
             {
-                foreach (var (project, state) in await service.ResolveAllAsync(projects))
+                foreach (var (project, state) in await service.ResolveAllAsync(projects,
+                         onInconclusive: () => Interlocked.Exchange(ref incomplete, 1)))
                     summaries[project] = PackageInstallSummary.Of(state);
             }
             else
@@ -365,7 +401,9 @@ public partial class MainWindow : Window
                 // file that changed while its package was checked.
                 checks = await PackageInstallMemo.CheckAllAsync(service, projects,
                     PackageInstallMemo.Load(root, version, gameDirectory), root, useMemo: how == InstallStateRead.LaunchMemo,
-                    how == InstallStateRead.Recheck ? PackageInstallStateService.Parallelism / 2 : PackageInstallStateService.Parallelism);
+                    how == InstallStateRead.Recheck ? PackageInstallStateService.Parallelism / 2 : PackageInstallStateService.Parallelism,
+                    progress: progress);
+                if (checks.Packages.Any(check => check.Inconclusive)) incomplete = 1;
                 foreach (var check in checks.Packages) summaries[check.Package] = check.Summary;
             }
             return (read, records, projects, summaries, checks);
@@ -404,6 +442,7 @@ public partial class MainWindow : Window
         if (generation == _installStateGeneration)
         {
             _installStates = active;
+            _installCheckIncomplete = incomplete != 0;
             _installStateProjects = projects;
             // Kept only from checks nothing overtook: no install, Apply or other operation began meanwhile.
             if (checks is not null && (how == InstallStateRead.LaunchMemo ? checks.Inspected > 0 : !BackgroundCheckShouldWait))
@@ -412,8 +451,8 @@ public partial class MainWindow : Window
         // Projects created just now sort among the others when read from disk; the outside-change check reads them so.
         var fromMemo = checks is { FromMemo: > 0 };
         return ReferenceEquals(records, read)
-            ? (active, read, installedHere, fromMemo, corrected)
-            : (active, null, null, fromMemo, corrected);
+            ? (active, read, installedHere, fromMemo, corrected, incomplete != 0)
+            : (active, null, null, fromMemo, corrected, incomplete != 0);
     }
 
     /// <summary>Writes the install-state memo in the background (not in a measuring run without --save-caches).</summary>
@@ -606,7 +645,7 @@ public partial class MainWindow : Window
     };
 
     private async void ModLibraryRefreshButton_Click(object sender, RoutedEventArgs e) =>
-        await RefreshArkiveModsAsync("refresh requested");
+        await RefreshArkiveModsAsync("refresh requested", installRead: InstallStateRead.Recheck);
 
     private void ModLibraryGrid_SelectionChanged(object sender, SelectionChangedEventArgs e)
     {

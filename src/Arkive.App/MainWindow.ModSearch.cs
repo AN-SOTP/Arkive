@@ -95,6 +95,12 @@ public partial class MainWindow : Window
         ModLibrarySearchTextBox.Focus();
     }
 
+    private void ShowAllModChanges_Click(object sender, RoutedEventArgs e)
+    {
+        ModLibrarySearchTextBox.Clear();
+        SetModFilter("All mods");
+    }
+
     private void ApplyModSearch()
     {
         if (ModLibraryGrid?.ItemsSource is not ListCollectionView view) return;
@@ -110,7 +116,14 @@ public partial class MainWindow : Window
         var query = ModSearchText;
         ModLibrarySearchClearButton.IsEnabled = query.Length > 0;
         ModLibrarySearchClearButton.Visibility = query.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
-        ModLibraryTotals.Text = $"{shown:N0} shown  ·  {ModLibraryGrid.Items.OfType<ModLibraryRow>().Count(row => row.Enabled):N0} enabled";
+        var visible = ModLibraryGrid.Items.OfType<ModLibraryRow>();
+        ModLibraryTotals.Text = $"{shown:N0} shown  ·  {visible.Count(row => row.Enabled):N0} enabled";
+        var hidden = shown == _modLibraryRows.Length ? 0 :
+            _modLibraryRows.Count(row => row.HasPendingChanges) - visible.Count(row => row.HasPendingChanges);
+        ModHiddenChangesButton.Visibility = hidden > 0 ? Visibility.Visible : Visibility.Collapsed;
+        ModHiddenChangesButton.Content = $"{hidden:N0} hidden {(hidden == 1 ? "mod has" : "mods have")} pending changes.";
+        UpdateSelectionSummary();
+        ModLibraryApplyButton.Content = hidden > 0 ? "Apply all changes" : "Apply changes";
         ModLibrarySearchCountText.Text = query.Length == 0
             ? string.Empty
             : shown == 0
