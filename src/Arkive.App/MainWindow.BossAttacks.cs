@@ -59,7 +59,6 @@ public partial class MainWindow
     private void ResetBossModels()
     {
         ClearBossArena();
-        _bossPlacements = null;
         StopBossPlayback();
         _bossViewLoading?.Cancel();
         _bossModels.Clear();
@@ -174,8 +173,13 @@ public partial class MainWindow
                     var file = root.GetProperty("actionFile").GetString() ?? string.Empty;
                     if (BossAttackData() is not { } loading) return;
                     var data = await loading;
-                    var set = await Task.Run(() => BossAttackSet.Of(data.Attacks(file)));
-                    PostBossAttacks(new { type = "attacks", actionFile = file, attacks = set.Attacks, projectiles = set.Projectiles });
+                    var (set, payload) = await Task.Run(() =>
+                    {
+                        var catalogue = BossAttackSet.Of(data.Catalogue(file));
+                        var message = new { type = "attacks", actionFile = file, attacks = catalogue.Attacks, projectiles = catalogue.Projectiles };
+                        return (catalogue, JsonSerializer.Serialize(message, BossAttackJson));
+                    });
+                    if (_bossAttacksReady) BossAttacksBrowser.CoreWebView2?.PostWebMessageAsJson(payload);
                     Log($"Boss Attacks: {file} has {set.Attacks.Count} attack(s) and {set.Projectiles.Count} projectile(s).");
                     break;
                 }
@@ -221,8 +225,11 @@ public partial class MainWindow
                             var liveIndex = await ModelViewerService().ShaderIndexAsync(liveRoot, null, loading)
                                 ?? throw new InvalidDataException("No game shader cache available.");
                             if (session != _playbackSession || loading.IsCancellationRequested) return;
+                            var scene = _bossScene;
+                            var cascade = await Task.Run(() => new NativeCascade(liveAssets, scene), loading);
+                            if (session != _playbackSession || loading.IsCancellationRequested || scene != _bossScene) return;
                             _bossPlayback = new NativePlayback(BossAttacksBrowser.CoreWebView2, liveAssets, liveIndex,
-                                ParticleTextureRoot, session, _bossScene, _bossArena);
+                                ParticleTextureRoot, session, scene, _bossArena, cascade);
                         }
                     }
                     catch (Exception ex) when (ex is not OutOfMemoryException)
@@ -264,7 +271,9 @@ public partial class MainWindow
                     await ShowBossAttackIn3DAsync(request, root.GetProperty("actionFile").GetString() ?? string.Empty,
                         root.GetProperty("model").GetString() ?? string.Empty, root.GetProperty("skill").GetInt32(),
                         steps.Select(step => step.GetProperty("stage").GetInt32()).ToArray(),
-                        steps.Select(step => step.GetProperty("duration").GetSingle()).ToArray());
+                        steps.Select(step => step.GetProperty("duration").GetSingle()).ToArray(),
+                        root.TryGetProperty("overlay", out var overlay) && overlay.ValueKind == JsonValueKind.Object
+                            ? overlay.Deserialize<SkillPreviewService.RelatedAction>(BossViewerJson) : null);
                     break;
             }
         }
@@ -300,7 +309,7 @@ public partial class MainWindow
     /// plays for as long as the page's path gives it, so the two views keep the same time.
     /// </summary>
     private async Task ShowBossAttackIn3DAsync(int request, string actionFile, string model, int skill,
-        IReadOnlyList<int> stages, IReadOnlyList<float> seconds)
+        IReadOnlyList<int> stages, IReadOnlyList<float> seconds, SkillPreviewService.RelatedAction? overlay)
     {
         NativeParticleRenderer.Warmup();
         // What the 3D view is doing, with a bar: of unknown length without a fraction, none once it has stopped.
@@ -338,7 +347,7 @@ public partial class MainWindow
         Step("find");
         var playback = await SkillPreview().PrepareAsync(viewerRequest, actionFile, skill, 0, null,
             (text, fraction) => Dispatcher.InvokeAsync(() => { if (!token.IsCancellationRequested) Status(text, fraction); }),
-            token, stages, seconds, model);
+            token, stages, seconds, model, overlay);
         token.ThrowIfCancellationRequested();
         Step("skill");
         var sameModel = string.Equals(_bossViewerModel, model, StringComparison.OrdinalIgnoreCase);
@@ -356,7 +365,9 @@ public partial class MainWindow
             var scene = await Task.Run(() => ModelViewerService().PrepareAsync(viewerRequest, progress, token), token);
             token.ThrowIfCancellationRequested();
             var baseUrl = $"https://{BossAttacksSceneHost}/{Uri.EscapeDataString(Path.GetFileName(scene.Directory))}/";
-            await LoadBossSceneAsync(JsonSerializer.Serialize(scene.Scene, ModelViewerSceneService.JsonOptions), baseUrl, skillScene: false, keepView: false, token);
+            var json = await Task.Run(() => JsonSerializer.Serialize(scene.Scene, ModelViewerSceneService.JsonOptions), token);
+            token.ThrowIfCancellationRequested();
+            await LoadBossSceneAsync(json, baseUrl, skillScene: false, keepView: sameModel, token);
             _bossViewerModel = model;
             _bossViewerSkillScene = null;
             Step("model");
@@ -370,9 +381,8 @@ public partial class MainWindow
         using var process = System.Diagnostics.Process.GetCurrentProcess();
         Log($"Boss Attacks: 3D view shows {actionFile} skill {skill} on {viewerRequest.PackageAlias}.{viewerRequest.ObjectName}, stages {string.Join(",", stages)}; " +
             $"{string.Join(", ", steps)}; managed {GC.GetTotalMemory(false) / (1024 * 1024):N0} MB, working set {process.WorkingSet64 / (1024 * 1024):N0} MB.");
-        // Preparing an attack leaves a few hundred megabytes of garbage that the server collector is in no hurry to
-        // free: collecting now keeps Arkive's memory level while attacks are browsed, instead of climbing by gigabytes.
-        _ = Task.Run(() => GC.Collect(GC.MaxGeneration, GCCollectionMode.Forced, blocking: true, compacting: false));
+        if (GC.GetTotalMemory(false) > 1024L * 1024 * 1024)
+            GC.Collect(GC.MaxGeneration, GCCollectionMode.Optimized, blocking: false, compacting: false);
     }
 
     // Hands the frame a scene and waits until it is on screen.
@@ -388,6 +398,13 @@ public partial class MainWindow
         _bossScene?.Dispose();
         _bossScene = new NativeSceneSource(sceneJson, skillScene ? folder :
             Path.Combine(folder, Uri.UnescapeDataString(new Uri(baseUrl).AbsolutePath.Trim('/'))));
+    }
+
+    private async Task<BossActor?> FindBossActorAsync(long npc, CancellationToken token)
+    {
+        if (BossAttackData() is not { } loading) return null;
+        var data = await loading.WaitAsync(token);
+        return await Task.Run(() => data.Actor(npc, token), token);
     }
 
     /// <summary>

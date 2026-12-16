@@ -176,7 +176,11 @@ public sealed class SoundReplacementService
                 var length = format.SampleCount * 1000d / format.SampleRate;
                 if (!(length > 0)) throw new InvalidDataException("The replacement has no length.");
                 foreach (var placement in fit.Placements)
-                    originalLength ??= FitPlacement(placement, clip.SourceId, length, bankBytes);
+                {
+                    // Every placement needs its own patches. Only the reported original length is shared.
+                    var played = FitPlacement(placement, clip.SourceId, length, bankBytes);
+                    originalLength ??= played;
+                }
                 var replaced = state.Replacements.Select(item => item.SourceId).ToHashSet();
                 // An intro another replacement already changed keeps that replacement.
                 foreach (var intro in fit.Intros.Where(intro => !replaced.Contains(intro.SourceId)))
@@ -202,6 +206,16 @@ public sealed class SoundReplacementService
                     file.Language == "sfx" ? string.Empty : file.Language, Path.GetFileName(file.Path));
                 looseFiles.Add(new SoundLoosePatch(file.Path, backup, Sha256(file.Path), Convert.ToHexString(SHA256.HashData(scrambled))));
             }
+
+            // Finish and verify every backup before even the first package or bank edit.
+            foreach (var patch in looseFiles)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                PrepareBackup(patch);
+            }
+            foreach (var patch in looseFiles) VerifyOriginal(patch);
+            cancellationToken.ThrowIfCancellationRequested();
+            EnsureGameClosed();
 
             // Save the originals before touching the game, so an interrupted replace can always be restored.
             SaveState(state with
@@ -234,13 +248,13 @@ public sealed class SoundReplacementService
             }
             foreach (var patch in looseFiles)
             {
-                Directory.CreateDirectory(Path.GetDirectoryName(patch.BackupPath)!);
-                if (!File.Exists(patch.BackupPath)) File.Copy(patch.Path, patch.BackupPath);
+                VerifyOriginal(patch);
                 WriteAtomically(patch.Path, scrambled);
             }
 
             state = LoadState();
             SaveState(state with { Packages = [.. baselines.Values] });
+            VerifyReplacement(record, wem);
             return record;
         }
         finally
@@ -349,7 +363,8 @@ public sealed class SoundReplacementService
         }
         SaveState(new SoundReplacementState(remaining, baselines));
         foreach (var patch in record.LooseFiles.Where(patch => File.Exists(patch.BackupPath)))
-            TryDelete(patch.BackupPath);
+            if (Sha256(patch.BackupPath).Equals(patch.OriginalSha256, StringComparison.OrdinalIgnoreCase))
+                TryDelete(patch.BackupPath);
         TryDelete(record.StoredWemPath);
     }
 
@@ -471,6 +486,69 @@ public sealed class SoundReplacementService
         var temporary = path + ".arkive-tmp";
         File.WriteAllBytes(temporary, bytes);
         File.Move(temporary, path, overwrite: true);
+    }
+
+    private static void PrepareBackup(SoundLoosePatch patch)
+    {
+        if (File.Exists(patch.BackupPath)) return;
+        Directory.CreateDirectory(Path.GetDirectoryName(patch.BackupPath)!);
+        var pending = patch.BackupPath + "." + Guid.NewGuid().ToString("N") + ".tmp";
+        try
+        {
+            File.Copy(patch.Path, pending);
+            if (Sha256(pending) != patch.OriginalSha256)
+                throw new InvalidDataException($"Could not verify the original audio copy for {patch.Path}.");
+            File.Move(pending, patch.BackupPath);
+        }
+        finally
+        {
+            TryDelete(pending);
+        }
+    }
+
+    private static void VerifyOriginal(SoundLoosePatch patch)
+    {
+        if (Sha256(patch.BackupPath) != patch.OriginalSha256)
+            throw new InvalidDataException($"The existing sound backup differs from the current original. Backup preserved at {patch.BackupPath}.");
+        if (Sha256(patch.Path) != patch.OriginalSha256)
+            throw new InvalidDataException($"The sound changed while preparing its backup. Check {patch.Path} before retrying.");
+    }
+
+    private static void VerifyReplacement(SoundReplacementRecord record, byte[] wem)
+    {
+        static void Check(bool verified, string path)
+        {
+            if (!verified)
+                throw new InvalidDataException($"The sound replacement did not verify. Restore record kept for {path}.");
+        }
+
+        foreach (var patch in record.Packages)
+        {
+            using var file = WwiseAudioFile.Open(patch.PackagePath);
+            Check(EntryIs(file, patch, patch.ReplacementEntry), patch.PackagePath);
+            for (var start = 0; start < wem.Length;)
+            {
+                var count = Math.Min(65536, wem.Length - start);
+                Check(file.Read(patch.DataOffset + start, count).AsSpan().SequenceEqual(wem.AsSpan(start, count)), patch.PackagePath);
+                start += count;
+            }
+        }
+        foreach (var group in record.Fields.GroupBy(p => p.PackagePath, StringComparer.OrdinalIgnoreCase))
+        {
+            using var file = WwiseAudioFile.Open(group.Key);
+            foreach (var field in group) Check(ReadUInt32(file, field.Offset) == field.Replacement, group.Key);
+        }
+        foreach (var group in record.BankBytes.GroupBy(p => p.PackagePath, StringComparer.OrdinalIgnoreCase))
+        {
+            using var file = WwiseAudioFile.Open(group.Key);
+            foreach (var patch in group)
+            {
+                var expected = Convert.FromHexString(patch.Replacement);
+                Check(file.Read(patch.Offset, expected.Length).AsSpan().SequenceEqual(expected), group.Key);
+            }
+        }
+        foreach (var patch in record.LooseFiles)
+            Check(Sha256(patch.Path) == patch.ReplacementSha256, patch.Path);
     }
 
     private static string Sha256(string path)

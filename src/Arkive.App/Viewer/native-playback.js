@@ -226,7 +226,7 @@ export function createNativePlayback(button, status, post, ready, viewerWindow, 
         player.flash?.x, player.flash?.y, player.flash?.z, player.flash?.w, ...viewer.camera.matrixWorld.elements,
         ...viewer.camera.projectionMatrix.elements, ...Object.values(viewer.state.toggles), viewer.state.lod,
         viewer.state.light, viewer.state.lightingRevision, viewer.state.shading, viewer.state.debugOutput,
-        viewer.state.isolatedSection, solo?.system, solo?.index].join(',');
+        viewer.state.isolatedSection, solo?.system, solo?.index, viewer.arena && viewer.arenaFloor === false].join(',');
       const prior = pending.at(-1) ?? last;
       if (prior && (prior.viewportWidth !== surface.width || prior.viewportHeight !== surface.height ||
           player.time < prior.time || player.time > prior.time + .5 ||
@@ -247,6 +247,15 @@ export function createNativePlayback(button, status, post, ready, viewerWindow, 
       }
       if (!scene) drawScene();
       const frame = captureFrame(viewer, player, true, scene);
+      if (scene?.parts.length && !viewer.map && !viewer.state.debugOutput) {
+        const scale = Math.min(2, 3840 / frame.width, 2160 / frame.height,
+          Math.sqrt(4194304 / (frame.width * frame.height)));
+        if (scale > 1) {
+          frame.resolve2x = scale === 2;
+          frame.width = Math.round(frame.width * scale);
+          frame.height = Math.round(frame.height * scale);
+        }
+      }
       if (frame.omitted || frame.groups.length > 1024) {
         stop('Unsupported emitter or frame limit');
         return false;
@@ -271,7 +280,7 @@ export function createNativePlayback(button, status, post, ready, viewerWindow, 
       frame.meshes.forEach((mesh, i) => previousMeshes.set(mesh, i));
       if (scene) cached = scene.scene;
       pending.push({ viewer, key, slot: nextSlot, upload: !!scene?.upload, viewportWidth: surface.width, viewportHeight: surface.height,
-        width: frame.width, height: frame.height, time: player.time });
+        width: frame.resolve2x ? frame.width / 2 : frame.width, height: frame.resolve2x ? frame.height / 2 : frame.height, time: player.time });
       nextSlot = (nextSlot + 1) % slots;
       if (scene?.upload) report('Direct3D · preparing model and textures…');
       if (pending.length === 1) timeout(scene?.upload);

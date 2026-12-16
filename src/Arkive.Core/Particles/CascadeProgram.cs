@@ -4,6 +4,9 @@ namespace Arkive.Core.Particles;
 
 public sealed class CascadeProgram
 {
+    private const int MaxBeams = 256, MaxBeamSteps = 128;
+    public const int MaxBeamPoints = MaxBeams * (MaxBeamSteps + 1);
+
     internal enum Op
     {
         Lifetime, Location, Velocity, Sphere, Cylinder, Circle, Acceleration, VelocityLife,
@@ -664,9 +667,9 @@ public sealed class CascadeProgram
                     var steps = Math.Max(1, Integer(v, "interpolationpoints"));
                     var taper = Text("tapermethod");
                     if (plan.Sheets > 16 || plan.Mesh || plan.Ribbon || !On("rendergeometry", true) ||
-                        steps > 128 || beamMethod is not ("peb2m_target" or "peb2m_distance") ||
+                        steps > MaxBeamSteps || beamMethod is not ("peb2m_target" or "peb2m_distance") ||
                         taper is not (null or "pebtm_none" or "pebtm_partial" or "pebtm_full")) return null;
-                    plan.Beam = new(Math.Clamp(Integer(v, "maxbeamcount", 1), 1, 256), Math.Max(0, Number(v, "speed")),
+                    plan.Beam = new(Math.Clamp(Integer(v, "maxbeamcount", 1), 1, MaxBeams), Math.Max(0, Number(v, "speed")),
                         Number(v, "texturetiledistance"), Math.Max(1, Integer(v, "texturetile", 1)), On("balwayson"),
                         beamMethod == "peb2m_distance", Read("distance", 25), steps, taper == "pebtm_partial",
                         taper is null or "pebtm_none" ? default : Read("taperfactor", 1), Read("taperscale", 1));
@@ -705,7 +708,7 @@ public sealed class CascadeProgram
                     plan.Trail = new(Number(v, "tilingdistance"), Number(v, "distancetessellationstepsize", 15),
                         Math.Max(0, Number(v, "tangenttessellationscalar", 5)),
                         1 + Math.Clamp(Integer(v, "maxtessellationbetweenparticles", 25), 0, 25),
-                        Math.Clamp(Integer(v, "maxparticleintrailcount", plan.Track == null ? 500 : 4000), 2, 4000),
+                        Math.Clamp(Integer(v, "maxparticleintrailcount", plan.Track == null ? 500 : 4000), 2, CascadeEmitter.Limit),
                         plan.Track == null && !On("bclipsourcesegement", On("bclipsourcesegment", true)), Integer(v, "maxtrailcount", 1),
                         On("bspawninitialparticle"), Text("renderaxis") switch
                         {

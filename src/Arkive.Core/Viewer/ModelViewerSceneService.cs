@@ -91,6 +91,11 @@ public sealed class ModelViewerSceneService
     {
         ArgumentNullException.ThrowIfNull(request);
         var key = ModelViewerCache.Key(request.PackagePath, request.ExportIndex, request.ObjectName, CurrentSchemaVersion, request.PackageSearchRoot);
+        if (request.LookMaterials is { Count: > 0 } overrides)
+        {
+            var slots = string.Join('|', overrides.Select(m => ModelViewerCache.Key(m.PackagePath, m.ExportIndex, m.ObjectName, CurrentSchemaVersion)));
+            key += "-" + Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(slots)))[..16];
+        }
         var gate = SceneGates[(uint)StringComparer.OrdinalIgnoreCase.GetHashCode(key) % SceneGates.Length];
         await gate.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
@@ -227,6 +232,27 @@ public sealed class ModelViewerSceneService
         Stage("geometry");
         progress?.Report(new("Resolving materials", request.ObjectName));
         var exportRoot = Path.Combine(directory, UmodelFolder);
+        var objectPackages = LoadedObjects.Parse(request, export.Diagnostics);
+        var replacements = request.LookMaterials;
+        if (replacements is { Count: > 0 } && replacements.Count == slotNames.Count)
+        {
+            for (var slot = 0; slot < replacements.Count; slot++)
+            {
+                var m = replacements[slot];
+                var original = UmodelPropertyTree.ParseObjectReference(slotNames[slot])?.Name ?? slotNames[slot];
+                if (m.ObjectName.Equals(original, StringComparison.OrdinalIgnoreCase)) continue;
+                var entry = new UmodelAssetEntry(m.ExportIndex, m.SerialOffset, m.SerialSize, m.ClassName, m.ObjectName);
+                var (extra, failure) = await Tolerate(_bridge.ExportForViewerAsync(m.PackagePath, entry, exportRoot,
+                    request.PackageSearchRoot, cancellationToken)).ConfigureAwait(false);
+                if (extra == null)
+                {
+                    diagnostics.Add($"Look material {m.ObjectName}: {failure}");
+                    continue;
+                }
+                foreach (var pair in LoadedObjects.Parse(m, extra.Diagnostics)) objectPackages.TryAdd(pair.Key, pair.Value);
+                objectPackages[m.ObjectName] = Path.GetFileName(m.PackagePath);
+            }
+        }
         var textures = IndexTextures(directory, exportRoot);
         var materials = MaterialInstanceDescriptionReader.ReadExportFolder(exportRoot);
         Stage("materials");
@@ -234,13 +260,13 @@ public sealed class ModelViewerSceneService
         Stage("shader index");
         if (shaderIndex is null && _shaderIndexFailure is not null) diagnostics.Add(_shaderIndexFailure);
         // UModel reports which physical package each object it loaded came from.
-        var objectPackages = LoadedObjects.Parse(request, export.Diagnostics);
         using var objects = new LoadedObjects(request, objectPackages, _catalogReader, _protectionProvider);
         var viewerMaterials = new List<ModelViewerMaterial>();
         for (var slot = 0; slot < slotNames.Count; slot++)
         {
             var reference = slotNames[slot];
-            var description = FindMaterial(materials, reference);
+            var description = replacements?.Count == slotNames.Count ? FindMaterial(materials, replacements[slot].ObjectName) : null;
+            description ??= FindMaterial(materials, reference);
             if (description is null)
             {
                 if (!umodelFailed) diagnostics.Add($"Material slot {slot} ({reference}) was not exported by UModel.");

@@ -260,6 +260,46 @@
             <Setter Property="VerticalAlignment" Value="Center" />
             <Setter Property="Margin" Value="0,0,12,0" />
         </Style>
+        <Style x:Key="PlayerControl" TargetType="Button">
+            <Setter Property="Width" Value="36"/>
+            <Setter Property="Height" Value="36"/>
+            <Setter Property="Cursor" Value="Hand"/>
+            <Setter Property="Foreground" Value="{DynamicResource TextPrimaryBrush}"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Button">
+                        <Border Background="Transparent" x:Name="HitArea">
+                            <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter Property="Foreground" Value="{DynamicResource AccentBrush}"/>
+                            </Trigger>
+                            <Trigger Property="IsPressed" Value="True">
+                                <Setter TargetName="HitArea" Property="Opacity" Value=".65"/>
+                            </Trigger>
+                            <Trigger Property="IsEnabled" Value="False">
+                                <Setter TargetName="HitArea" Property="Opacity" Value=".45"/>
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+        <Style x:Key="PlayerSymbol" TargetType="Path">
+            <Setter Property="Fill" Value="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}"/>
+            <Setter Property="Stretch" Value="Uniform"/>
+            <Setter Property="Width" Value="18"/>
+            <Setter Property="Height" Value="18"/>
+        </Style>
+        <Geometry x:Key="Player.Play">F0 M0 16 A16 16 0 1 1 32 16 A16 16 0 1 1 0 16 Z M12 8.5 L24 16 12 23.5Z</Geometry>
+        <Geometry x:Key="Player.Pause">F0 M0 16 A16 16 0 1 1 32 16 A16 16 0 1 1 0 16 Z M10 9h4v14h-4z M18 9h4v14h-4z</Geometry>
+        <Style x:Key="MusicCell" TargetType="TextBlock">
+            <Setter Property="TextTrimming" Value="CharacterEllipsis"/>
+            <Setter Property="VerticalAlignment" Value="Center"/>
+            <Setter Property="Margin" Value="6,0"/>
+            <Setter Property="ToolTip" Value="{Binding Text, RelativeSource={RelativeSource Self}}"/>
+        </Style>
     </Window.Resources>
     <DockPanel Background="{DynamicResource AppBackgroundBrush}">
         <StatusBar DockPanel.Dock="Bottom" Background="{DynamicResource AppBackgroundBrush}" Padding="17,0" FontSize="12">
@@ -282,6 +322,83 @@
                         ToolTip="Show or hide technical package validation messages." />
             </StatusBarItem>
         </StatusBar>
+        <Border x:Name="MusicBar" DockPanel.Dock="Bottom" Visibility="Collapsed" Padding="16,7"
+                Background="{DynamicResource SurfaceRaisedBrush}" BorderBrush="{DynamicResource BorderBrush}" BorderThickness="0,1,0,0">
+            <Grid>
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="1.2*" MaxWidth="250" MinWidth="105"/>
+                    <ColumnDefinition Width="Auto"/>
+                    <ColumnDefinition Width="3*" MinWidth="142"/>
+                    <ColumnDefinition Width="Auto"/>
+                </Grid.ColumnDefinitions>
+                <StackPanel VerticalAlignment="Center" Margin="0,0,10,0" MouseLeftButtonUp="MusicReturn_Click" Cursor="Hand" ToolTip="Show this recording in Music">
+                    <TextBlock x:Name="PlayingTitle" FontWeight="SemiBold" TextTrimming="CharacterEllipsis"/>
+                    <TextBlock x:Name="PlayingHint" FontSize="12" TextTrimming="CharacterEllipsis" Foreground="{DynamicResource TextSecondaryBrush}" ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}"/>
+                </StackPanel>
+                <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
+                    <Button Style="{StaticResource PlayerControl}" Click="MusicPrevious_Click" ToolTip="Previous" AutomationProperties.Name="Previous track">
+                        <Path Style="{StaticResource PlayerSymbol}" Data="M1 1h3v18H1z M5 10L19 1v18z"/>
+                    </Button>
+                    <Button x:Name="MusicToggle" Style="{StaticResource PlayerControl}" Click="MusicToggle_Click" Margin="5,0"
+                            ToolTip="Play" AutomationProperties.Name="Play">
+                        <Path x:Name="MusicToggleSymbol" Style="{StaticResource PlayerSymbol}" Width="32" Height="32" Data="{StaticResource Player.Play}"/>
+                    </Button>
+                    <Button Style="{StaticResource PlayerControl}" Click="MusicNext_Click" ToolTip="Next" AutomationProperties.Name="Next track">
+                        <Path Style="{StaticResource PlayerSymbol}" Data="M16 1h3v18h-3z M15 10L1 1v18z"/>
+                    </Button>
+                </StackPanel>
+                <Grid Grid.Column="2" Margin="12,0">
+                    <Grid.RowDefinitions><RowDefinition Height="30"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+                    <Grid x:Name="MusicWave" Background="Transparent" ClipToBounds="True"
+                          MouseLeftButtonDown="MusicSeek_Start" MouseMove="MusicSeek_Move" MouseLeftButtonUp="MusicSeek_End"
+                          SizeChanged="MusicWave_SizeChanged" Cursor="Hand" ToolTip="Seek or drag across the waveform">
+                        <Path x:Name="MusicPeaks" Stroke="{DynamicResource TextSecondaryBrush}" Opacity=".72" StrokeThickness="1.5"/>
+                        <Path Data="{Binding Data, ElementName=MusicPeaks}" Stroke="{DynamicResource AccentBrush}" StrokeThickness="1.5">
+                            <Path.Clip><RectangleGeometry x:Name="MusicElapsed" Rect="0,0,0,30"/></Path.Clip>
+                        </Path>
+                        <Grid x:Name="MusicHead" Background="Transparent" HorizontalAlignment="Left" Width="9"
+                              ToolTip="Playhead · Current playback position. Drag to seek." ToolTipService.InitialShowDelay="250">
+                            <Grid.RenderTransform><TranslateTransform x:Name="MusicHeadOffset"/></Grid.RenderTransform>
+                            <Border Background="{DynamicResource AccentBrush}" Width="1"/>
+                        </Grid>
+                        <Canvas x:Name="MusicMarkers"/>
+                    </Grid>
+                    <DockPanel Grid.Row="1" Margin="0,2,0,0">
+                        <TextBlock DockPanel.Dock="Right" x:Name="MusicClock" FontSize="11"/>
+                        <TextBlock x:Name="MusicPosition" ToolTipService.InitialShowDelay="250" Foreground="{DynamicResource InfoTextBrush}" TextTrimming="CharacterEllipsis" FontSize="11"/>
+                    </DockPanel>
+                </Grid>
+                <StackPanel Grid.Column="3" Orientation="Horizontal" VerticalAlignment="Center">
+                    <Button Content="A" Click="MusicA_Click" ToolTip="Mark repeat start at the playhead"/>
+                    <Button Content="B" Click="MusicB_Click" ToolTip="Loop from A to this point"/>
+                    <Button Content="×" Click="MusicResetAB_Click" ToolTip="Clear A–B loop"/>
+                    <ToggleButton x:Name="MusicShuffle" Content="Shuffle" Style="{StaticResource FilterToggleButtonStyle}" Click="MusicShuffle_Click"/>
+                    <ComboBox x:Name="MusicRepeat" SelectedIndex="0" Width="102" SelectionChanged="MusicRepeat_Changed" AutomationProperties.Name="Repeat">
+                        <ComboBoxItem Content="Repeat off"/><ComboBoxItem Content="One"/><ComboBoxItem Content="Queue"/><ComboBoxItem Content="Loop part"/>
+                    </ComboBox>
+                    <!-- Clip the four invisible pixels either side of the grip at the rail ends. -->
+                    <Grid x:Name="VolumeRail" Width="86" Margin="6,0,16,0" ClipToBounds="True" VerticalAlignment="Center">
+                        <Slider x:Name="MusicVolume" Margin="-4,0" Padding="4,0" FocusVisualStyle="{x:Null}"
+                                Minimum="0" Maximum="1" Value="0.65" ToolTip="Volume" IsMoveToPointEnabled="True"
+                                ValueChanged="MusicVolume_Changed" AutomationProperties.Name="Music volume"/>
+                    </Grid>
+                    <Button Style="{StaticResource PlayerControl}" Click="MusicStop_Click" ToolTip="Stop and close the player" AutomationProperties.Name="Stop and close the player">
+                        <Path Width="15" Height="15" Stretch="Uniform" Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" StrokeThickness="1.8" Data="{StaticResource Icon.x}"/>
+                    </Button>
+                </StackPanel>
+            </Grid>
+        </Border>
+        <Border DockPanel.Dock="Bottom" x:Name="PhaseStrip" Visibility="Collapsed" Padding="16,6"
+                Background="{DynamicResource SurfaceBrush}" BorderBrush="{DynamicResource BorderBrush}" BorderThickness="0,1,0,0">
+            <DockPanel>
+                <Button DockPanel.Dock="Right" x:Name="PhaseCancel" Margin="8,0,0,0" Content="Cancel" Click="PhaseCancel_Click"/>
+                <Button DockPanel.Dock="Right" x:Name="PhaseNow" Margin="8,0,0,0" Content="Crossfade now" Click="PhaseNow_Click"/>
+                <TextBlock DockPanel.Dock="Left" x:Name="PhaseStatus" VerticalAlignment="Center" FontWeight="SemiBold"
+                           Foreground="{DynamicResource InfoTextBrush}" Margin="0,0,12,0"/>
+                <TextBlock x:Name="PhaseDestination" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"
+                           ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}"/>
+            </DockPanel>
+        </Border>
 
         <Border x:Name="UpdateNotice" DockPanel.Dock="Top" Visibility="Collapsed"
                 Background="{DynamicResource SurfaceBrush}" Padding="12,8"
@@ -1476,7 +1593,10 @@
                 <TabItem x:Name="SoundsTab" Header="Sounds">
                     <DockPanel Margin="8">
                         <StackPanel DockPanel.Dock="Top" Margin="0,0,0,8">
-                            <TextBlock Text="Sounds" FontSize="20" Margin="0,0,0,6" />
+                            <DockPanel Margin="0,0,0,6">
+                                <TextBlock Text="Sounds" Style="{StaticResource PageTitle}"/>
+                                <Button Content="Music library" HorizontalAlignment="Left" Click="OpenMusic_Click"/>
+                            </DockPanel>
                             <TextBlock TextWrapping="Wrap" Foreground="{DynamicResource TextSecondaryBrush}" Margin="0,0,0,8"
                                        Text="Listen to the game's sound effects, voices and music, and replace single clips with your own audio. Sounds go by the developers' names, so Kazeros is kazeroth and Thaemine is kamen; Western boss names are translated for you. Replacing changes the game's audio files directly (close Lost Ark first), and Restore puts the original back." />
                             <WrapPanel>
@@ -1517,7 +1637,7 @@
                             <DataGrid.Columns>
                                 <DataGridTextColumn Header="★" Binding="{Binding Star}" Width="32" CanUserResize="False" />
                                 <DataGridTextColumn Header="Sound" Binding="{Binding Name}" Width="3*" MinWidth="220" />
-                                <DataGridTextColumn Header="Length" Binding="{Binding Length}" Width="130" />
+                                <DataGridTextColumn Header="Length" Binding="{Binding DisplayLength, IsAsync=True}" CanUserSort="False" Width="130" />
                                 <DataGridTextColumn Header="Clips" Binding="{Binding ClipCount}" Width="55" />
                                 <DataGridTextColumn Header="Kind" Binding="{Binding Kind}" Width="80" />
                                 <DataGridTextColumn Header="Set" Binding="{Binding Set}" Width="*" MinWidth="150" />
@@ -4904,6 +5024,224 @@
                             </DockPanel>
                         </TabItem>
                     </TabControl>
+                    </DockPanel>
+                </TabItem>
+                <TabItem x:Name="MusicTab" Header="Music">
+                    <DockPanel Margin="10,8">
+                        <DockPanel x:Name="MusicFilterBar" DockPanel.Dock="Top" Margin="0,0,0,8" SizeChanged="MusicFilterBar_SizeChanged">
+                            <TextBlock Text="Music" Style="{StaticResource PageTitle}"/>
+                            <Button DockPanel.Dock="Right" x:Name="MusicRefresh" Content="Refresh" Click="MusicRefresh_Click" ToolTip="Read the game’s music and titles again."/>
+                            <ToggleButton x:Name="MusicStars" DockPanel.Dock="Right" Content="★ Favourites only" Style="{StaticResource FilterToggleButtonStyle}" Click="MusicFilter_Changed"
+                                          ToolTip="Show only favourites matching this collection, album and search" AutomationProperties.Name="Favourites only"/>
+                            <ComboBox x:Name="MusicSection" Width="166" SelectionChanged="MusicSection_Changed" ToolTip="Browse a collection" AutomationProperties.Name="Music collection"/>
+                            <ComboBox x:Name="MusicAlbum" Width="178" MinWidth="100" SelectionChanged="MusicFilter_Changed" ToolTip="Filter by album, activity or location" AutomationProperties.Name="Album or location"/>
+                            <ComboBox x:Name="MusicGate" Width="138" Visibility="Collapsed" SelectionChanged="MusicFilter_Changed"
+                                      ToolTip="Filter by gate and ending" AutomationProperties.Name="Raid or dungeon gate"/>
+                            <Grid Margin="4,0,8,0">
+                                <TextBox x:Name="MusicSearch" MinWidth="86" TextChanged="MusicFilter_Changed" KeyDown="MusicSearch_KeyDown"
+                                     ToolTip="Find a title, album, raid, location, event or source ID. Press Enter to play." AutomationProperties.Name="Search music"/>
+                                <TextBlock Margin="10,0,6,0" VerticalAlignment="Center" IsHitTestVisible="False"
+                                           TextTrimming="CharacterEllipsis" Foreground="{DynamicResource TextSecondaryBrush}" Text="Search music…">
+                                    <TextBlock.Style>
+                                        <Style TargetType="TextBlock">
+                                            <Setter Property="Visibility" Value="Collapsed"/>
+                                            <Style.Triggers>
+                                                <DataTrigger Binding="{Binding Text, ElementName=MusicSearch}" Value="">
+                                                    <Setter Property="Visibility" Value="Visible"/>
+                                                </DataTrigger>
+                                            </Style.Triggers>
+                                        </Style>
+                                    </TextBlock.Style>
+                                </TextBlock>
+                            </Grid>
+                        </DockPanel>
+                        <DockPanel DockPanel.Dock="Top" Margin="0,0,0,7">
+                            <Button DockPanel.Dock="Right" x:Name="MusicReveal" Visibility="Collapsed" Content="Show playing track" Click="MusicReveal_Click"/>
+                            <ComboBox DockPanel.Dock="Right" x:Name="MusicStage" Visibility="Collapsed" Width="135" SelectedIndex="0" SelectionChanged="MusicFilter_Changed" AutomationProperties.Name="Raid stage">
+                                <ComboBoxItem Content="All stages"/><ComboBoxItem Content="Ready"/><ComboBoxItem Content="Cutscene"/>
+                                <ComboBoxItem Content="Phase"/><ComboBoxItem Content="Battle"/><ComboBoxItem Content="Victory"/>
+                                <ComboBoxItem Content="Skip"/><ComboBoxItem Content="Sequences"/><ComboBoxItem Content="Multi-playlist"/>
+                            </ComboBox>
+                            <ProgressBar DockPanel.Dock="Left" x:Name="MusicProgress" IsIndeterminate="True" Width="84" Height="4"
+                                         Visibility="Collapsed" Margin="2,0,10,0" AutomationProperties.Name="Loading music"/>
+                            <TextBlock x:Name="MusicCount" VerticalAlignment="Center" Foreground="{DynamicResource TextSecondaryBrush}" TextTrimming="CharacterEllipsis"
+                                   ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}" Margin="2,0,0,2" Text="Search by title, album, event or source ID."/>
+                        </DockPanel>
+                        <Grid>
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="69*" MinWidth="300"/>
+                                <ColumnDefinition Width="10"/>
+                                <ColumnDefinition Width="31*" MaxWidth="352" MinWidth="285"/>
+                            </Grid.ColumnDefinitions>
+                            <DockPanel>
+                                <WrapPanel DockPanel.Dock="Bottom" Margin="0,6,0,0">
+                                    <Button x:Name="MusicPlay" Content="Play" Click="MusicPlay_Click" Style="{StaticResource PrimaryButtonStyle}"/>
+                                    <Button x:Name="MusicQueueAdd" Content="+ Queue" Click="MusicAdd_Click"/>
+                                    <Button x:Name="MusicQueueResults" ToolTip="Queue each visible recording once in list order." Content="+ Queue results" Click="MusicAddAll_Click"/>
+                                    <Button x:Name="MusicQueueGate" Visibility="Collapsed" Content="+ Queue gate" Click="MusicQueueGate_Click"/>
+                                    <Button x:Name="MusicFavourite" Content="☆ Favourite" Click="MusicStar_Click"/>
+                                </WrapPanel>
+                                <DataGrid x:Name="MusicGrid" GridLinesVisibility="Horizontal" SizeChanged="MusicGrid_SizeChanged" IsReadOnly="True" AutoGenerateColumns="False" CanUserAddRows="False" CanUserReorderColumns="False"
+                                          SelectionMode="Single" SelectionUnit="FullRow" EnableRowVirtualization="True" VirtualizingPanel.VirtualizationMode="Recycling"
+                                          SelectionChanged="MusicSelection_Changed" MouseDoubleClick="MusicGrid_DoubleClick" PreviewKeyDown="MusicGrid_KeyDown"
+                                          PreviewMouseRightButtonDown="MusicGrid_RightClick" ContextMenuOpening="MusicGrid_ContextMenuOpening">
+                                    <DataGrid.ContextMenu>
+                                        <ContextMenu MinWidth="195">
+                                            <MenuItem Header="Play" InputGestureText="Enter" Click="MusicPlay_Click"/>
+                                            <MenuItem x:Name="MusicPhaseMenu" Visibility="Collapsed" Header="Switch at next exit" Click="PhaseExit_Click"/>
+                                            <MenuItem Header="Play next" Click="MusicNextInQueue_Click"/>
+                                            <MenuItem Header="Add to queue" Click="MusicAdd_Click"/>
+                                            <Separator/>
+                                            <MenuItem x:Name="MusicStarMenu" Header="Add to favourites" Click="MusicStar_Click"/>
+                                            <MenuItem x:Name="MusicCompareMenu" Header="Compare recordings" Click="MusicCompare_Click"/>
+                                            <MenuItem x:Name="MusicInspectMenu" Header="Inspect clips…" Click="MusicInspect_Click"/>
+                                            <MenuItem x:Name="MusicSaveMenu" Header="Export audio…" Click="MusicExportMenu_Click"/>
+                                        </ContextMenu>
+                                    </DataGrid.ContextMenu>
+                                    <DataGrid.Columns>
+                                        <DataGridTextColumn ElementStyle="{StaticResource MusicCell}" Header="★" Binding="{Binding Star}" Width="32"/>
+                                        <DataGridTemplateColumn Header="Title" SortMemberPath="Title" Width="2*" MinWidth="132">
+                                            <DataGridTemplateColumn.CellTemplate>
+                                                <DataTemplate>
+                                                    <DockPanel Margin="6,0" VerticalAlignment="Center">
+                                                        <Path x:Name="Activity" Fill="{DynamicResource AccentBrush}" Stretch="Uniform" Width="14" Height="14"
+                                                              Margin="0,0,7,0" ToolTip="{Binding Activity}" AutomationProperties.Name="{Binding Activity}"
+                                                              Data="M0 5h3v8H0z M5 0h3v13H5z M10 3h3v10h-3z"/>
+                                                        <TextBlock x:Name="Track" Text="{Binding Title}" TextTrimming="CharacterEllipsis" ToolTip="{Binding Title}"
+                                                                   FontWeight="SemiBold" Foreground="{DynamicResource InfoTextBrush}"/>
+                                                    </DockPanel>
+                                                    <DataTemplate.Triggers>
+                                                        <DataTrigger Binding="{Binding Activity}" Value="">
+                                                            <Setter TargetName="Activity" Property="Visibility" Value="Collapsed"/>
+                                                            <Setter TargetName="Track" Property="FontWeight" Value="Normal"/>
+                                                            <Setter TargetName="Track" Property="Foreground" Value="{Binding Foreground, RelativeSource={RelativeSource AncestorType=DataGridRow}}"/>
+                                                        </DataTrigger>
+                                                        <DataTrigger Binding="{Binding Activity}" Value="Paused">
+                                                            <Setter TargetName="Activity" Property="Data" Value="M0 0h4v14H0z M8 0h4v14H8z"/>
+                                                        </DataTrigger>
+                                                        <DataTrigger Binding="{Binding Activity}" Value="Preparing">
+                                                            <Setter TargetName="Activity" Property="Data" Value="{StaticResource Icon.dots}"/>
+                                                        </DataTrigger>
+                                                    </DataTemplate.Triggers>
+                                                </DataTemplate>
+                                            </DataGridTemplateColumn.CellTemplate>
+                                        </DataGridTemplateColumn>
+                                        <DataGridTextColumn ElementStyle="{StaticResource MusicCell}" Header="Album / area" Binding="{Binding Album}" Width="1.35*" MinWidth="94"/>
+                                        <DataGridTextColumn ElementStyle="{StaticResource MusicCell}" Header="Cue" Binding="{Binding Detail}" Width="106"/>
+                                        <DataGridTextColumn ElementStyle="{StaticResource MusicCell}" Header="Length" Binding="{Binding Length}" SortMemberPath="Duration" Width="70"/>
+                                    </DataGrid.Columns>
+                                </DataGrid>
+                            </DockPanel>
+                            <GridSplitter Grid.Column="1" HorizontalAlignment="Center" Width="4" Background="{DynamicResource BorderBrush}"/>
+                            <Border Grid.Column="2" Background="{DynamicResource SurfaceBrush}" BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1" CornerRadius="7">
+                                <ScrollViewer x:Name="MusicDetailsScroll" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+                                    <StackPanel Margin="12">
+                                        <StackPanel.Resources>
+                                            <Thickness x:Key="ControlMargin">0</Thickness>
+                                            <Style TargetType="Button" BasedOn="{StaticResource {x:Type Button}}">
+                                                <Setter Property="MinHeight" Value="32"/>
+                                                <Setter Property="Padding" Value="8,4"/>
+                                                <Setter Property="Margin" Value="0"/>
+                                            </Style>
+                                        </StackPanel.Resources>
+                                        <TextBlock x:Name="MusicTitle" Text="Select a track" FontSize="17" FontWeight="SemiBold" TextWrapping="Wrap"/>
+                                        <TextBlock x:Name="MusicSubtitle" Margin="0,4,0,8" Foreground="{DynamicResource InfoTextBrush}" TextWrapping="Wrap"/>
+                                        <ComboBox x:Name="MusicVersions" Margin="0" MinHeight="32" TextSearch.TextPath="Label" SelectionChanged="MusicVersion_Changed" AutomationProperties.Name="Version or clip"/>
+                                        <TextBlock x:Name="MusicDetails" Margin="0,8" Foreground="{DynamicResource TextSecondaryBrush}" TextWrapping="Wrap"/>
+                                        <TextBlock x:Name="MusicUseTitle" FontWeight="SemiBold" Margin="0,3,0,5" Text="Playback purpose"/>
+                                        <ComboBox x:Name="MusicUses" Margin="0,0,0,6" MinHeight="32" SelectionChanged="MusicUse_Changed"
+                                                  Visibility="Collapsed" AutomationProperties.Name="Associated game events"
+                                                  ToolTip="{Binding SelectedItem.Entry.EventName, RelativeSource={RelativeSource Self}}">
+                                            <ComboBox.ItemTemplate>
+                                                <DataTemplate>
+                                                    <StackPanel MaxWidth="440" Margin="0,3">
+                                                        <TextBlock Text="{Binding Label}" TextTrimming="CharacterEllipsis"/>
+                                                        <TextBlock Text="{Binding Entry.EventName}" FontSize="11" Foreground="{DynamicResource TextSecondaryBrush}">
+                                                            <TextBlock.Style>
+                                                                <Style TargetType="TextBlock">
+                                                                    <Style.Triggers>
+                                                                        <DataTrigger Binding="{Binding RelativeSource={RelativeSource AncestorType=ComboBoxItem}}" Value="{x:Null}">
+                                                                            <Setter Property="Visibility" Value="Collapsed"/>
+                                                                        </DataTrigger>
+                                                                    </Style.Triggers>
+                                                                </Style>
+                                                            </TextBlock.Style>
+                                                        </TextBlock>
+                                                    </StackPanel>
+                                                </DataTemplate>
+                                            </ComboBox.ItemTemplate>
+                                        </ComboBox>
+                                        <TextBlock x:Name="MusicPurpose" FontSize="12" TextWrapping="Wrap" Margin="0,0,0,8"
+                                                   Foreground="{DynamicResource TextSecondaryBrush}"/>
+                                        <DockPanel>
+                                            <Button DockPanel.Dock="Right" x:Name="MusicInspect" ToolTipService.ShowOnDisabled="True" Width="84" Margin="8,0,0,0" Content="Inspect…" Click="MusicInspect_Click" ToolTip="Open the event in the Sounds clip inspector."/>
+                                            <TextBox x:Name="MusicEvent" Margin="0" Height="32" VerticalContentAlignment="Center" FontSize="12" TextWrapping="NoWrap" IsReadOnly="True" ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}" AutomationProperties.Name="Event name"/>
+                                        </DockPanel>
+                                        <DockPanel Margin="0,8,0,0">
+                                            <Button DockPanel.Dock="Right" x:Name="MusicExportButton" Width="84" Margin="8,0,0,0" Content="Export…" Click="MusicExport_Click" ToolTip="Save this version as a tagged WAV or FLAC."/>
+                                            <TextBlock DockPanel.Dock="Left" Text="Loop plays" VerticalAlignment="Center" Margin="0,0,8,0"/>
+                                            <ComboBox x:Name="MusicPlays" Margin="0" MinHeight="32" SelectionChanged="MusicVersion_Changed" AutomationProperties.Name="Loop plays"/>
+                                        </DockPanel>
+                                        <StackPanel x:Name="MusicPhasePanel" Visibility="Collapsed">
+                                            <Separator Margin="0,8"/>
+                                            <TextBlock Text="Raid phase" FontWeight="SemiBold"/>
+                                            <TextBlock x:Name="MusicPhaseHint" Margin="0,4,0,8" FontSize="12" TextWrapping="Wrap" Foreground="{DynamicResource TextSecondaryBrush}"/>
+                                            <CheckBox x:Name="PhaseResume" Margin="0,0,0,8" Visibility="Collapsed"/>
+                                            <UniformGrid Columns="2">
+                                                <Button x:Name="MusicPhaseExit" Margin="0,0,4,0" Content="At next exit" Click="PhaseExit_Click" ToolTip="Switch at the next segment exit or the end of an individual clip."/>
+                                                <Button x:Name="MusicPhaseNow" Margin="4,0,0,0" Content="Crossfade now" Click="PhaseFade_Click" ToolTip="Blend into this recording over one second as soon as it is ready."/>
+                                            </UniformGrid>
+                                        </StackPanel>
+                                        <Separator Margin="0,8"/>
+                                        <DockPanel>
+                                            <Button DockPanel.Dock="Right" x:Name="MusicCompare" Width="84" Margin="8,0,0,0" Content="Compare" Click="MusicCompare_Click" ToolTip="Compare decoded recordings of similar length for this version."/>
+                                            <TextBlock Text="Related recordings" FontWeight="SemiBold" VerticalAlignment="Center"/>
+                                        </DockPanel>
+                                        <TextBlock x:Name="MusicRelatedHint" TextWrapping="Wrap" FontSize="12" Margin="0,6,0,0" Foreground="{DynamicResource TextSecondaryBrush}"/>
+                                        <ListBox x:Name="MusicRelated" Margin="0,8,0,0" DisplayMemberPath="Label" MaxHeight="90" MouseDoubleClick="Related_DoubleClick" KeyDown="Related_KeyDown" ScrollViewer.HorizontalScrollBarVisibility="Auto" AutomationProperties.Name="Related recordings"
+                                                 PreviewMouseRightButtonDown="MusicList_RightClick" ContextMenuOpening="MusicList_ContextMenuOpening">
+                                            <ListBox.ContextMenu>
+                                                <ContextMenu>
+                                                    <MenuItem Header="Play" Click="MusicListPlay_Click"/>
+                                                    <MenuItem Header="Show in library" Click="MusicListReveal_Click"/>
+                                                    <MenuItem x:Name="RelatedPhaseMenu" Visibility="Collapsed" Header="Switch at next exit" Click="PhaseListExit_Click"/>
+                                                    <MenuItem x:Name="RelatedStarMenu" Header="Add to favourites" Click="MusicListStar_Click"/>
+                                                    <MenuItem Header="Add to queue" Click="MusicListQueue_Click"/>
+                                                </ContextMenu>
+                                            </ListBox.ContextMenu>
+                                        </ListBox>
+                                        <Separator Margin="0,8"/>
+                                        <DockPanel>
+                                            <Button DockPanel.Dock="Right" Width="76" Margin="8,0,0,0" Content="Clear" Click="MusicClear_Click"/>
+                                            <Button DockPanel.Dock="Right" Width="76" Content="Remove" Click="MusicRemove_Click"/>
+                                            <TextBlock Text="{Binding Items.Count, ElementName=MusicQueue, StringFormat='Queue ({0})'}" VerticalAlignment="Center" FontWeight="SemiBold"/>
+                                        </DockPanel>
+                                        <CheckBox x:Name="MusicJoin" Content="Join queued cues" IsChecked="True" Visibility="Collapsed"
+                                                  Margin="0,8,0,0" Click="MusicJoin_Click" ToolTip="Prepare the following raid or dungeon cue in advance and join at the end of the current recording."/>
+                                        <ListBox x:Name="MusicQueue" Margin="0,8" DisplayMemberPath="Label" MinHeight="48" MaxHeight="104" MouseDoubleClick="Queue_DoubleClick" KeyDown="Queue_KeyDown" ScrollViewer.HorizontalScrollBarVisibility="Auto" AutomationProperties.Name="Play queue"
+                                                 PreviewMouseRightButtonDown="MusicList_RightClick" ContextMenuOpening="MusicList_ContextMenuOpening">
+                                            <ListBox.ContextMenu>
+                                                <ContextMenu>
+                                                    <MenuItem Header="Play" Click="MusicListPlay_Click"/>
+                                                    <MenuItem Header="Show in library" Click="MusicListReveal_Click"/>
+                                                    <MenuItem x:Name="QueuePhaseMenu" Visibility="Collapsed" Header="Switch at next exit" Click="PhaseListExit_Click"/>
+                                                    <MenuItem x:Name="QueueStarMenu" Header="Add to favourites" Click="MusicListStar_Click"/>
+                                                    <Separator/>
+                                                    <MenuItem Header="Move up" Click="MusicUp_Click"/>
+                                                    <MenuItem Header="Move down" Click="MusicDown_Click"/>
+                                                    <MenuItem Header="Remove from queue" Click="MusicRemove_Click"/>
+                                                </ContextMenu>
+                                            </ListBox.ContextMenu>
+                                        </ListBox>
+                                        <DockPanel>
+                                            <Button DockPanel.Dock="Right" Width="36" Margin="8,0,0,0" Content="↓" Click="MusicDown_Click" ToolTip="Move down" AutomationProperties.Name="Move down"/>
+                                            <Button DockPanel.Dock="Right" Width="36" Margin="8,0,0,0" Content="↑" Click="MusicUp_Click" ToolTip="Move up" AutomationProperties.Name="Move up"/>
+                                            <Button x:Name="MusicPlayQueue" Content="Play queue" Click="MusicQueuePlay_Click"/>
+                                        </DockPanel>
+                                    </StackPanel>
+                                </ScrollViewer>
+                            </Border>
+                        </Grid>
                     </DockPanel>
                 </TabItem>
             </TabControl>

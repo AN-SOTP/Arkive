@@ -7,6 +7,8 @@ namespace Arkive.Core.BossAttacks;
 
 public sealed record BossPlacement(long ZoneId, int NpcId, Vector3 Origin);
 
+internal readonly record struct BossSpot(float X, float Y, float Z, float Facing);
+
 public static class BossArenas
 {
     public static BossPlacement CombatCentre(BossPlacement spawn, IEnumerable<(int Mesh, Vector3 Pivot)> floors)
@@ -70,6 +72,46 @@ public static class BossArenas
             catch (InvalidDataException) { }
         }
         return result;
+    }
+
+    internal static IReadOnlyDictionary<int, BossSpot> ReadSpots(string packages, long zone, CancellationToken token)
+    {
+        if (ZoneMapSidecar.FindArchive(packages) is not { } archive) return new Dictionary<int, BossSpot>();
+        using var stream = File.OpenRead(archive);
+        var entry = LostArkDataArchive.ReadEntries(stream, token)
+            .FirstOrDefault(e => e.Path.EndsWith($"/{zone}/DeployData.loa", StringComparison.OrdinalIgnoreCase));
+        return entry == null ? new Dictionary<int, BossSpot>() : ParseSpots(LostArkDataArchive.Read(stream, entry), zone);
+    }
+
+    internal static Dictionary<int, BossSpot> ParseSpots(ReadOnlySpan<byte> data, long zone)
+    {
+        static int Int(ReadOnlySpan<byte> bytes) => BinaryPrimitives.ReadInt32LittleEndian(bytes);
+        var spots = new Dictionary<int, BossSpot>();
+        if (data.Length < 16 || Int(data) != 0x3f800000 || Int(data[4..]) != 3 ||
+            Int(data[8..]) != zone || Int(data[12..]) != zone) return spots;
+        ReadOnlySpan<byte> marker = "\u0014\0\0\0CEFDeployActor_Spot\0"u8;
+        var seen = new HashSet<int>();
+        while (!data.IsEmpty)
+        {
+            var index = data.IndexOf(marker);
+            if (index < 0) break;
+            data = data[(index + marker.Length)..];
+            if (data.Length < 72) break;
+            var count = Int(data[44..]);
+            if (count is < -2048 or > 2048) continue;
+            var bytes = count < 0 ? -2 * count : count;
+            if (data.Length < 72 + bytes || count != 0 && data[47 + bytes] != 0 || count < 0 && data[46 + bytes] != 0) continue;
+            var group = Int(data[(52 + bytes)..]);
+            if (group <= 0) continue;
+            // One group can contain a whole pool of server-selected positions. Never pick its first member.
+            if (!seen.Add(group)) { spots.Remove(group); continue; }
+            var x = BinaryPrimitives.ReadSingleLittleEndian(data);
+            var y = BinaryPrimitives.ReadSingleLittleEndian(data[4..]);
+            var z = BinaryPrimitives.ReadSingleLittleEndian(data[8..]);
+            if (Int(data[(56 + bytes)..]) == 1 && float.IsFinite(x + y + z))
+                spots[group] = new(x, y, z, (Int(data[16..]) & 65535) * (360f / 65536));
+        }
+        return spots;
     }
 
     public static IReadOnlyList<BossPlacement> Parse(ReadOnlySpan<byte> data, int zone)

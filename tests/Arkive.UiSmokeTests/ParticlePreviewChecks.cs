@@ -4,6 +4,8 @@ using System.Text.Json;
 using System.Windows;
 using Arkive.App;
 using Arkive.Core.Archives;
+using Arkive.Core.BossAttacks;
+using Arkive.Core.Discovery;
 using Arkive.Core.Particles;
 using Arkive.Core.Skills;
 using Arkive.Core.Viewer;
@@ -16,6 +18,88 @@ using Vortice.DXGI;
 
 internal static class ParticlePreviewChecks
 {
+    private static void CheckParticleLimits()
+    {
+        DxbcStageParameter[] layout = [new("BLENDWEIGHT", 0, 0, 0, 0, 0)];
+        var beam = new NativeParticleGroup("beam", "fparticlebeamtrailvertexfactory", [], -1,
+            new float[NativeParticleGroup.MaxBeamWords + NativeParticleGroup.Stride], [], 0, [1, 0, 0], [0, 1, 0],
+            0, [0, 0], [1, 1], false);
+        var sprite = beam with { Factory = "fparticlevertexfactory" };
+        Program.Check((beam with { SimulatedCount = 256 * 129 }).Supported(layout) && !beam.Supported(layout) &&
+            (sprite with { SimulatedCount = CascadeEmitter.Limit }).Supported(layout) &&
+            !(sprite with { SimulatedCount = CascadeEmitter.Limit + 1 }).Supported(layout),
+            "Expanded beam points and live particles must have separate bounds.");
+    }
+
+    private static void CheckGroundProjection()
+    {
+        float[] matrix = [.01f, 0, 0, 0, 0, .01f, 0, 0, 0, 0, .01f, 0, 3, 0, -2, 1];
+        var data = new float[NativeParticleGroup.Stride * 2];
+        var sprite = new NativeParticleGroup("ground", "fparticlevertexfactory", matrix, -1, data, [],
+            2, [1, 0, 0], [0, 0, 1], 0, [], [1, 1], false);
+        var decal = sprite with { Factory = "flocaldecalvertexfactory", Lift = .5f };
+        Program.Check(sprite.GroundPlane() == 0 && decal.GroundPlane() == .005f, "Ground plane lost decal lift.");
+        Program.Check((sprite with { Alignment = 0 }).GroundPlane() == null &&
+            (sprite with { MeshIndex = 0 }).GroundPlane() == null &&
+            (decal with { V = [0, 1, 0] }).GroundPlane() == null &&
+            (sprite with { Factory = "fparticlebeamtrailvertexfactory" }).GroundPlane() == null,
+            "Billboards, meshes, vertical decals and trails must stay in world space.");
+        data[15] = 1;
+        Program.Check(sprite.GroundPlane() == null, "A camera offset must not be projected.");
+        data[15] = 0;
+        data[1] = 10;
+        Program.Check(decal.GroundPlane() == null, "Mixed-height decals must not share a projection.");
+        data[NativeParticleGroup.Stride + 1] = 10;
+        Program.Check(sprite.GroundPlane() == null && decal.GroundPlane() is > .104f and < .106f,
+            "An elevated sprite is not a floor decal.");
+        matrix[13] = 3;
+        Program.Check(decal.GroundPlane() == null, "Elevated effects must not project onto the arena.");
+    }
+
+    private static void CheckArenaWarnings(string root)
+    {
+        string folder = Directory.CreateDirectory(Path.Combine(root, "projection")).FullName;
+        using (var data = new BinaryWriter(File.Create(Path.Combine(folder, ZoneMapScene.DataFileName))))
+        {
+            foreach (float value in new float[] { -1,0,-1, 1,0,-1, 1,0,1, -1,0,1 }) data.Write(value);
+            for (int i = 0; i < 4; i++) data.Write(0);
+            foreach (ushort index in new ushort[] { 0,2,1, 0,3,2 }) data.Write(index);
+            foreach (var (x, y, z) in new[] { (0, .12f, 0), (3, .12f, 0), (-3, .12f, 0), (0, .12f, 3), (0, 1.2f, 3) })
+                foreach (float value in new float[] { 1,0,0,0, 0,1,0,0, 0,0,1,0, x,y,z,1 }) data.Write(value);
+        }
+        var map = new ZoneMapScene(ZoneMapScene.CurrentVersion, "test", [0,0,0], 10,
+            [new ZoneSceneMesh("tile", new(0,4), null, new(48,4), new(64,6), [new(0,6,0)], ["stone"])],
+            [], [new ZoneSceneMaterial("stone", -1, [1,1,1], -1, [0,0,0], 1, false, [.3f,.3f,.3f])],
+            [new ZoneSceneBatch(0, [0], new(76,5))], [],
+            [new ZoneSceneEnvironment("test", [0,0,0], [-10,-10,-10], [10,10,10], [0,-1,0], [1,1,1], 1, [.5f,.5f,.5f],
+                [0,0,0], 0,0,0,0, null, [0,0,0], [1,1,1], [1,1,1], 0)], 0,5,0);
+        using var source = new NativeSceneSource("{\"materials\":[]}", folder);
+        using var renderer = new NativeParticleRenderer(null, folder, true, source, new(map, folder, new BossPlacement(1, 1, default)));
+        var assets = new ParticleEditorAssets(new Dictionary<string, ParticleEditorTexture>(), new Dictionary<string, string>());
+        var frame = new NativeParticleFrame([1,0,0,0, 0,0,1,0, 0,-1,0,0, 0,0,-10,1],
+            [2,0,0,0, 0,2,0,0, 0,0,-1.02f,-1, 0,0,-2.02f,0], 1,0, [], [],0,100,100,null,null);
+        byte[] Draw(params NativeOverlay[] warnings)
+        {
+            var pixels = new byte[100 * 100 * 4];
+            var scene = new NativeSceneFrame(0, [0,0,0], [], [], [], warnings, [],
+                new(0,0,0, [0,1,0], [1,1,1], null, null));
+            var result = renderer.Draw(frame with { Scene = scene }, assets, CancellationToken.None, pixels);
+            Program.Check(result.ArenaFloor == true, "Missing test arena floor.");
+            return pixels;
+        }
+        var plain = Draw();
+        var fan = Draw(new NativeOverlay(NativeOverlay.Ground, [0,0,1,0, 5,1,MathF.PI*.8f,0, 1,0,0,1, .6f,0,0,0]));
+        int Change(byte[] image, int x, int z) => Math.Abs(image[(z * 100 + x) * 4] - plain[(z * 100 + x) * 4]);
+        Program.Check(Change(fan,80,50) > 30 && Change(fan,20,50) < 5 && Change(fan,50,50) < 5 &&
+            Change(fan,65,50) < 5 && Change(fan,50,80) < 5, "Arena fan crossed a gap, obstacle or safe sector.");
+        var strip = Draw(new NativeOverlay(NativeOverlay.Ground, [-4,0,1,0, 8,0,.5f,1, 1,0,0,1, 0,.6f,.8f,0]));
+        Program.Check(Change(strip,20,50) > 30 && Change(strip,50,50) > 30 && Change(strip,80,50) < 5 &&
+            Change(strip,20,58) < 5 && Change(strip,35,50) < 5, "Arena rectangle lost its width, gaps or progress.");
+        var ring = Draw(new NativeOverlay(NativeOverlay.Ground, [0,0,1,0, 4,2,MathF.PI,0, 1,0,0,1, .6f,0,0,0]));
+        Program.Check(Change(ring,20,50) > 30 && Change(ring,80,50) > 30 && Change(ring,50,50) < 5 &&
+            Change(ring,50,80) < 5, "Arena ring must leave its centre and raised obstacles clear.");
+    }
+
     private static void CheckStudioBloom()
     {
         D3D11.D3D11CreateDevice(IntPtr.Zero, DriverType.Warp, DeviceCreationFlags.None, [FeatureLevel.Level_11_0],
@@ -42,6 +126,11 @@ internal static class ParticlePreviewChecks
             }
             Program.Check(Halo(8, 0, true) > 0 && Halo(.1f, 0, true) == 0 && Halo(8, 1, true) == 0 && Halo(8, 0, false) == 0,
                 "Studio bloom must include visible HDR model highlights only.");
+            Halo(.4f, 0, false);
+            Array.Fill(pixels, (byte)0xab);
+            compositor.Draw(effects, view, size, size, pixels, null, null, null, null, 0, -1, true, false, true);
+            Program.Check(pixels[((size/4)*(size/2)+size/4)*4+2] is >= 85 and <= 94 && pixels[size*size] == 0xab &&
+                Halo(.1f, 0, true) == 0, "Resolve four linear samples to one display pixel and restore normal output on resize.");
         }
     }
 
@@ -192,6 +281,15 @@ internal static class ParticlePreviewChecks
         CheckAtlasMesh();
         CheckRibbonSheets();
         CheckParticleActor();
+        CheckParticleLimits();
+        CheckGroundProjection();
+        Program.Check(NativeParticleRenderer.ParticleBudget(0) == 64L << 20 &&
+            NativeParticleRenderer.ParticleBudget(4UL << 30) == 128L << 20 &&
+            NativeParticleRenderer.ParticleBudget(ulong.MaxValue) == 192L << 20, "Invalid texture allowance.");
+        Program.Check(NativeParticleRenderer.ParticleScale(2048, 2048, 4194304) == 1 &&
+            NativeParticleRenderer.ParticleScale(2048, 2048, 3410208) == 2 &&
+            NativeParticleRenderer.ParticleScale(2048, 2048, 0) == 0, "Unexpected texture reduction.");
+        CheckArenaWarnings(root);
         CheckStudioBloom();
         using var browser = new WebView2();
         var window = new Window { Width = 1100, Height = 700, Left = -5000, Top = -5000, ShowActivated = false, Content = browser };
@@ -380,19 +478,46 @@ internal static class ParticlePreviewChecks
             await page.ExecuteScriptAsync("document.getElementById('view2dButton').click()");
             await Expect("document.getElementById('vfxPanel').hidden && !document.querySelector('#view3d iframe').contentWindow.arkiveSkills.external.solo");
             page.PostWebMessageAsJson("""
-                {"type":"bosses","bosses":[{"name":"Test","actionFile":"test","model":"test","otherNames":[]}]}
+                {"type":"bosses","bosses":[{"name":"Test","actionFile":"test","model":"test","otherNames":[]},
+                  {"name":"Child","actionFile":"child","model":"child","npcIds":[42],"otherNames":[]}]}
                 """);
             await Expect("!!document.querySelector('#bossList .row')");
             await page.ExecuteScriptAsync("document.querySelector('#bossList .row').click()");
             page.PostWebMessageAsJson("""
-                {"type":"attacks","actionFile":"test","attacks":[{"id":1,"name":"Test","title":"Test","hitCount":0,
-                  "variantStarts":[0],"stages":[{"index":0,"name":"Open","duration":5,"visualEnd":8,"events":[]}]},
-                  {"id":2,"name":"Wings","title":"Wings","hitCount":0,"variantStarts":[0,1],"stages":[
+                {"type":"attacks","actionFile":"test","projectiles":{"7":{"id":7,"kind":"Missile","speed":1500,"lifetime":2,"certain":true,"hits":[]},
+                  "8":{"id":8,"kind":"FixArea","certain":true,"hits":[]},"9":{"id":9,"kind":"Trace","speed":1000,"lifetime":2,"certain":true,
+                  "hits":[{"delay":0,"repeats":1,"interval":0,"hit":{"kind":"damage","area":{"shape":"circle","range":100,"offsetX":0,"offsetY":0,"offsetAngle":0}}}]}},
+                  "attacks":[{"id":1,"name":"Test","title":"Test","hitCount":0,
+                  "variantStarts":[0],"stages":[{"index":0,"name":"Open","duration":5,"visualEnd":8,"events":[
+                    {"kind":"projectile","start":0,"projectileId":8,"launch":{"x":100,"y":0,"angle":90,"turn":90},
+                     "hit":{"id":8,"area":{"shape":"none","origin":0}},"spawns":[
+                       {"delay":0.5,"x":100,"y":0,"angle":90,"hit":{"kind":"projectile","reference":9,"area":{"shape":"none","origin":0}}},
+                       {"delay":0.75,"x":100,"y":0,"angle":90,"hit":{"kind":"summon","reference":42,"area":{"shape":"none","origin":0}}}]},
+                    {"kind":"projectile","start":1,"projectileId":7,"launch":{"x":0,"y":500,"angle":90,"turn":90,"seed":218},
+                     "hit":{"id":9,"offsetAngleRandom":330,"area":{"shape":"none","origin":0,"offsetX":0,"offsetY":500,"offsetAngle":0}}}]}]},
+                  {"id":2,"name":"Wings","title":"Wings","hitCount":0,"variantStarts":[0,1],
+                   "difficulties":[{"mode":"Extreme Hard","evidence":"variant","detail":"Replacement"},{"mode":"Hell","evidence":"exclusive","detail":"Name"}],"stages":[
                     {"index":0,"name":"First","duration":1,"events":[{"kind":"counter","start":0.2,"duration":0.5}]},
                     {"index":1,"name":"Second","duration":2,"events":[{"kind":"warning","start":0.1,"duration":1,"justGuard":true,
                      "hit":{"id":12,"area":{"shape":"circle","range":100,"inner":0,"origin":0,"x":0,"y":0,"angle":0}}}]}]}]}
                 """);
             await Expect("!!document.querySelector('#attackList .row')");
+            await page.ExecuteScriptAsync("""
+                window.setFilter = (id, value) => {
+                  const filter = document.getElementById(id);
+                  filter.value = value;
+                  filter.dispatchEvent(new Event('change'));
+                };
+                setFilter('difficultyFilter', 'Extreme');
+                """);
+            await Expect("document.querySelectorAll('#attackList [data-id]').length === 1 && document.querySelector('.difficulty').title.includes('Replacement')");
+            await page.ExecuteScriptAsync("setFilter('evidenceFilter','label')");
+            await Expect("!document.querySelector('#attackList [data-id]')");
+            await page.ExecuteScriptAsync("setFilter('evidenceFilter','exclusive'); setFilter('difficultyFilter','Hell')");
+            await Expect("document.querySelector('.difficulty.exclusive').textContent === 'Hell only' && !document.querySelector('.difficulty:not(.exclusive)')");
+            await page.ExecuteScriptAsync("setFilter('difficultyFilter','unknown')");
+            await Expect("document.querySelector('#attackList [data-id]').dataset.id === '1' && document.getElementById('evidenceFilter').disabled");
+            await page.ExecuteScriptAsync("setFilter('difficultyFilter',''); setFilter('evidenceFilter','')");
             await page.ExecuteScriptAsync("""
                 document.querySelector('#attackList .row').click();
                 document.getElementById('view3dButton').click();
@@ -406,6 +531,26 @@ internal static class ParticlePreviewChecks
             await Expect("+document.getElementById('timeSlider').value > .05");
             await page.ExecuteScriptAsync("document.getElementById('playButton').click()");
             await Expect("document.getElementById('playButton').textContent === 'Play'");
+            await Expect("document.querySelector('[data-spread]')?.value === '0' && document.querySelector('#events').textContent.includes('5 m right, base right')");
+            await page.ExecuteScriptAsync("""
+                window.pickSpread = value => {
+                  const select = document.querySelector('[data-spread]');
+                  select.value = value;
+                  select.dispatchEvent(new Event('change', { bubbles: true }));
+                };
+                window.beforeSpread = document.getElementById('timeSlider').value;
+                pickSpread('1');
+                """);
+            await Expect("document.querySelector('#events').textContent.includes('illustrative spread') && document.getElementById('timeSlider').value === beforeSpread");
+            await page.ExecuteScriptAsync("pickSpread('0')");
+            await Expect("document.querySelector('#events').textContent.includes('5 m right, base right')");
+            await Expect("document.querySelector('#paths [data-actor]')?.textContent === 'Summon: Child' && document.querySelector('#events').textContent.includes('from projectile 8')");
+            await page.ExecuteScriptAsync("""
+                const target = document.querySelector('[data-target]');
+                target.value = '2';
+                target.dispatchEvent(new Event('change', { bubbles: true }));
+                """);
+            await Expect("document.querySelector('#events').textContent.includes('example steering') && !document.querySelector('#summonKey').hidden");
             await page.ExecuteScriptAsync("""
                 document.getElementById('warningFilter').value = 'guard';
                 document.getElementById('warningFilter').dispatchEvent(new Event('change'));
@@ -413,6 +558,7 @@ internal static class ParticlePreviewChecks
             await Expect("document.querySelectorAll('#attackList .row').length === 1 && !!document.querySelector('#attackList .guard')");
             await page.ExecuteScriptAsync("document.querySelector('#attackList .row').click()");
             await Expect("document.querySelector('#paths [data-variant]').value === '1' && document.querySelector('#events').textContent.includes('Just Guard warning')");
+            await Expect("!document.querySelector('[data-spread]')");
             await page.ExecuteScriptAsync("""
                 document.querySelector('#paths [data-variant]').value = '0';
                 document.querySelector('#paths [data-variant]').dispatchEvent(new Event('change', { bubbles:true }));
@@ -456,15 +602,37 @@ internal static class ParticlePreviewChecks
               joint.name = 'spine__ARKIVE_1';
               root.add(joint);
               model.add(root);
+              const child = new Group(), torso = root.clone();
+              child.add(torso);
+              child.userData.attached = true;
+              child.userData.summonPart = 1;
+              model.add(child);
+              window.summonJoint = torso.children[0];
               frameUnderTest.arkiveViewer.state.model = model;
               frameUnderTest.arkiveSkills.external.setTime(.5);
               window.testJoint = joint;
             })();
             """);
         await expect("!!window.testJoint");
+        await page.ExecuteScriptAsync("""
+            (() => {
+              const { camera, controls } = frameUnderTest.arkiveViewer;
+              const start = camera.position.clone();
+              camera.far = 10;
+              camera.position.copy(controls.target).addScalar(60);
+              controls.update();
+              window.farVisible = camera.far > controls.getDistance() && camera.near >= .1;
+              camera.position.copy(controls.target).addScalar(.05);
+              controls.update();
+              window.closeVisible = camera.near <= .001;
+              camera.position.copy(start);
+              controls.update();
+            })()
+            """);
+        await expect("window.farVisible && window.closeVisible");
         if (!embedded) page.PostWebMessageAsJson("""{"type":"nativeReady","available":false}""");
 
-        static object Clip(string name, string joint, float distance)
+        static object Clip(string name, string joint, float distance, float rootOffset = 0)
         {
             using var buffer = new MemoryStream();
             using var writer = new BinaryWriter(buffer);
@@ -475,7 +643,7 @@ internal static class ParticlePreviewChecks
                 writer.Write((byte)(bone ? 2 : 0));
                 writer.Write(new byte[6]);
                 writer.Write(short.MaxValue);
-                foreach (var x in bone ? new[] { 0f, distance, 0f } : new[] { 0f })
+                foreach (var x in bone ? new[] { 0f, distance, 0f } : new[] { rootOffset })
                 {
                     writer.Write(x);
                     writer.Write(0f);
@@ -489,6 +657,10 @@ internal static class ParticlePreviewChecks
         var skill = new
         {
             type = "skill", name = "Two sets", systems = new { },
+            summons = new[] { new { npc = 42, stage = 0, start = .75, anchor = .25, x = 425, y = -100, angle = 90,
+                firstPart = 1, partCount = 1, scale = 1.3, animations = new[] { Clip("Child", "spine", 3), Clip("Next", "spine", 4, 2) },
+                stages = new object[] { new { anim = "Child", rate = 1, duration = .7, hidden = new[] { new { start = 0, end = .2 } } },
+                    new { anim = "Next", rate = 1, duration = .3 } } } },
             animations = new[] { Clip("start", "prop", 5), Clip("start", "SPINE", 1), Clip("end", "spine", 2), Clip("bad", "prop", 9) },
             stages = new[] { "Start", "End", "Bad" }.Select(anim => new { anim, duration = 1, timed = true, notifies = Array.Empty<object>() }),
         };
@@ -508,10 +680,47 @@ internal static class ParticlePreviewChecks
                 """));
             throw;
         }
+        await expect("frameUnderTest.arkiveSkills.player.actors[0]?.root.visible === false");
+        await page.ExecuteScriptAsync("frameUnderTest.arkiveSkills.external.setTime(.8)");
+        await expect("frameUnderTest.arkiveSkills.player.time === .8 && !frameUnderTest.arkiveSkills.player.actors[0].root.visible");
+        await page.ExecuteScriptAsync("frameUnderTest.arkiveSkills.external.setTime(1.25)");
+        await expect("""
+            (() => {
+              const { root } = frameUnderTest.arkiveSkills.player.actors[0];
+              return root.visible && Math.abs(root.matrix.elements[12] - 4.25) < .001 &&
+                Math.abs(root.matrix.elements[14] + 1) < .001 && Math.abs(summonJoint.position.x - 3) < .01 &&
+                Math.abs(testJoint.position.x - 1) < .01;
+            })()
+            """);
+        await page.ExecuteScriptAsync("frameUnderTest.arkiveSkills.external.setTime(1.9)");
+        await expect("frameUnderTest.arkiveSkills.player.actors[0].root.visible === false");
         await page.ExecuteScriptAsync("frameUnderTest.arkiveSkills.external.setTime(1.5)");
         await expect("Math.abs(testJoint.position.x - 2) < .01");
+        await expect("frameUnderTest.arkiveSkills.player.actors[0].root.visible");
+        await expect("""
+            (() => {
+              const bone = summonJoint.parent;
+              bone.updateWorldMatrix(true, false);
+              return Math.abs(bone.position.x - 2) < .001 && Math.abs(bone.matrixWorld.elements[12] - 4.25) < .001 &&
+                Math.abs(bone.matrixWorld.elements[14] + 1) < .001;
+            })()
+            """);
         await page.ExecuteScriptAsync("frameUnderTest.arkiveSkills.external.setTime(.5)");
         await expect("Math.abs(testJoint.position.x - 1) < .01");
+        await page.ExecuteScriptAsync("""
+            (() => {
+              const { external, player } = frameUnderTest.arkiveSkills;
+              let visible = true;
+              external.setGround([{ shape: 'circle', color: 0xff0000, range: 100, x: 0, y: 0, angle: 90, time: 0,
+                flight: { from: 0, lifetime: 1, speed: 800, angle: 0 } }], () => visible && { fill: .5, line: .9, grow: 0 });
+              const hit = player.ground.items[0];
+              window.flewForward = Math.abs(hit.group.position.x - 4) < .001 && Math.abs(hit.group.position.z) < .001;
+              visible = false;
+              external.refreshGround();
+              window.reusedGround = player.ground.items[0] === hit && !hit.group.visible;
+            })()
+            """);
+        await expect("window.flewForward && window.reusedGround");
         Console.WriteLine($"PASS: {(embedded ? "Boss Attacks" : "Asset Viewer")} binds body tracks across sets, seeks and rejects root-only clips");
     }
 

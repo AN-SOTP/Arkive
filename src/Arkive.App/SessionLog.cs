@@ -18,8 +18,8 @@ internal sealed class SessionLog
         var root = ArkiveRuntimePaths.ResolveDataRoot();
         var directory = Path.Combine(root, FolderName);
         Directory.CreateDirectory(directory);
-        FilePath = Path.Combine(directory, $"arkive-{DateTime.Now:yyyyMMdd-HHmmss}.log");
-        File.WriteAllText(FilePath, string.Empty, new UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
+        FilePath = Path.Combine(directory, $"arkive-{DateTime.Now:yyyyMMdd-HHmmssfff}-{Guid.NewGuid():N}.log");
+        using var stream = new FileStream(FilePath, FileMode.CreateNew, FileAccess.Write);
         Current = this;
     }
 

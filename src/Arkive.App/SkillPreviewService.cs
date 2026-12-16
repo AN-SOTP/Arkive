@@ -30,7 +30,7 @@ public sealed record SkillPlayback(string? SceneJson, object Message)
 /// data, with every effect the skill starts placed at its time and socket. A monster or NPC model plays the skills of
 /// the NPCs that use it: each NPC names its model (a LookInfo\Monster look) and its action file in the game's NPC table.
 /// </summary>
-public sealed class SkillPreviewService(
+public sealed partial class SkillPreviewService(
     PackageIndexStore index,
     Func<string?> libraryRoot,
     Func<GameAssetMetadataIndex?> metadata,
@@ -217,7 +217,7 @@ public sealed class SkillPreviewService(
     /// at its move); without it, each plays up to its move.</param>
     public async Task<SkillPlayback> PrepareAsync(ModelViewerRequest request, string classFile, int skillId, int branchIndex,
         ModelViewerEdits? edits, Action<string, double?> progress, CancellationToken cancellationToken, IReadOnlyList<int>? stagePath = null,
-        IReadOnlyList<float>? stageSeconds = null, string? modelLook = null)
+        IReadOnlyList<float>? stageSeconds = null, string? modelLook = null, RelatedAction? overlay = null)
     {
         var watch = System.Diagnostics.Stopwatch.StartNew();
         var timings = new List<string>();
@@ -255,7 +255,9 @@ public sealed class SkillPreviewService(
         Mark("look");
 
         progress("Preparing the character and its parts…", 0.04);
-        var (sceneJson, weapons, bones) = await PrepareLookAsync(request, root, classFile, look, edits, cancellationToken);
+        var summons = path is { Length: > 0 } && bossStages != null
+            ? await PrepareSummonsAsync(root, bossStages, Duration, overlay, cancellationToken) : [];
+        var (sceneJson, weapons, bones) = await PrepareLookAsync(request, root, classFile, look, edits, summons, cancellationToken);
         Mark("model");
 
         progress("Preparing the skill's animations…", 0.08);
@@ -283,6 +285,7 @@ public sealed class SkillPreviewService(
         // Each effect's particle model, by "Package.Object", read side by side from the packages the skill names.
         progress("Reading the skill's effects…", 0.25);
         var notifies = branch.Stages.SelectMany(stage => stage.Notifies)
+            .Concat(summons.SelectMany(s => s.Actor.Stages).SelectMany(s => s.Effects))
             .Where(notify => notify.IsParticle && !notify.IsCamera && notify.Asset is not null &&
                              // FX_Post effects are screen effects (blur, colour noise) drawn over the whole view.
                              !notify.Asset.StartsWith("FX_Post.", StringComparison.OrdinalIgnoreCase)).ToArray();
@@ -300,7 +303,12 @@ public sealed class SkillPreviewService(
                 start = item.Start + fx.Delay, duration = fx.Duration, system = fx.Particle.Asset!,
                 offset = fx.Particle.Offset, lift = fx.Particle.Lift, scale = fx.Particle.Scale, rotation = fx.Particle.Rotation,
                 parameters = fx.Particle.Parameters,
-                projectile = new { anchor = item.Start, x = fx.X, y = fx.Y, angle = fx.Angle, speed = fx.Speed },
+                projectile = new
+                {
+                    anchor = item.Start, x = fx.X, y = fx.Y, angle = fx.Angle, speed = fx.Speed,
+                    spread = item.Projectile?.Kind is "Missile" or "Trace" ? item.Hit?.OffsetAngleRandom ?? 0 : 0,
+                    launch = item.Launch, traceAge = fx.TraceAge,
+                },
             })).ToArray()).ToArray();
         var effectNames = notifies.Select(notify => notify.Asset!).Concat(launches.SelectMany(list => list.Select(fx => fx.system)))
             .Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
@@ -389,6 +397,24 @@ public sealed class SkillPreviewService(
         {
             type = "skill",
             weapons,
+            summons = summons.Select(s => new
+            {
+                npc = s.Spawn?.Hit.Reference, stage = s.Stage, anchor = s.Anchor, start = s.Anchor + (s.Spawn?.Delay ?? 0),
+                x = s.Spawn?.X ?? 0, y = s.Spawn?.Y ?? 0, angle = s.Spawn?.Angle ?? 0, fixedWorld = s.Spawn?.FixedWorld ?? true, scale = s.Actor.Scale,
+                firstPart = s.FirstPart, partCount = s.Actor.Pieces.Count, animations = s.Actor.Animations,
+                sockets = s.Actor.Pieces[0].Scene.Sockets,
+                stages = s.Actor.Stages.Select(a => new
+                {
+                    anim = a.Animation, duration = a.Duration, rate = a.Rate,
+                    hidden = a.Hidden.Select(n => new { start = n.Start, end = n.Kind == "MaintainHidePawn" ? a.Duration : n.Start + n.Duration }),
+                    effects = a.Effects.Where(n => systems.ContainsKey(SystemKey(n))).Select(n => new
+                    {
+                        start = n.Start, duration = n.Duration, system = SystemKey(n), socket = n.Socket,
+                        group = n.Group, attach = n.Attach, offset = n.Offset, lift = n.Lift,
+                        rotation = n.Rotation, scale = n.Scale, parameters = n.Parameters,
+                    }),
+                }),
+            }),
             bodyParts = look?.Parts.Values.Where(part => npc && part.PartIndex >= 0 &&
                     !part.Object.Equals(request.ObjectName, StringComparison.OrdinalIgnoreCase))
                 .Select(part => new { part = part.Object, partIndex = part.PartIndex }),
@@ -400,7 +426,7 @@ public sealed class SkillPreviewService(
                     look.Weapons.Any(other => other.BattleSocket.Equals("wp_2", StringComparison.OrdinalIgnoreCase) && other.Mesh == w.Mesh)),
             name = skill.Name,
             branch = branch.Name,
-            animations = sets.Select(AnimationMessage),
+            animations = sets.Select(set => AnimationMessage(set)),
             stages = branch.Stages.Select((stage, index) => new
             {
                 name = stage.Name,
@@ -628,9 +654,10 @@ public sealed class SkillPreviewService(
 
     private async Task<(string? SceneJson, object[] Weapons, IReadOnlyList<ModelViewerBone> Bones)> PrepareLookAsync(
         ModelViewerRequest request, string root, string classFile, ClassLook? look, ModelViewerEdits? edits,
-        CancellationToken cancellationToken)
+        List<SummonInstance> summons, CancellationToken cancellationToken)
     {
-        if (look is null) return (null, [], []);
+        if (look is null && summons.Count == 0) return (null, [], []);
+        look ??= new ClassLook(classFile, null, new Dictionary<string, LookMesh>(), []);
         // The shown mesh keeps all of the mod's edits; the look's other parts and weapons show its texture and material edits.
         var partEdits = edits is null ? null : edits with { MeshGlbPath = null };
         var name = request.ObjectName.ToLowerInvariant();
@@ -695,9 +722,11 @@ public sealed class SkillPreviewService(
             }
         }
         var bones = pieces[0].Scene.Bones;
+        var summonStart = pieces.Count;
+        AppendSummons(pieces, summons);
         if (pieces.Count == 1) return (null, weapons.ToArray(), bones);
         log($"Skill preview look: class={classFile}, look={look.Name}, halves={halves.Count}, weapons={weapons.Count}.");
-        return (BodyProportionSceneCombiner.Combine(pieces, sceneCacheRoot).SceneJson, weapons.ToArray(), bones);
+        return (BodyProportionSceneCombiner.Combine(pieces, sceneCacheRoot, summonStart).SceneJson, weapons.ToArray(), bones);
     }
 
     private async Task<ModelViewerRequest?> FindMeshAsync(string root, LookMesh mesh, CancellationToken cancellationToken)
@@ -724,14 +753,15 @@ public sealed class SkillPreviewService(
             match.SerialSize, match.ClassName, match.ObjectName);
     }
 
-    private object AnimationMessage(ModelViewerAnimationSet set)
+    private object AnimationMessage(ModelViewerAnimationSet set, string[]? clips = null)
     {
         var folder = Path.GetRelativePath(sceneCacheRoot, set.Directory).Replace('\\', '/');
         return new
         {
             baseUrl = $"https://scenes.arkive.local/{folder}/",
             bones = set.Bones,
-            list = set.Animations.Select(item => new { name = item.Name, frames = item.Frames, rate = item.Rate, file = item.File }),
+            list = set.Animations.Where(item => clips == null || clips.Contains(item.Name, StringComparer.OrdinalIgnoreCase))
+                .Select(item => new { name = item.Name, frames = item.Frames, rate = item.Rate, file = item.File }),
         };
     }
 

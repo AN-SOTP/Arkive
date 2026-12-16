@@ -27,6 +27,7 @@ public sealed record SkillActionNotify(
     public string? TrailTrack { get; init; }
     public IReadOnlyList<int> MeshParts { get; init; } = [];
     public bool HideParts { get; init; }
+    public bool HideActor { get; init; }
     public bool IsParticle => Kind is "PlayParticleEffect" or "PlayCameraParticleEffect" || TrailTrack != null;
 
     public bool IsCamera => Kind == "PlayCameraParticleEffect";
@@ -67,6 +68,8 @@ public sealed record SkillActionNotify(
 
     /// <summary>The hit an Effect notify deals: its EFTable_SkillEffect row (shape, damage, projectile...).</summary>
     public long? SkillEffectId { get; init; }
+
+    public int EffectAngle { get; init; }
 
     /// <summary>Where a MonsterMoveNextStage notify sends the action next, and on what condition.</summary>
     public SkillActionBranch? Branch { get; init; }
@@ -300,6 +303,8 @@ public static class SkillActionReader
             if (CombatValuesStart(block, head.End) is not { } at || block.Length - at < 40 ||
                 Int(block, at, 0) != 100 || Int(block, at, 1) is not (0 or 1)) return notify;
             var count = Int(block, at, 9);
+            if (count == 0 && Int(block, at, 1) == 1 && Int(block, at, 3) == 1 && duration > 0)
+                return notify with { HideActor = true };
             if (count is < 1 or > 64 || block.Length - at < 40 + count * 8) return notify;
             // Type 9 indexes the original look's mesh parts, including parts the preview did not load.
             var parts = new List<int>();
@@ -344,7 +349,9 @@ public static class SkillActionReader
         switch (notify.Kind)
         {
             case "Effect":
-                return IsEffect(Int(data, at, 3)) ? notify with { SkillEffectId = Int(data, at, 3) } : notify;
+                if (!IsEffect(Int(data, at, 3))) return notify;
+                var angle = Int(data, at, 4);
+                return notify with { SkillEffectId = Int(data, at, 3), EffectAngle = angle is >= -3600 and <= 3600 ? angle : 0 };
             case "PlayDecalEffect":
                 return IsEffect(Int(data, at, 16)) && Int(data, at, 1) > 0
                     ? notify with

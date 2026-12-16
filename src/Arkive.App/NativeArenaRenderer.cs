@@ -90,20 +90,28 @@ public sealed partial class NativeParticleRenderer
             float3 zoneShade(ZonePixel i, float3 base, float3 n, float r, float metal, float ao, float specular, float3 glow) {
                 r = filteredRoughness(r,n);
                 float3 v = normalize(eye.xyz-i.world);
-                float3 fill = maps.w && !drawOptions.z ? pow(depth.Sample(filtered,i.uv.zw).rgb,2) :
-                    zoneAmbient.rgb*(.725+.275*n.y)+radiance(environment,n,-2);
+                bool baked = maps.w && !drawOptions.z;
+                uint channels = asuint(glowTint.w);
+                bool localKey = !baked && (channels & asuint(lightCount.y)) != 0;
+                float3 fill = baked ? pow(depth.Sample(filtered,i.uv.zw).rgb,2) :
+                    zoneAmbient.rgb*(.725+.275*n.y)+radiance(environment,n,-2)*(localKey ? 1/3.14159 : 1);
                 float shadow = visibility(i.world,n);
-                float3 lit = direct(base,r,metal,n,v,sun.xyz,specular)*sunColour.rgb*shadow;
-                lit += mapLighting(i.world,base,r,metal,n,v,asuint(glowTint.w),specular);
+                float3 lit = localKey ? 0 : direct(base,r,metal,n,v,sun.xyz,specular)*sunColour.rgb*shadow;
+                lit += mapLighting(i.world,base,r,metal,n,v,channels,specular);
                 float3 f0 = lerp(.08*specular,base,metal);
                 float3 fresnel = envSpecular(f0,r,saturate(dot(n,v)));
                 lit += base*(1-metal)*(1-fresnel)*fill*ao;
                 lit += particleLighting(i.world,base,r,metal,n,v,specular);
                 lit += probe(environment,normalize(lerp(reflect(-v,n),n,r*r)),r)*fresnel*ao*brightness.w;
-                if (!any(sunColour.rgb)) lit *= lerp(.65,1,shadow);
+                if (localKey || !any(sunColour.rgb)) lit *= lerp(.65,1,shadow);
                 return fogged(lit+glow,i.world);
             }
-            float4 ZonePS(ZonePixel i) : SV_Target {
+            float receiver(float3 world, float z) {
+                float3 n = cross(ddx(world),ddy(world));
+                return abs(world.y-platform.x) <= platform.y && n.y*n.y >= .5*dot(n,n) ? z : 0;
+            }
+            float4 ZonePS(ZonePixel i, out float floorDepth : SV_Target1) : SV_Target {
+                floorDepth = receiver(i.world,i.pos.z);
                 if (drawOptions.w) clip(drawOptions.w-i.world.y);
                 float2 uv = i.uv.xy*tint.w;
                 float4 texel = maps.x ? emission.Sample(tile,uv) : 1;
@@ -166,7 +174,8 @@ public sealed partial class NativeParticleRenderer
                 o.b = i.b;
                 return o;
             }
-            float4 GroundPS(GroundPixel p) : SV_Target {
+            float4 GroundPS(GroundPixel p, out float floorDepth : SV_Target1) : SV_Target {
+                floorDepth = receiver(p.world,p.pos.z);
                 if (drawOptions.w) clip(drawOptions.w-p.world.y);
                 float3 colour = 0;
                 float total = 0, wet = 0, spec = 0;
@@ -298,6 +307,7 @@ public sealed partial class NativeParticleRenderer
         private ID3D11InputLayout? _groundLayout;
         private ID3D11Buffer? _groundMaterial;
         private bool _hdrScene, _floorFound, _intactPlatform;
+        private float _platformHeight;
         public ArenaHeightField? HeightField { get; private set; }
         private ID3D11VertexShader? _skyVs;
         private ID3D11PixelShader? _skyPs;
@@ -376,9 +386,13 @@ public sealed partial class NativeParticleRenderer
                 .Where(x => Vector3.Distance(x.Offset, focus) <= (x.Light.Radius > 0 ? x.Light.Radius + 40 : 100))
                 .OrderBy(x => Vector3.DistanceSquared(x.Offset, focus)).Take(32);
             var data = new Vector4[1 + 32 * 4];
+            uint directionalChannels = 0;
             var index = 1;
             foreach (var (light, offset) in lights)
             {
+                // An unbaked set with its own directional channel already has a key light.
+                if (light.Radius == 0 && (light.Channels & 7) == 0)
+                    directionalChannels |= light.Channels;
                 var outer = MathF.Cos(Math.Clamp(light.OuterCone, 0, 89.9f) * MathF.PI / 180);
                 var inner = MathF.Cos(Math.Clamp(light.InnerCone, 0, 89.9f) * MathF.PI / 180);
                 data[index++] = new(offset, light.Radius > 0 ? 1 / (light.Radius * light.Radius) : 0);
@@ -389,6 +403,7 @@ public sealed partial class NativeParticleRenderer
             }
             _mapLightCount = (index - 1) / 4;
             data[0].X = _mapLightCount;
+            data[0].Y = BitConverter.UInt32BitsToSingle(directionalChannels);
             if (_mapLights == null) _mapLights = Keep(device.CreateBuffer<Vector4>(data, BindFlags.ConstantBuffer));
             else context.UpdateSubresource(data, _mapLights);
         }
@@ -433,12 +448,14 @@ public sealed partial class NativeParticleRenderer
         {
             if (_arenaLayout == null) UploadArena(level, token);
             var env = _mapEnvironment ?? level.Lighting;
+            values[82] = new(_platformHeight, .20f, env.CharacterShadowedIndirect, env.CharacterShadowedContrast);
             var sun = -Rgb(env.SunDirection);
             values[9] = new(LinearRgb(env.FogColour) * .8f, env.CharacterContrast);
             values[10].W = 3;
             values[75] = new(sun.LengthSquared() > 0 ? sun : Vector3.UnitY, level.FullMap ? values[75].W : 1);
             values[76] = new(LinearRgb(env.SunColour) * (env.SunBrightness * 1.6f), env.CharacterIndirect);
-            values[77] = new(LinearRgb(env.AmbientColour) * (.35f / MathF.PI), 1);
+            values[77] = new(LinearRgb(env.AmbientColour) * (.35f / MathF.PI),
+                !level.FullMap && string.IsNullOrEmpty(env.Cubemap) ? 2 : 1);
             values[78] = new(env.FogDensity, env.FogHeightFalloff, env.FogStart, env.FogMaxOpacity);
             if (_mapView?.Environment == -1) values[78].X = 0;
             values[79] = new(LinearRgb(env.FogColour) * env.FogBrightness, env.FogHeight - level.Spawn.Origin.Y);
@@ -447,7 +464,8 @@ public sealed partial class NativeParticleRenderer
                 MathF.Cos(env.FogTerminatorAngle * MathF.PI / 180));
         }
 
-        private ID3D11ShaderResourceView? ArenaTexture(string directory, ZoneSceneTexture item, bool srgb)
+        private ID3D11ShaderResourceView? ArenaTexture(string directory, ZoneSceneTexture item, bool srgb,
+            Dictionary<int, byte[]> buffers)
         {
             var format = item.Format switch
             {
@@ -462,7 +480,13 @@ public sealed partial class NativeParticleRenderer
                 || !path.EndsWith(".dds", StringComparison.OrdinalIgnoreCase) || !File.Exists(path)) return null;
             using var file = File.OpenRead(path);
             if (file.Length > 24 * 1024 * 1024) return null;
-            var bytes = new byte[file.Length];
+            int length = (int)file.Length;
+            if (!buffers.TryGetValue(length, out var bytes))
+            {
+                bytes = GC.AllocateUninitializedArray<byte>(length);
+                if (length >= 85000 && buffers.Keys.Sum() + length <= 8 * 1024 * 1024)
+                    buffers.Add(length, bytes);
+            }
             file.ReadExactly(bytes);
             var dds = DdsBlockTexture.Parse(path, bytes);
             if (dds.Width != item.Width || dds.Height != item.Height || dds.BytesPerBlock != (item.Format == "DXT1" ? 8 : 16))
@@ -517,11 +541,12 @@ public sealed partial class NativeParticleRenderer
             UploadLights(level);
 
             var cache = new Dictionary<(int, bool), ID3D11ShaderResourceView?>();
+            var textureBuffers = new Dictionary<int, byte[]>();
             ID3D11ShaderResourceView? Texture(int id, bool srgb)
             {
                 if ((uint)id >= map.Textures.Count) return null;
                 if (!cache.TryGetValue((id, srgb), out var view))
-                    cache[(id, srgb)] = view = ArenaTexture(level.Directory, map.Textures[id], srgb);
+                    cache[(id, srgb)] = view = ArenaTexture(level.Directory, map.Textures[id], srgb, textureBuffers);
                 return view;
             }
 
@@ -738,6 +763,7 @@ public sealed partial class NativeParticleRenderer
             }, token);
             try { PrepareArenaShaders(); }
             finally { buildSurface.GetAwaiter().GetResult(); }
+            _platformHeight = field.PlatformHeight();
         }
 
         private void PrepareArenaShaders()
@@ -787,6 +813,11 @@ public sealed partial class NativeParticleRenderer
         {
             CullScenery(camera);
             BindShadows();
+            if (_floorTarget != null)
+            {
+                context.ClearRenderTargetView(_floorTarget, default);
+                context.OMSetRenderTargets(_arenaTargets!, _depthView);
+            }
             context.OMSetDepthStencilState(null);
             context.IASetInputLayout(_arenaLayout);
             context.VSSetShader(_arenaVs);
@@ -821,6 +852,7 @@ public sealed partial class NativeParticleRenderer
                 }
                 context.IASetInputLayout(_arenaLayout);
             }
+            if (_floorTarget != null) context.OMSetRenderTargets(_sceneView!, _depthView);
             if (_skyDraws.Count > 0)
             {
                 context.OMSetDepthStencilState(_skyDepth);

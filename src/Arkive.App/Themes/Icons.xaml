@@ -30,6 +30,10 @@
     <Geometry x:Key="Icon.restore">M3 4v6h6M3 10a9 9 0 1 1 2 8</Geometry>
     <Geometry x:Key="Icon.shield">M12 2 3 6v5q0 7 9 11 9-4 9-11V6zM8 12l3 3 5-6</Geometry>
     <Geometry x:Key="Icon.image">M2 4h20v16H2zM2 17l6-6 5 5 3-3 6 6M15 8h1</Geometry>
+    <Geometry x:Key="Icon.music">M8 17V6l13-3v12M8 9l13-3M8 17a3.5 2.6 -20 1 1-7 2a3.5 2.6 -20 1 1 7-2M21 15a3.5 2.6 -20 1 1-7 2a3.5 2.6 -20 1 1 7-2</Geometry>
+    <Geometry x:Key="Icon.relationships">M8 10l8-5M8 14l8 5M8.5 12a3.25 3.25 0 1 1-6.5 0a3.25 3.25 0 1 1 6.5 0M22 4a3 3 0 1 1-6 0a3 3 0 1 1 6 0M22 20a3 3 0 1 1-6 0a3 3 0 1 1 6 0</Geometry>
+    <!-- Silhouette of the horned helm in the Thaemine commander banner. -->
+    <Geometry x:Key="Icon.commander">M3 3l5 5 4-3 4 3 5-5-1 7-2 2-1 7-5 3-5-3-1-7-2-2zM7 12l5 3 5-3M12 15v7M10 9l2 2 2-2</Geometry>
     <Geometry x:Key="Icon.sound">M4 9h5l5-5v16l-5-5H4zM18 8q4 4 0 8</Geometry>
     <Geometry x:Key="Icon.text">M4 7V4h16v3M12 4v16M8 20h8</Geometry>
     <Geometry x:Key="Icon.play">M6 3l15 9-15 9z</Geometry>

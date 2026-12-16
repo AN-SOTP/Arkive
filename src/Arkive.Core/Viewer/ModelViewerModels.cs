@@ -10,7 +10,10 @@ public sealed record ModelViewerRequest(
     long SerialOffset,
     long SerialSize,
     string ClassName,
-    string ObjectName);
+    string ObjectName)
+{
+    public IReadOnlyList<ModelViewerRequest>? LookMaterials { get; init; }
+}
 
 public sealed record ModelViewerProgress(string Stage, string Detail);
 

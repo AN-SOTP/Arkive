@@ -27,7 +27,19 @@ public sealed class BossAttackGameData : IDisposable
     private readonly Dictionary<string, IReadOnlyList<BossAttack>> _attacks = new(StringComparer.OrdinalIgnoreCase);
     private readonly string _data2;
     private SqliteConnection? _hitTable;
+    private string _effectColumns = "";
+    private readonly Dictionary<long, BossActor?> _actors = [];
     private SqliteConnection? _decalTable;
+    private BossDifficultyIndex? _difficulty;
+    private Dictionary<string, BossEntry>? _catalogueBosses;
+    private IReadOnlyList<BossPlacement>? _placements;
+    private readonly Dictionary<long, IReadOnlyDictionary<int, BossSpot>> _spots = [];
+    private string Packages => Path.Combine(Path.GetDirectoryName(_data3)!, "ReleasePC", "Packages");
+
+    public IReadOnlyList<BossPlacement> Placements(CancellationToken token)
+    {
+        lock (_gate) return _placements ??= BossArenas.Read(Packages, token);
+    }
 
     private BossAttackGameData(string data1, string data2, string data3, string folder,
         Dictionary<string, LostArkDataEntry> actions, Dictionary<long, LostArkDataEntry> projectileFiles)
@@ -37,6 +49,20 @@ public sealed class BossAttackGameData : IDisposable
 
     /// <summary>The action files in data3.lpk, by name (MN_CNBG_00).</summary>
     public IReadOnlyCollection<string> ActionFiles => _actions.Keys;
+
+    public IReadOnlyList<BossAttack> Catalogue(string actionFile, CancellationToken cancellationToken = default)
+    {
+        lock (_gate)
+        {
+            var attacks = Attacks(actionFile, cancellationToken);
+            if (attacks.Count == 0) return attacks;
+            _catalogueBosses ??= Bosses(cancellationToken: cancellationToken)
+                .ToDictionary(b => b.ActionFile, StringComparer.OrdinalIgnoreCase);
+            if (!_catalogueBosses.TryGetValue(actionFile, out var boss)) return attacks;
+            _difficulty ??= BossDifficultyIndex.Load(name => Table(name, cancellationToken), () => Placements(cancellationToken), cancellationToken);
+            return _difficulty.Catalogue(boss, attacks);
+        }
+    }
 
     /// <summary>Opens the game folder of <paramref name="packagesRoot"/> (EFGame\ReleasePC\Packages).</summary>
     /// <param name="cacheRoot">Where the copied tables are kept; older copies there are removed.</param>
@@ -175,7 +201,7 @@ public sealed class BossAttackGameData : IDisposable
             // Projectiles name hits of their own, and sometimes further projectiles.
             using (var data1 = File.OpenRead(_data1))
             {
-                for (var depth = 0; depth < 3; depth++)
+                for (var depth = 0; depth < ProjectileEffects.MaxDepth; depth++)
                 {
                     var files = _hits.Values.OfType<BossHit>().Where(hit => hit.Kind == BossHitKind.Projectile && !_projectiles.ContainsKey(hit.Reference))
                         .Select(hit => hit.Reference).Distinct().ToArray();
@@ -192,7 +218,65 @@ public sealed class BossAttackGameData : IDisposable
             LoadDecals(decalIds, cancellationToken);
             // The last few bosses' attacks are kept: the viewer asks again for each attack it plays in 3D.
             if (_attacks.Count >= 4) _attacks.Clear();
-            return _attacks[actionFile] = BossAttackReader.Read(actions, Hit, Decal, id => _projectiles.GetValueOrDefault(id));
+            var attacks = BossAttackReader.Read(actions, Hit, Decal, id => _projectiles.GetValueOrDefault(id));
+            if (attacks.Any(a => a.Stages.Any(s => s.Events.Any(e => e.Spawns?.Any(p => p.Hit.SpawnPoint > 0) == true))))
+                attacks = PlaceAtSpots(actionFile, attacks, cancellationToken);
+            return _attacks[actionFile] = attacks;
+        }
+    }
+
+    private IReadOnlyList<BossAttack> PlaceAtSpots(string file, IReadOnlyList<BossAttack> attacks, CancellationToken token)
+    {
+        try
+        {
+            _catalogueBosses ??= Bosses(cancellationToken: token).ToDictionary(b => b.ActionFile, StringComparer.OrdinalIgnoreCase);
+            if (!_catalogueBosses.TryGetValue(file, out var boss)) return attacks;
+            var homes = Placements(token).Where(p => boss.NpcIds.Contains(p.NpcId)).Distinct().ToArray();
+            if (homes.Length == 0) return attacks;
+            foreach (var zone in homes.Select(p => p.ZoneId).Distinct())
+                if (!_spots.ContainsKey(zone)) _spots[zone] = BossArenas.ReadSpots(Packages, zone, token);
+
+            BossSpawn Resolve(BossSpawn spawn)
+            {
+                if (spawn.Hit.SpawnPoint <= 0) return spawn;
+                BossSpot? relative = null;
+                foreach (var home in homes)
+                {
+                    if (!_spots[home.ZoneId].TryGetValue(spawn.Hit.SpawnPoint, out var spot)) return spawn;
+                    var offset = new BossSpot(spot.X - home.Origin.X * 100, spot.Y - home.Origin.Z * 100,
+                        spot.Z - home.Origin.Y * 100, spot.Facing);
+                    if (Math.Abs(offset.Z) > 100 || Math.Abs(offset.X) > 10000 || Math.Abs(offset.Y) > 10000 ||
+                        relative != null && relative != offset) return spawn;
+                    relative = offset;
+                }
+                return relative is { } p ? spawn with { X = p.X, Y = p.Y, Angle = p.Facing, PositionKnown = true, FixedWorld = true } : spawn;
+            }
+
+            BossAttackEvent Place(BossAttackEvent e) => e.Spawns?.Any(p => p.Hit.SpawnPoint > 0) == true
+                ? e with { Spawns = e.Spawns.Select(Resolve).ToArray() } : e;
+            return attacks.Select(a => a with { Stages = a.Stages.Select(s => s with { Events = s.Events.Select(Place).ToArray() }).ToArray() }).ToArray();
+        }
+        catch (Exception e) when (e is IOException or InvalidDataException or UnauthorizedAccessException)
+        {
+            return attacks;
+        }
+    }
+
+    public BossActor? Actor(long id, CancellationToken cancellationToken)
+    {
+        lock (_gate)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            if (_actors.TryGetValue(id, out var cached)) return cached;
+            using var db = GameDataTables.Open(Table("EFTable_Npc.db", cancellationToken), readOnly: true);
+            using var query = db.CreateCommand();
+            query.CommandText = "SELECT Model, OriginalActionObjectGroupName, ModelSize, SummonSpawnSkillId FROM Npc WHERE PrimaryKey = $id";
+            query.Parameters.AddWithValue("$id", id);
+            using var reader = query.ExecuteReader();
+            if (!reader.Read() || reader.IsDBNull(0) || reader.IsDBNull(1) || reader.IsDBNull(3) || reader.GetInt32(3) <= 0)
+                return _actors[id] = null;
+            var scale = reader.IsDBNull(2) ? 1 : reader.GetFloat(2) / 100;
+            return _actors[id] = new(reader.GetString(0), reader.GetString(1), scale > 0 ? scale : 1, reader.GetInt32(3));
         }
     }
 
@@ -204,13 +288,20 @@ public sealed class BossAttackGameData : IDisposable
     {
         var missing = ids.Where(id => !_hits.ContainsKey(id)).Distinct().ToArray();
         if (missing.Length == 0) return;
-        _hitTable ??= GameDataTables.Open(Table("EFTable_SkillEffect.db", cancellationToken), readOnly: true);
+        if (_hitTable is null)
+        {
+            _hitTable = GameDataTables.Open(Table("EFTable_SkillEffect.db", cancellationToken), readOnly: true);
+            var schema = GameDataTables.Schema(_hitTable, "SkillEffect");
+            string[] fields = ["AreaOffsetAngleRandom", "ValueG", "ValueH", "ValueI", "ValueN", "ValueO", "ValueP"];
+            _effectColumns = string.Join(',', fields.Select(name => schema?.Find(name) != null ? $"IFNULL({name},0)" : "0"));
+        }
         foreach (var batch in missing.Chunk(400))
         {
             cancellationToken.ThrowIfCancellationRequested();
             using var command = _hitTable.CreateCommand();
             command.CommandText = "SELECT PrimaryKey, Key, ValueA, ValueB, AreaType, AreaRange, AreaRemoveRange, AreaAngle, AreaOffsetX, " +
-                                  "AreaOffsetY, AreaOffsetAngle, AreaOrigin, HitType, AreaOriginOption, AreaOriginOption1 FROM SkillEffect WHERE PrimaryKey IN (" +
+                                  "AreaOffsetY, AreaOffsetAngle, AreaOrigin, HitType, AreaOriginOption, AreaOriginOption1, " +
+                                  _effectColumns + " FROM SkillEffect WHERE PrimaryKey IN (" +
                                   string.Join(',', batch) + ") ORDER BY PrimaryKey, SecondaryKey";
             using var reader = command.ExecuteReader();
             while (reader.Read())
@@ -237,7 +328,13 @@ public sealed class BossAttackGameData : IDisposable
                     BossHitKind.StatusRemoved => reader.GetInt64(3),
                     _ => 0,
                 };
-                _hits[id] = new BossHit(id, key, kind, reader.GetInt64(2), reference, area, reader.GetInt32(12));
+                _hits[id] = new BossHit(id, key, kind, reader.GetInt64(2), reference, area, reader.GetInt32(12))
+                {
+                    OffsetAngleRandom = kind == BossHitKind.Projectile ? reader.GetInt32(15) : 0,
+                    Summon = kind == BossHitKind.Summon && reader.GetInt32(16) == 1 && reader.GetInt32(20) == 0 && reader.GetInt32(21) == 0
+                        ? new(reader.GetFloat(17), reader.GetFloat(18), reader.GetFloat(19)) : null,
+                    SpawnPoint = kind == BossHitKind.Summon && reader.GetInt32(16) == 1 && reader.GetInt32(21) == 1 ? reader.GetInt32(20) : 0,
+                };
             }
         }
         foreach (var id in missing) _hits.TryAdd(id, null);

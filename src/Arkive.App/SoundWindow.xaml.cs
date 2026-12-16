@@ -30,6 +30,7 @@ public partial class SoundWindow : Window
     private bool _updatingPosition;
     private bool _busy;
     internal bool WritingSound { get; private set; }
+    internal bool AudioChanged { get; private set; }
 
     protected override void OnClosing(System.ComponentModel.CancelEventArgs e)
     {
@@ -100,7 +101,7 @@ public partial class SoundWindow : Window
             : _replacements.GetStatus(clip.SourceId) switch
             {
                 SoundReplacementStatus.Replaced => $"Replaced with {record.ReplacementFileName}",
-                _ => $"A game update put the original back (was {record.ReplacementFileName}); replace again",
+                _ => "Replacement could not be verified. Check the game files before editing.",
             };
         var languages = clip.Files.Select(file => file.Language).Where(language => language != "sfx").Distinct().ToArray();
         var formatText = format is null
@@ -178,6 +179,7 @@ public partial class SoundWindow : Window
         try
         {
             var wav = await _preview.GetWavAsync(row.Clip);
+            if (!IsLoaded || SelectedRow?.Clip.SourceId != row.Clip.SourceId) return;
             _reader = new WaveFileReader(wav);
             _output = new WaveOutEvent { Volume = (float)VolumeSlider.Value };
             _output.Init(_reader);
@@ -321,9 +323,16 @@ public partial class SoundWindow : Window
                 : clip.IsMusic && musicLength is { } length && Math.Abs((length - inputLength).TotalSeconds) > 0.5
                     ? $"\n\nYour file is {MainWindow.FormatLength(inputLength)} and this music is {MainWindow.FormatLength(length)}, so it will be {(inputLength > length ? "cut to fit" : "followed by silence")}."
                     : string.Empty;
+            var linked = await Task.Run(() => _catalog.Search("", int.MaxValue)
+                .Where(s => s.EventId != _sound.EventId && s.SourceIds.Contains(clip.SourceId))
+                .Select(s => s.Name).ToArray());
+            var scope = $"This affects all {clip.Files.Count} file copies" +
+                (fit ? $" and {clip.MusicFit!.Placements.Count} timed placements" : "") + ".";
+            if (linked.Length > 0)
+                scope += $"\nAlso used by {linked.Length} other events, including {string.Join(", ", linked.Take(3))}.";
             var answer = MessageBox.Show(this,
                 $"Play {fileName} in place of clip {row.Number} of {_sound.Name}?{lengthNote}\n\n" +
-                "This changes the game's audio files. Lost Ark must be closed. You can restore the original at any time.",
+                scope + "\n\nLost Ark must be closed. Arkive checks loose audio backups before writing.",
                 "Replace sound", MessageBoxButton.YesNo, MessageBoxImage.Question);
             if (answer != MessageBoxResult.Yes)
             {
@@ -332,6 +341,7 @@ public partial class SoundWindow : Window
             }
 
             SetBusy(true, "Writing the new audio into the game files…");
+            AudioChanged = true;
             var record = await _replacements.ReplaceAsync(clip, _sound.Name, fileName, wem, fit);
             StatusText.Text = $"Clip {row.Number} now plays {fileName}" + (fit ? " at its own length" : string.Empty) +
                               ". Press Play to hear it as the game will.";
@@ -374,6 +384,7 @@ public partial class SoundWindow : Window
         SetBusy(true, "Putting the original audio back…");
         try
         {
+            AudioChanged = true;
             await _replacements.RestoreAsync(row.Clip.SourceId);
             StatusText.Text = $"Clip {row.Number} plays the game's original audio again.";
             _log($"Sound restored: sound={_sound.Name}, source={row.Clip.SourceId}.");

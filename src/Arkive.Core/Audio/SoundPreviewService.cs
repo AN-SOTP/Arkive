@@ -13,6 +13,7 @@ public sealed class SoundPreviewService
     public static readonly string DecoderRelativePath = Path.Combine("vgmstream", "vgmstream-cli.exe");
     private const long CacheLimitBytes = 512L * 1024 * 1024;
     private readonly string _cacheDirectory;
+    private readonly SemaphoreSlim _decode = new(1, 1);
 
     public SoundPreviewService(string dataRoot)
     {
@@ -23,10 +24,20 @@ public sealed class SoundPreviewService
 
     public async Task<string> GetWavAsync(SoundClip clip, CancellationToken cancellationToken = default)
     {
+        await _decode.WaitAsync(cancellationToken).ConfigureAwait(false);
+        try
+        {
+            return await DecodeOnceAsync(clip, cancellationToken).ConfigureAwait(false);
+        }
+        finally { _decode.Release(); }
+    }
+
+    private async Task<string> DecodeOnceAsync(SoundClip clip, CancellationToken cancellationToken)
+    {
         var wem = await Task.Run(() => SoundCatalog.ReadAudio(clip), cancellationToken).ConfigureAwait(false);
         Directory.CreateDirectory(_cacheDirectory);
         var hash = Convert.ToHexString(SHA256.HashData(wem), 0, 8);
-        var wavPath = Path.Combine(_cacheDirectory, $"{clip.SourceId}-{hash}.wav");
+        var wavPath = Path.Combine(_cacheDirectory, $"once-{clip.SourceId}-{hash}.wav");
         if (File.Exists(wavPath))
         {
             File.SetLastWriteTimeUtc(wavPath, DateTime.UtcNow);
@@ -36,14 +47,20 @@ public sealed class SoundPreviewService
         var format = WemAudio.ReadFormat(wem);
         if (format?.IsPcm == true)
         {
-            await File.WriteAllBytesAsync(wavPath, WemAudio.PcmWemToWav(wem), cancellationToken).ConfigureAwait(false);
+            var pending = wavPath + "." + Guid.NewGuid().ToString("N") + ".tmp";
+            try
+            {
+                await File.WriteAllBytesAsync(pending, WemAudio.PcmWemToWav(wem), cancellationToken).ConfigureAwait(false);
+                File.Move(pending, wavPath, overwrite: true);
+            }
+            finally { TryDelete(pending); }
         }
         else
         {
             var decoder = FindDecoder() ?? throw new FileNotFoundException(
                 "Arkive's sound decoder is missing (tools\\external\\vgmstream). Reinstall Arkive to restore it.");
             var wemPath = Path.Combine(_cacheDirectory, $"decode-{Guid.NewGuid():N}.wem");
-            var partial = wavPath + ".partial.wav";
+            var partial = wavPath + "." + Guid.NewGuid().ToString("N") + ".partial.wav";
             try
             {
                 await File.WriteAllBytesAsync(wemPath, wem, cancellationToken).ConfigureAwait(false);
@@ -70,6 +87,7 @@ public sealed class SoundPreviewService
             RedirectStandardError = true,
             WorkingDirectory = Path.GetDirectoryName(decoder)!,
         };
+        start.ArgumentList.Add("-i"); // One pass. The music player schedules loops itself.
         start.ArgumentList.Add("-o");
         start.ArgumentList.Add(output);
         start.ArgumentList.Add(input);

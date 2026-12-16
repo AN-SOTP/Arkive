@@ -24,7 +24,7 @@ export function captureFrame(viewer, player, live = false, scene = null) {
   const center = camera.position.clone();
   const geometryIds = new Map();
   // Static geometry is shared across instances and frames; it must not consume the simulation allowance.
-  let meshWords = 2_400_000, budget = 600000, omitted = 0, needsColour = false;
+  let meshWords = 2_400_000, budget = 65_536 * 20, omitted = 0, needsColour = false;
   for (const { effect } of player.effects) {
     for (const e of effect.drawEmitters ?? effect.emitters) {
       const offset = live && e.distortion;
@@ -124,8 +124,8 @@ export function captureFrame(viewer, player, live = false, scene = null) {
       if (sockets.length === 512) break;
     }
   }
-  const limit = live ? Math.min(2560, viewer.renderer.domElement.width) : 1280;
-  const width = Math.max(1, Math.floor(Math.min(limit, (live ? 1440 : 900) * camera.aspect)));
+  const limit = !live ? 1280 : Math.min(scene ? 3840 : 2560, viewer.renderer.domElement.width);
+  const width = Math.max(1, Math.floor(Math.min(limit, (!live ? 900 : scene ? 2160 : 1440) * camera.aspect)));
   const height = Math.max(1, Math.round(width / camera.aspect));
   const inputs = !scene && groups.length && !(live && omitted) && viewer.readEffectInputs?.(width, height, live || needsColour, live);
   function encode(bytes) {
@@ -173,7 +173,7 @@ export function writeFrame(buffer, frame, previousMeshes, offset = 0, capacity =
   const reuse = previousMeshes?.size && frame.meshes.length;
   const extraUvs = frame.meshes.some(m => m.stride === 24);
   int((frame.scene ? 3 : 1) | (simulated ? 12 : 0) | (reuse ? 16 : 0) | (frame.shaders?.length ? 32 : 0) |
-    (frame.output ? 64 : 0) | (extraUvs ? 128 : 0) | (frame.sockets?.length ? 256 : 0));
+    (frame.output ? 64 : 0) | (extraUvs ? 128 : 0) | (frame.sockets?.length ? 256 : 0) | (frame.resolve2x ? 512 : 0));
   if (frame.output) { int(frame.output); int(frame.bakeSlot ?? 0); }
   int(frame.width); int(frame.height); float(frame.aspect); float(frame.time);
   array(frame.view); array(frame.projection);

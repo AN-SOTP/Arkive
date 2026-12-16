@@ -3,6 +3,8 @@ using System.Text.Json;
 
 namespace Arkive.App;
 
+internal sealed record SavedMusicPick(string Key, int Plays);
+
 internal sealed record ArkiveSettings
 {
     public const int CurrentVersion = 8;
@@ -67,6 +69,9 @@ internal sealed record ArkiveSettings
     public IReadOnlyList<string> SoundFavourites { get; init; } = [];
 
     public bool SoundFavouritesOnly { get; init; }
+    public IReadOnlyList<string> MusicFavourites { get; init; } = [];
+    public double MusicVolume { get; init; } = 0.65;
+    public IReadOnlyList<SavedMusicPick> MusicQueue { get; init; } = [];
 }
 
 internal sealed class ArkiveSettingsStore

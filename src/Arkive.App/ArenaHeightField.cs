@@ -14,6 +14,20 @@ internal sealed class ArenaHeightField
     public short?[]? Samples { get; private set; }
     public CascadeCollision Walls { get; } = new();
 
+    public float PlatformHeight()
+    {
+        // The boss can occupy a hole. Sample the surrounding eight metres, excluding distant storeys.
+        Span<short> samples = stackalloc short[33 * 33];
+        int count = 0;
+        for (int z = -16; z <= 16; z++)
+        for (int x = -16; x <= 16; x++)
+            if (x * x + z * z <= 256 && _heights[(Radius + z) * Side + Radius + x] is short h && h is > -150 and < 150)
+                samples[count++] = h;
+        if (count < 32) return 0;
+        samples[..count].Sort();
+        return samples[count / 2] * .01f;
+    }
+
     // Local, half-metre grid. Keep the surface nearest the recorded spawn plane, not overhead scenery.
     public void Add(ReadOnlySpan<Vector3> vertices, ReadOnlySpan<ushort> indices, Matrix4x4 transform, bool detail,
         CancellationToken token)

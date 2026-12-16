@@ -42,7 +42,8 @@ internal ref struct NativeFrameReader(ReadOnlySpan<byte> data)
         bool export = (version & 64) != 0;
         bool extraUvs = (version & 128) != 0;
         bool sockets = (version & 256) != 0;
-        version &= ~(16 | 32 | 64 | 128 | 256);
+        bool resolve2x = (version & 512) != 0;
+        version &= ~(16 | 32 | 64 | 128 | 256 | 512);
         if (version is not (1 or 3 or 5 or 7 or 13 or 15)) throw new InvalidDataException("Unknown particle frame version.");
         if (export && (version & 2) == 0) throw new InvalidDataException("Export requires a native scene.");
         var output = export ? (NativeOutput)Count(6) : NativeOutput.Live;
@@ -51,6 +52,8 @@ internal ref struct NativeFrameReader(ReadOnlySpan<byte> data)
         int width = Count(baking ? 2048 : NativeParticleFrame.MaxWidth);
         int height = Count(baking ? 2048 : NativeParticleFrame.MaxHeight);
         if (width == 0 || height == 0) throw new InvalidDataException("Empty scene.");
+        if (resolve2x && (export || (version & 2) == 0 || ((width | height) & 1) != 0))
+            throw new InvalidDataException("Invalid supersampled scene.");
         float aspect = Float(), time = Float();
         var view = Floats(16);
         var projection = Floats(16);
@@ -80,7 +83,7 @@ internal ref struct NativeFrameReader(ReadOnlySpan<byte> data)
         var groups = new NativeParticleGroup[Count(1024)];
         for (int i = 0; i < groups.Length; i++)
         {
-            groups[i] = new(Name(), Name(), Floats(16), Int(), Floats(Count(80000)), Floats(Count(16384)),
+            groups[i] = new(Name(), Name(), Floats(16), Int(), Floats(Count(NativeParticleGroup.MaxBeamWords)), Floats(Count(16384)),
                 Int(), Floats(3), Floats(3), Float(), Floats(2), [Int(), Int()], Int() != 0);
             if ((version & 4) == 0) continue;
             groups[i].Depth = Float();
@@ -101,7 +104,7 @@ internal ref struct NativeFrameReader(ReadOnlySpan<byte> data)
             var scene = ReadScene();
             if (!_data.IsEmpty) throw new InvalidDataException("Extra scene data.");
             return new(view, projection, aspect, time, groups, meshes, 0, width, height, null, null)
-                { Scene = scene, Shaders = shaders, Output = output, BakeSlot = slot, Sockets = transforms };
+                { Scene = scene, Shaders = shaders, Output = output, BakeSlot = slot, Sockets = transforms, Resolve2x = resolve2x };
         }
         int bytes = width * height * 4;
         if (_data.Length != bytes * 2) throw new InvalidDataException("Incomplete scene buffers.");
@@ -152,9 +155,10 @@ internal ref struct NativeFrameReader(ReadOnlySpan<byte> data)
         var overlays = new NativeOverlay[Count(1024)];
         for (int i = 0; i < overlays.Length; i++)
         {
-            var kind = Count(4);
-            var vertices = Floats(Count(4_000_000));
-            if (kind == 3 ? vertices.Length != 4 : vertices.Length % 7 != 0)
+            var kind = Count(NativeOverlay.Ground);
+            var vertices = Floats(Count(kind == NativeOverlay.Ground ? 16 : 4_000_000));
+            if (kind == NativeOverlay.Ground ? vertices.Length != 16 || !Array.TrueForAll(vertices, float.IsFinite)
+                : kind == 3 ? vertices.Length != 4 : vertices.Length % 7 != 0)
                 throw new InvalidDataException("Invalid overlay vertices.");
             overlays[i] = new(kind, vertices);
         }
@@ -215,6 +219,9 @@ internal sealed record NativeLighting(int Mode, int Background, float Blur, floa
 
 internal sealed record NativeSection(int Stream, int Slot, int[] Indices);
 internal sealed record NativePose(float[] Transform, float[] Bones, float[] Constants);
-internal sealed record NativeOverlay(int Kind, float[] Vertices);
+internal sealed record NativeOverlay(int Kind, float[] Vertices)
+{
+    public const int Ground = 5;
+}
 internal sealed record NativeSceneFrame(float Ground, float[] Background, float[][] Streams, NativeSection[] Sections,
     NativePose?[] Poses, NativeOverlay[] Overlays, float[] Lights, NativeLighting Lighting);

@@ -229,7 +229,7 @@ public partial class MainWindow
             ExportZonePartsAsync,
             FindInLibraryFromZone,
             Log,
-            (progress, token) => BuildZoneSceneAsync(map, progress, token),
+            async (progress, token) => (await BuildZoneSceneAsync(map, progress, token)).Directory,
             Path.Combine(_projectRoot, "cache", "webview2"),
             () => OpenZoneKitExport(map)), _effectiveAppearanceTheme)
         {
@@ -247,7 +247,7 @@ public partial class MainWindow
     /// The map's 3D scene folder under cache\zone-maps: the saved one when its level packages are unchanged since it
     /// was built, otherwise built again (a few seconds).
     /// </summary>
-    private async Task<string> BuildZoneSceneAsync(ZoneMap map, IProgress<ZoneSceneProgress> progress, CancellationToken cancellationToken,
+    private async Task<(string Directory, ZoneMapScene Scene)> BuildZoneSceneAsync(ZoneMap map, IProgress<ZoneSceneProgress> progress, CancellationToken cancellationToken,
         bool bossArena = false)
     {
         if (_gameMetadataIndex is not { } metadata || string.IsNullOrEmpty(_libraryRootPath))
@@ -262,31 +262,31 @@ public partial class MainWindow
             return $"{alias}:{file.Length}:{file.LastWriteTimeUtc.Ticks}";
         }));
         var stampPath = Path.Combine(directory, "levels.txt");
-        if (ZoneMapScene.TryLoad(directory, map.Key) is { } saved && File.Exists(stampPath) &&
-            await File.ReadAllTextAsync(stampPath, cancellationToken) == stamp)
+        if (File.Exists(stampPath) && await File.ReadAllTextAsync(stampPath, cancellationToken) == stamp &&
+            await Task.Run(() => ZoneMapScene.TryLoad(directory, map.Key), cancellationToken) is { } saved)
         {
             Directory.SetLastWriteTimeUtc(directory, DateTime.UtcNow);
-            if (!File.Exists(Path.Combine(directory, ZoneCubemapsFile))) await CopyZoneCubemapsAsync(saved, directory, cancellationToken);
-            return directory;
+            if (!bossArena && !File.Exists(Path.Combine(directory, ZoneCubemapsFile))) await CopyZoneCubemapsAsync(saved, directory, cancellationToken);
+            return (directory, saved);
         }
         var watch = Stopwatch.StartNew();
         var scene = await _packageIndexStore.BuildZoneMapSceneAsync(_libraryRootPath, map, metadata, _protectionProvider, directory,
             _nativeTextureExportService, progress, cancellationToken, includeArenaFloors: bossArena);
         await File.WriteAllTextAsync(stampPath, stamp, cancellationToken);
-        await CopyZoneCubemapsAsync(scene, directory, cancellationToken);
+        if (!bossArena) await CopyZoneCubemapsAsync(scene, directory, cancellationToken);
         Log($"Zone 3D map built: map={map.Key}, placements={scene.Placements}, meshes={scene.Meshes.Count}, " +
             $"unreadMeshes={scene.UnreadMeshes}, materials={scene.Materials.Count}, terrain={scene.Terrain.Count}, " +
             $"seconds={watch.Elapsed.TotalSeconds:N1}, folder={directory}.");
         foreach (var old in new DirectoryInfo(root).EnumerateDirectories().OrderByDescending(folder => folder.LastWriteTimeUtc).Skip(KeptZoneScenes))
             try
             {
-                old.Delete(recursive: true);
+                await Task.Run(() => old.Delete(recursive: true), cancellationToken);
             }
             catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
             {
                 Log($"An old zone 3D map was not deleted: {exception.Message}");
             }
-        return directory;
+        return (directory, scene);
     }
 
     private const string ZoneCubemapsFile = "cubemaps.json";

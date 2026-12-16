@@ -1,6 +1,7 @@
 using System.IO;
 using System.Numerics;
 using System.Runtime.CompilerServices;
+using Arkive.Core.Particles;
 using Arkive.Core.Viewer.Shaders;
 
 namespace Arkive.App;
@@ -8,9 +9,10 @@ namespace Arkive.App;
 public sealed record NativeParticleFrame(float[] View, float[] Projection, float Aspect, float Time,
     NativeParticleGroup[] Groups, NativeParticleMesh[] Meshes, int Omitted, int Width, int Height, byte[]? Depth, byte[]? Colour)
 {
-    internal const int MaxWidth = 2560, MaxHeight = 1440;
+    internal const int MaxWidth = 3840, MaxHeight = 2160;
     internal NativeSceneFrame? Scene { get; init; }
     internal NativeOutput Output { get; init; }
+    internal bool Resolve2x { get; init; }
     internal int BakeSlot { get; init; }
     internal bool Baking => Output is >= NativeOutput.Albedo and <= NativeOutput.Lit;
     internal (string Material, string Factory)[] Shaders { get; init; } = [];
@@ -79,7 +81,8 @@ public sealed record NativeParticleMesh(float[] Vertices, int[] Indices)
 public sealed record NativeParticleGroup(string Material, string Factory, float[] Matrix, int MeshIndex,
     float[] Instances, float[] Constants, int Alignment, float[] U, float[] V, float Lift, float[] Pivot, int[] Frames, bool Blend)
 {
-    public const int Stride = 20;
+    public const int Stride = CascadeEmitter.Stride;
+    internal const int MaxBeamWords = CascadeProgram.MaxBeamPoints * Stride;
     internal NativeEmitterRequest? Simulation { get; set; }
     internal float Depth { get; set; }
     internal int? SimulatedCount { get; init; }
@@ -96,7 +99,8 @@ public sealed record NativeParticleGroup(string Material, string Factory, float[
 
     internal bool Supported(DxbcStageParameter[] inputs)
     {
-        if (Instances.Length % Stride != 0 || Count is < 1 or > 4000 || Count * Stride > Instances.Length ||
+        if (Instances.Length % Stride != 0 || Count < 1 || Count > (Ribbon ? CascadeProgram.MaxBeamPoints : CascadeEmitter.Limit) ||
+            Count * Stride > Instances.Length ||
             Constants.Length > 16384 || Constants.Length % 4 != 0) return false;
         foreach (float value in Constants)
             if (!float.IsFinite(value)) return false;
@@ -123,6 +127,26 @@ public sealed record NativeParticleGroup(string Material, string Factory, float[
 
     private static Vector4 Row(float[] values, int at) => new(values[at], values[at + 1], values[at + 2], values[at + 3]);
     private static Vector3 Point(float[] values, int at) => new(values[at], values[at + 1], values[at + 2]);
+
+    internal float? GroundPlane(float platform = 0)
+    {
+        if (Alignment != 2 || Mesh || Ribbon || Count is < 1 or > CascadeEmitter.Limit || Count * Stride > Instances.Length ||
+            U.Length != 3 || V.Length != 3) return null;
+        var transform = NativeParticleFrame.Matrix(Matrix);
+        var u = Vector3.TransformNormal(Point(U, 0), transform);
+        var v = Vector3.TransformNormal(Point(V, 0), transform);
+        var normal = Vector3.Normalize(Vector3.Cross(u, v));
+        if (!(MathF.Abs(normal.Y) > .99999f)) return null;
+        var lift = Lift == 0 ? 0 : Lift * .01f * Vector3.Normalize(Vector3.TransformNormal(Vector3.UnitY, transform)).Y;
+        var y = Vector3.Transform(Point(Instances, 0), transform).Y;
+        if (!float.IsFinite(y + lift) || Math.Min(MathF.Abs(y), MathF.Abs(y - platform)) > (Decal || Lift > 0 ? .20f : .025f)) return null;
+        for (int i = 0; i < Count * Stride; i += Stride)
+        {
+            if (!Decal && Instances[i + 15] != 0) return null;
+            if (MathF.Abs(Vector3.Transform(Point(Instances, i), transform).Y - y) > .005f) return null;
+        }
+        return y + lift;
+    }
 
     internal Vector4[] VertexConstants(Matrix4x4 transform, bool distortion = false)
     {

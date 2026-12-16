@@ -457,7 +457,7 @@ function showLod(index) {
 function focus() {
   const meshes = state.lods.get(state.lod) ?? [];
   const box = new THREE.Box3();
-  for (const mesh of meshes) box.expandByObject(mesh);
+  for (const mesh of meshes) if (!mesh.userData.summoned) box.expandByObject(mesh);
   if (box.isEmpty()) return;
   state.bounds.copy(box);
   const center = box.getCenter(new THREE.Vector3());
@@ -484,7 +484,12 @@ async function loadModel() {
   const root = new THREE.Group();
   for (const [partIndex, part] of parts.entries()) {
     const gltf = await new GLTFLoader().loadAsync(state.base + part.modelUrl);
-    gltf.scene.userData.partName = part.objectName;
+    const summoned = partIndex >= (scene.summonStart ?? Infinity);
+    if (summoned) {
+      gltf.scene.userData.attached = true;
+      gltf.scene.userData.summonPart = partIndex;
+      gltf.scene.visible = false;
+    } else gltf.scene.userData.partName = part.objectName;
     root.add(gltf.scene);
     if (!scene.parts?.length) continue;
     gltf.scene.traverse((object) => {
@@ -498,6 +503,7 @@ async function loadModel() {
       }
       object.userData.slot = local < 0 ? -1 : local + part.materialOffset;
       object.userData.part = partIndex;
+      object.userData.summoned = summoned;
       object.userData.gltfMesh = gltf.parser.associations.get(object)?.meshes;
     });
   }
@@ -684,13 +690,13 @@ function render() {
   }
 }
 controls.addEventListener('change', () => {
-  if (embeddedHost) {
-    // A boss attack can span the arena. Keep depth precision as the camera backs away.
-    const near = THREE.MathUtils.clamp(controls.getDistance() / 500, 0.001, 0.2);
-    if (near !== camera.near) {
-      camera.near = near;
-      camera.updateProjectionMatrix();
-    }
+  const distance = controls.getDistance();
+  const near = THREE.MathUtils.clamp(distance / 500, 0.001, 0.2);
+  const far = Math.max(camera.far, distance * 2);
+  if (near !== camera.near || far !== camera.far) {
+    camera.near = near;
+    camera.far = far;
+    camera.updateProjectionMatrix();
   }
   requestRender();
 });
@@ -1574,7 +1580,9 @@ async function loadPartClip(baseUrl, bones, info, part) {
     if (!object.isBone) return;
     marked ||= !object.userData.ownRest;
     object.userData.ownRest = true;
-    byName.set(object.name.replace(/__ARKIVE_\d+$/, '').toLowerCase(), [object]);
+    const name = object.name.replace(/__ARKIVE_\d+$/, '').toLowerCase();
+    if (!byName.has(name)) byName.set(name, []);
+    byName.get(name).push(object);
   });
   // The corrections are worked out again so the part's bones get their own.
   if (marked) {
@@ -1961,8 +1969,8 @@ let arenaTarget, arenaRevision = 0;
 async function arenaLighting(name, angle) {
   const revision = ++arenaRevision;
   arenaTarget = null;
-  if (!name) return;
-  const match = lighting.environments.find(item => item.name.toLowerCase() === name.toLowerCase());
+  if (!window.arkiveViewer.arena) return;
+  const match = lighting.environments.find(item => item.name.toLowerCase() === name?.toLowerCase());
   const cube = await cubeFor(match?.name ?? 'pbr_cubemap_00').catch(() => null);
   if (!cube || revision !== arenaRevision) return;
   arenaTarget = environmentProbe(cube, THREE.MathUtils.degToRad(angle ?? 0));

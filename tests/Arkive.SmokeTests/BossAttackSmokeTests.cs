@@ -15,6 +15,7 @@ internal static class BossAttackSmokeTests
         new("boss attacks read a monster action's hits, ground warnings and conditional stage moves", TestAttack),
         new("boss attacks continue held casts via stage links without overriding timed moves", TestStageLinks),
         new("boss attack variants keep their own branch targets and Just Guard warnings", TestVariants),
+        new("boss attack difficulty evidence separates names, changes and unknown modes", TestDifficulties),
         new("boss attacks read a projectile's timers, repeats and flight and place its hits where it lands", TestProjectile),
         new("boss attacks place timed nested particle systems in the projectile frame", TestProjectileEffects),
         new("boss attack titles put the developers' Korean names into English", TestTitles),
@@ -89,6 +90,32 @@ internal static class BossAttackSmokeTests
                 Assert(BossArenas.Parse(data.AsSpan(0, end), 999).Count == 0, "accepted truncated placement");
         }
         var badName = Record(-2);
+        using var points = new MemoryStream();
+        using var writer = new BinaryWriter(points);
+        writer.Write(Record(0).AsSpan(0, 16));
+        void Point(int group)
+        {
+            writer.Write(20);
+            writer.Write("CEFDeployActor_Spot\0"u8);
+            writer.Write(100f);
+            writer.Write(-200f);
+            writer.Write(300f);
+            writer.Write(0);
+            writer.Write(16384);
+            writer.Write(new byte[24]);
+            writer.Write(-2);
+            writer.Write("A\0\0\0"u8);
+            foreach (var value in new[] { 171, group, 1, 0, 1, 0 }) writer.Write(value);
+        }
+        Point(14);
+        Point(13);
+        Point(13);
+        var spotData = points.ToArray();
+        var spots = BossArenas.ParseSpots(spotData, 999);
+        Assert(spots.Count == 1 && spots[14] == new BossSpot(100, -200, 300, 90), "incorrect or ambiguous arena point");
+        Assert(BossArenas.ParseSpots(spotData, 998).Count == 0, "arena point from wrong zone");
+        for (var end = 0; end < 116; end++)
+            Assert(BossArenas.ParseSpots(spotData.AsSpan(0, end), 999).Count == 0, "accepted truncated point");
         badName[16 + 23 + 51] = 1;
         foreach (var invalid in new[] { badName, Record(int.MinValue), Record(0, 2), Record(0, x: float.NaN) })
             Assert(BossArenas.Parse(invalid, 999).Count == 0, "accepted ambiguous or malformed placement");
@@ -129,6 +156,40 @@ internal static class BossAttackSmokeTests
         [430630312] = new(430630312, 2, BossHitKind.Damage, 13050, 0, new BossHitArea(BossAreaShape.Circle, 100, 0, 0, 200, 0, 0, 0), 5),
     };
 
+    private static void TestDifficulties()
+    {
+        var boss = new BossEntry("Test", "MN_TEST", "Model", 6, [10]);
+        var hit = Hits[430630601];
+        BossAttack attack = new(12, "attack", "attack", null,
+            [new(0, "Stage", 1, null, [new("hit", 0, 1) { Hit = hit, Modes = [0, 4] }])]);
+        BossDifficultyIndex.Rule[] rules =
+        [
+            new(10, 12, 1, 2, 0, hit.Id, 401),
+            new(10, 12, 1, 5, 2, hit.Id, 402),
+            new(10, 12, 2, 5, 3, 0, 0),
+            new(10, 12, 1, 0, 0, 987, 403),
+            new(11, 12, 2, 1, 0, 0, 0),
+        ];
+        var index = new BossDifficultyIndex(rules, [(10, "Hell")]);
+        var entries = index.Catalogue(boss, [attack, attack with { Id = 13, Name = "스킬_헬전용" },
+            attack with { Id = 14, Name = "스킬_하드노멀" }, attack with { Id = 15, Name = "헬파이어" }]);
+        Assert(entries[0].Difficulties is [{ Mode: "Extreme Hard", Evidence: "rule" }, { Mode: "Extreme Normal", Evidence: "variant" },
+            { Mode: "Hell", Evidence: "variant" }], "wrong NPC, rank, hit or difficulty");
+        Assert(entries[1].Difficulties is [{ Mode: "Hell", Evidence: "exclusive" }] &&
+            entries[2].Difficulties is [{ Mode: "Hard", Evidence: "label" }, { Mode: "Normal", Evidence: "label" }] &&
+            entries[3].Difficulties.Count == 0, "classified a warning or an unrelated word");
+        var unknown = new BossDifficultyIndex(rules, [(10, "Hell"), (10, "Nightmare")]);
+        var exclusive = index.Catalogue(boss, [attack with { Id = 16, Name = "하드_전용" },
+            attack with { Id = 17, Name = "익스트림_하드_전용" }, attack with { Id = 18, Name = "익스트림 노말 난이도" }]);
+        Assert(exclusive[0].Difficulties is [{ Mode: "Hard", Evidence: "exclusive" }] &&
+            exclusive[1].Difficulties is [{ Mode: "Extreme Hard", Evidence: "exclusive" }] &&
+            exclusive[2].Difficulties is [{ Mode: "Extreme Normal", Evidence: "label" }], "split a compound difficulty name");
+        Assert(unknown.Catalogue(boss, [attack]).Single().Difficulties.Count == 2, "assumed a reused mode number");
+        var shadow = new BossDifficultyIndex([new(10, 0, 1, 0, 0, hit.Id, 99), new(10, 0, 1, 1, 0, hit.Id, 77)], [(10, "Nightmare")]);
+        Assert(shadow.Catalogue(boss, [attack]).Single().Difficulties.Any(d => d is { Mode: "Nightmare", Evidence: "candidate" }),
+            "missed a possible base effect");
+    }
+
     private static void TestVariants()
     {
         var writer = new Writer().Text("CEFActionObject").Ints(0, 4306516).Wide("wings").Zeros(20);
@@ -139,6 +200,7 @@ internal static class BossAttackSmokeTests
         writer.Ints(2, 1, 1);
         Stage(-1);
         writer.Combat("Effect", 1, .1f, 1, 1, 430630601);
+        writer.Combat("MonsterMoveNextStageConditionChangeTarget", 1.5f, .1f, 100, 2, 1, 0);
         writer.Ints(1, 3, 3);
         Stage(1);
         Stage(-1);
@@ -147,7 +209,8 @@ internal static class BossAttackSmokeTests
         writer.Combat("PlayDecalEffect", 0, 1, 6002, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 430630601, 0, 0, 0, 0, 0, 0, 0);
         var attack = BossAttackReader.Read(SkillActionReader.Read(writer.Bytes), id => Hits.GetValueOrDefault(id),
             _ => ("저스트 가드 전용데칼", "FanShape"), _ => null).Single();
-        Assert(attack.VariantStarts is [0, 1] && attack.Stages[0].Events.Single().Warned == false, "variants shared warnings");
+        Assert(attack.VariantStarts is [0, 1] && attack.Stages[0].Events.First().Warned == false, "variants shared warnings");
+        Assert(attack.Stages[0].Exit?.Stages is [BossAttackEvent.EndVariant, 0], "branch crossed into the next variant");
         Assert(attack.Stages[1].Exit?.Stages is [2] && attack.Stages[2].Exit?.Stages is [-1, 3] &&
             attack.Stages[3].Events.Single().JustGuard, "missed the second variant's guard");
         Stage(-1);
@@ -187,6 +250,7 @@ internal static class BossAttackSmokeTests
             .Combat("HidePawn", 0, 1.5f, 1, 0, 0, 1, 0, 0, 0, 0, 3, 9, 0, 9, 1, 9, 2)
             .Combat("HidePawn", 1.5f, 2, 0, 0, 0, 1, 0, 0, 0, 0, 2, 8, 3, 9, 0)
             .Combat("HidePawn", 2, 1, 1, 0, 0, 1, 0, 0, 0, 0, 4, 9, 2)
+            .Combat("HidePawn", 2.2f, 1.2f, 1, 0, 1, 1, 1, 0, 0, 0, 0)
             // A hit the developers left a note on: the note comes before the notify's name.
             .Notify("Effect", 1f, 0.1f).Wide("메모").Text("Notify").Ints(100, 1, 1, 430630605).Zeros(8)
             .Combat("MonsterMoveNextStageConditionChangeTarget", 3.2f, 0.1f, 100, 2, 1, 2)
@@ -204,7 +268,8 @@ internal static class BossAttackSmokeTests
         var actions = SkillActionReader.Read(data);
         var notifies = actions.Single().Stages.SelectMany(stage => stage.Notifies).ToArray();
         Assert(notifies.Where(n => n.Kind == "HidePawn").ToArray() is
-            [{ HideParts: true, MeshParts: [0, 1, 2] }, { Start: 1.5f, HideParts: false, MeshParts: [0] }, { MeshParts.Count: 0 }],
+            [{ HideParts: true, MeshParts: [0, 1, 2] }, { Start: 1.5f, HideParts: false, MeshParts: [0] },
+                { MeshParts.Count: 0, HideActor: false }, { MeshParts.Count: 0, HideActor: true }],
             "mesh visibility mixed part types or read past a truncated list");
         Assert(notifies.Count(notify => notify.SkillEffectId == 430630601) == 1 && notifies.Count(notify => notify.SkillEffectId == 430630605) == 2,
             "an Effect notify's hit was not read: " + string.Join(", ", notifies.Select(notify => $"{notify.Kind}:{notify.SkillEffectId}")));
@@ -273,6 +338,61 @@ internal static class BossAttackSmokeTests
             .Text("CEFSequenceSummonsActionSkillEffect").Zeros(40)
             .Text("CEFProjectileParticleData").Text("ParticleSystem'FX.Flight'").Bytes, _ => null)!;
         var flight = ProjectileEffects.Place(missile, row.Area, _ => null);
+        var volley = new Writer().Text("CEFActionObject").Ints(0, 4306303).Wide("Volley").Zeros(32)
+            .Text("CEFActionStage").Zeros(48).Text("Main").Floats(3, 1).Zeros(40)
+            .Notify("Anim", 0, 3).Text("Anim").Zeros(8).Text("Cast").Zeros(24)
+            .Combat("Effect", .1f, .1f, 1, 1, 430630314, -115)
+            .Combat("Effect", .1f, .1f, 1, 1, 430630314, 120)
+            .Combat("Effect", .1f, .1f, 1, 1, 430630314, 0).Bytes;
+        var shots = BossAttackReader.Read(SkillActionReader.Read(volley), _ => row with { OffsetAngleRandom = 330 },
+            _ => null, _ => missile).Single().Stages.Single().Events;
+        Assert(shots.Select(e => e.Launch?.Angle).SequenceEqual([-25, 210, 90]) &&
+            shots.All(e => e.Launch is { X: 0, Y: 500 } && e.Hit?.OffsetAngleRandom == 330 &&
+                e.Effects.All(fx => fx.Angle == e.Launch.Angle)) &&
+            shots.Select(e => e.Launch?.Seed).Distinct().Count() == 3, "lost a volley angle or rotated its spawn offset");
+        var impact = shots[2].Effects.Single(fx => fx.Particle.Asset == "FX.Impact");
+        var fixedShots = BossAttackReader.Read(SkillActionReader.Read(volley), _ => row, _ => null,
+            id => id == row.Reference ? root with { Hits = [new(1, row with { Reference = 80 })] } : child).Single();
+        var first = fixedShots.Stages.Single().Events.First();
+        Assert(first.Launch is { Angle: -25 } origin && Math.Abs(origin.X + 500) < .01 && Math.Abs(origin.Y) < .01 &&
+            first.Spawns is [{ Angle: 65, Delay: 1 }] && first.Effects.First().Angle == 65 &&
+            BossAttackSet.Of([fixedShots]).Projectiles.ContainsKey(child.Id), "stationary turn moved its origin or missed its child");
+        var summons = new List<BossSpawn>();
+        var npc = new BossProjectileHit(.2f, row with { Kind = BossHitKind.Summon }) { Interval = .5f, Repeats = 3 };
+        ProjectileEffects.Place(root with { Hits = [npc], Lifetime = 1 }, row.Area, _ => null, spawns: summons);
+        Assert(summons is [{ Delay: .2f, Projectile: null }, { Delay: .7f }], "timed summon repeats ignored expiry");
+        Assert(summons.All(s => !s.PositionKnown), "assumed an unknown summon spawns on its caster");
+        var actorHit = npc.Hit with { Area = row.Area with { OffsetX = 0, OffsetY = 0, OffsetAngle = 0 },
+            Summon = new(1200, -625, 180) };
+        var at = BossSpawn.Summon(actorHit, .2f, 50, 100, 90);
+        Assert(at.PositionKnown && Math.Abs(at.X - 675) < .01 && Math.Abs(at.Y - 1300) < .01 && at.Angle == 270,
+            "summon rotated its own offset or lost the parent's facing");
+        var direct = BossAttackReader.Read(SkillActionReader.Read(volley), _ => actorHit, _ => null, _ => null).Single();
+        Assert(direct.Stages.Single().Events.All(e => e.Spawns is [{ PositionKnown: false }]),
+            "coincident copies were stacked in a single position");
+        npc = npc with { Hit = actorHit };
+        summons.Clear();
+        ProjectileEffects.Place(root with { Hits = [npc] }, row.Area with { Origin = 1 }, _ => null, spawns: summons);
+        Assert(summons.Count == 3 && summons.All(s => !s.PositionKnown), "target-relative summons were placed at a known location");
+        var landed = row with { Kind = BossHitKind.Damage, Area = row.Area with { Shape = BossAreaShape.Circle, OffsetY = 0, OffsetAngle = 0 } };
+        var areaChild = child with { Kind = "FixArea", Hits = [new BossProjectileHit(.2f, landed) { Repeats = 4, Interval = .5f }], Lifetime = .8f };
+        var nested = first.Spawns!.Single() with { Projectile = areaChild };
+        var stage = fixedShots.Stages.Single() with { Events = [first with { Spawns = [nested] }] };
+        Assert(BossAttackGround.Shapes(stage) is [{ Angle: 65 } ground] && Math.Abs(ground.Start - 1.3f) < .001f &&
+            Math.Abs(ground.Duration - BossAttackGround.HitFlash - .5f) < .001f, "nested area landed outside the timer or lost its angle");
+        foreach (var padding in new[] { 0, 4, 8 })
+        {
+            var trace = BossAttackReader.ReadProjectile(3, new Writer().Text("CEFSequenceSummonsProjectileTrace")
+                .Text("CEFProjectileParticleData").Text("ParticleSystem'FX.Trace'")
+                .Text("CEFProjectileParticleData").Text("ParticleSystem'FX.Collision'")
+                .Text("CEFProjectileParticleData").Zeros(60)
+                .Floats(1, 5, 5).Ints(0, 0).Floats(2).Ints(1500, 0, 0, 0).Zeros(padding).Ints(1)
+                .Text("CEFSequenceSummonsActionSkillEffect").Zeros(40)
+                .Text("CEFProjectileParticleData").Text("ParticleSystem'FX.Start'").Bytes, _ => null)!;
+            Assert(trace is { Speed: 1500, Lifetime: 2 } && ProjectileEffects.Place(trace, row.Area, _ => null)
+                is [{ TraceAge: 0, Speed: 1500 }, { TraceAge: null, Speed: 0 }], "trace motion, origin, or collision guessed incorrectly");
+        }
+        Assert(Math.Abs(impact.X) < .01 && Math.Abs(impact.Y - 3500) < .01, "expiry did not follow the missile from its launch point");
         Assert(flight.Count == 3 && flight.Any(f => f.Particle.Asset == "FX.Flight" && f.Speed == 1500 && f.Duration == 2) &&
             flight.Any(f => f.Particle.Asset == "FX.Impact" && f.Delay == 2 && f.Speed == 0 && Math.Abs(f.Y - 3000) < 0.01),
             "the missile lost its flight effect or its expiry point");
@@ -340,6 +460,7 @@ internal static class BossAttackSmokeTests
         var look = CharacterLooks.ReadModelLook("EFDLChar_MN_TEST_00.MN_TEST_00",
         [
             "EFDLChar_MN_TEST_00.MN_TEST_00", "CEFData_DefaultMesh", "SkeletalMesh'MN_TEST_00.Mesh.MN_TEST_00_SK'",
+            "MaterialInstanceConstant'MN_TEST_00.Mat.Red_MI'", "MaterialInstanceConstant'WP_TEST.Mat.Blue_MI'",
             "AnimSet'MN_TEST_00.Ani.MN_TEST_00_Ani'", "WP_1", "WP_2", "wp_4",
             "CEFParticleData", "ParticleSystem'FX_MN_TEST_00.Glow'", "Core",
             "CEFParticleData", "ParticleSystem'FX_MN_TEST_00.Glow'", "Core",
@@ -356,6 +477,8 @@ internal static class BossAttackSmokeTests
         Assert(look.Parts.Count == 0 && parts == "WP_MN_TEST_00_SK@WP_1:, WP_MN_TEST_00_SK@WP_2:, WP_MN_TEST_01_SK@wp_4:WP_MN_TEST_01_Ani",
             $"the socketed parts were not read with their sockets and animations: {parts} (and {look.Parts.Count} joined to the body)");
         Assert(look.Weapons[2].AnimSetPackage == "WP_MN_TEST_01", "the part's AnimSet package was not read");
+        Assert(look.Materials["MN_TEST_00_SK"] is [{ Object: "Red_MI" }, { Package: "WP_TEST", Object: "Blue_MI" }],
+            "the look's ordered materials were merged with another mesh");
         Assert(look.Weapons.Select(w => w.PartIndex).SequenceEqual([1, 2, 3]), "an absent mesh renumbered the look's parts");
         var armour = new Writer().Text("CEFData_PartsMesh").Text("NONE")
             .Text("CEFData_PartsMesh").Text("SkeletalMesh'MN_TEST_00.Mesh.Wing'").Zeros(52).Text("Dead")

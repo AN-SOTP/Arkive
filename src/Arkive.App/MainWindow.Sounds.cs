@@ -11,6 +11,8 @@ namespace Arkive.App;
 public sealed record SoundRow(SoundEvent Event, string Length, string Kind, string Status)
 {
     public bool IsFavourite { get; init; }
+    public Lazy<string>? DeferredLength { get; init; }
+    public string DisplayLength => DeferredLength?.Value ?? Length;
     public string Star => IsFavourite ? "★" : string.Empty;
     public string Name => Event.Name;
     public string Set => Event.Set;
@@ -24,6 +26,7 @@ public partial class MainWindow
     private SoundReplacementService? _soundReplacements;
     private SoundPreviewService? _soundPreview;
     private bool _soundBusy;
+    private bool _soundSearchPending;
     private bool _restoringSounds;
     private HashSet<string>? _soundFavourites;
 
@@ -66,7 +69,15 @@ public partial class MainWindow
 
     private string SelectedSoundKind() => (SoundKindComboBox.SelectedItem as ComboBoxItem)?.Tag?.ToString() ?? "all";
 
+    private Task<SoundCatalog?>? _readingSounds;
     private async Task<SoundCatalog?> EnsureSoundCatalogAsync()
+    {
+        if (_readingSounds != null) return await _readingSounds;
+        try { return await (_readingSounds = ReadSoundCatalogAsync()); }
+        finally { _readingSounds = null; }
+    }
+
+    private async Task<SoundCatalog?> ReadSoundCatalogAsync()
     {
         if (string.IsNullOrWhiteSpace(_libraryRootPath))
         {
@@ -83,18 +94,26 @@ public partial class MainWindow
         }
 
         var progress = new Progress<SoundCatalogProgress>(report =>
+        {
             SoundStatusText.Text = report.Total > 0
                 ? $"{report.Stage}… {report.Completed:N0} of {report.Total:N0}"
-                : $"{report.Stage}…");
+                : $"{report.Stage}…";
+            if (_musicLoading) MusicCount.Text = SoundStatusText.Text;
+        });
         var started = DateTime.UtcNow;
-        var names = await SoundEventNames.LoadAsync(
-            _packageIndexStore.CacheDirectory, Path.Combine(_projectRoot, "cache", "sounds"), progress);
+        var indexCache = _packageIndexStore.CacheDirectory;
+        var soundCache = Path.Combine(_projectRoot, "cache", "sounds");
+        // Even a warm cache enumerates the package index and inflates the event-name table.
+        var names = await Task.Run(() => SoundEventNames.LoadAsync(indexCache, soundCache, progress, _musicLifetime.Token));
         if (names.Count == 0)
         {
             SoundStatusText.Text = "Arkive's package index lists no sound names yet. Build the index in Asset Library, then search again.";
             return null;
         }
-        var catalog = await Task.Run(() => SoundCatalog.Build(audioRoot, names, progress));
+        var catalog = await Task.Run(() => SoundCatalog.Build(audioRoot, names, progress, _musicLifetime.Token));
+        if (string.IsNullOrWhiteSpace(_libraryRootPath) || !SoundCatalog.AudioRootFor(_libraryRootPath)
+                .Equals(audioRoot, StringComparison.OrdinalIgnoreCase))
+            throw new IOException("The game folder changed. Search again.");
         _soundCatalog = catalog;
         _soundCatalogRoot = audioRoot;
         Log($"Sound catalog read: root={audioRoot}, events={catalog.EventCount}, clips={catalog.ClipCount}, " +
@@ -105,7 +124,7 @@ public partial class MainWindow
 
     private async Task SearchSoundsAsync()
     {
-        if (_soundBusy) return;
+        if (_soundBusy) { _soundSearchPending = true; return; }
         var query = SoundSearchTextBox.Text.Trim();
         var kind = SelectedSoundKind();
         var favouritesOnly = SoundFavouritesOnly;
@@ -114,7 +133,7 @@ public partial class MainWindow
             ShowSoundRows([], kind, favouritesOnly);
             return;
         }
-        if (query.Length == 0 && kind != "replaced" && !favouritesOnly)
+        if (query.Length == 0 && kind is not ("replaced" or "music") && !favouritesOnly)
         {
             SoundStatusText.Text = "Enter part of a sound's name, for example kazeros battle or bgm login.";
             return;
@@ -129,7 +148,7 @@ public partial class MainWindow
             var replacements = SoundReplacements;
             var favourites = new HashSet<string>(FavouriteSounds, SoundFavourites.NameComparer);
             var rows = await Task.Run(() => FindSoundRows(catalog, replacements, query, kind, favourites, favouritesOnly));
-            ShowSoundRows(rows, kind, favouritesOnly);
+            if (!_soundSearchPending) ShowSoundRows(rows, kind, favouritesOnly);
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or InvalidDataException)
         {
@@ -139,18 +158,23 @@ public partial class MainWindow
         finally
         {
             _soundBusy = false;
+            RunPendingSoundSearch();
             SoundOpenButton.IsEnabled = SoundExportSetButton.IsEnabled = SoundResultsGrid.SelectedItem is SoundRow;
         }
     }
 
-    private const int SoundResultLimit = 300;
+    private void RunPendingSoundSearch()
+    {
+        if (!_soundSearchPending) return;
+        _soundSearchPending = false;
+        _ = SearchSoundsAsync();
+    }
 
     /// <summary>Shows search results, or the results after a favourite changed, and says how many there are.</summary>
     private void ShowSoundRows(IReadOnlyList<SoundRow> rows, string kind, bool favouritesOnly, string? select = null)
     {
         SoundResultsGrid.ItemsSource = rows;
         SoundResultsGrid.SelectedItem = rows.FirstOrDefault(row => row.Name == select) ?? rows.FirstOrDefault();
-        var cut = rows.Count >= SoundResultLimit ? $" (the first {SoundResultLimit:N0}; add words to narrow the search)" : string.Empty;
         SoundStatusText.Text = rows.Count == 0
             ? favouritesOnly
                 ? FavouriteSounds.Count == 0
@@ -160,8 +184,8 @@ public partial class MainWindow
                     ? "You have not replaced any sounds."
                     : "No sound matched. Try fewer or shorter words; names use the developers' terms (bgm for music, vox for voices)."
             : favouritesOnly
-                ? $"{rows.Count:N0} favourite sound(s){cut}. Double-click one to listen and replace its clips."
-                : $"{rows.Count:N0} sound(s){cut}. Double-click one to listen and replace its clips; right-click one to add it to your favourites.";
+                ? $"{rows.Count:N0} favourite sound(s). Double-click one to listen and replace its clips."
+                : $"{rows.Count:N0} sound(s). Double-click one to listen and replace its clips; right-click one to add it to your favourites.";
     }
 
     private async void SoundFavouritesOnlyToggle_Click(object sender, RoutedEventArgs e)
@@ -191,6 +215,7 @@ public partial class MainWindow
     private void ToggleSoundFavourite(SoundRow row)
     {
         var favourite = SoundFavourites.Toggle(FavouriteSounds, row.Name);
+        _refreshMusicStars = true;
         TrySaveSettings(favourite ? "sound favourite added" : "sound favourite removed");
         Log($"Sound favourite {(favourite ? "added" : "removed")}: {row.Name}.");
         var favouritesOnly = SoundFavouritesOnly;
@@ -205,6 +230,9 @@ public partial class MainWindow
     {
         _soundFavourites = SoundFavourites.Read(settings.SoundFavourites);
         SoundFavouritesOnlyToggle.IsChecked = settings.SoundFavouritesOnly;
+        _musicStars.UnionWith(settings.MusicFavourites ?? []);
+        _savedQueue = settings.MusicQueue ?? [];
+        MusicVolume.Value = Math.Clamp(settings.MusicVolume, 0, 1);
     }
 
     private static IReadOnlyList<SoundRow> FindSoundRows(
@@ -224,31 +252,34 @@ public partial class MainWindow
                 if (favouritesOnly) names.IntersectWith(replacedNames);
                 else names = replacedNames.ToHashSet(SoundFavourites.NameComparer);
             }
-            events = catalog.SearchAmong(names, query, SoundResultLimit * 20);
+            events = catalog.SearchAmong(names, query, int.MaxValue);
         }
         else
         {
-            events = catalog.Search(query, kind == "all" ? SoundResultLimit : SoundResultLimit * 20);
+            events = catalog.Search(query, int.MaxValue);
         }
 
         var rows = new List<SoundRow>();
+        // Defer header reads to virtualised rows. A broad query can match over 100,000 events.
+        var lengths = new System.Collections.Concurrent.ConcurrentDictionary<uint, Lazy<TimeSpan?>>();
+        TimeSpan? Length(SoundClip clip) =>
+            lengths.GetOrAdd(clip.SourceId, _ => new Lazy<TimeSpan?>(() => SoundLength(clip))).Value;
         foreach (var item in events)
         {
             var clips = item.SourceIds.Select(catalog.Clip).OfType<SoundClip>().ToArray();
             if (clips.Length == 0) continue;
-            var isMusic = clips.Any(clip => clip.IsMusic);
+            var isMusic = MusicLibrary.IsMusic(catalog, item);
             if (kind == "music" && !isMusic || kind == "effects" && isMusic) continue;
-            var lengths = clips.Select(SoundLength).OfType<TimeSpan>().ToArray();
             var replacedCount = clips.Count(clip => replaced.Contains(clip.SourceId));
             rows.Add(new SoundRow(
                 item,
-                FormatLengths(lengths),
+                string.Empty,
                 isMusic ? "Music" : clips.Any(clip => clip.Files.Any(file => file.Language != "sfx")) ? "Voice" : "Effect",
                 replacedCount == 0 ? string.Empty : replacedCount == clips.Length ? "Replaced" : $"{replacedCount} of {clips.Length} replaced")
             {
+                DeferredLength = new Lazy<string>(() => FormatLengths(clips.Select(Length).OfType<TimeSpan>().ToArray())),
                 IsFavourite = favourites.Contains(item.Name),
             });
-            if (rows.Count >= SoundResultLimit) break;
         }
         return rows;
     }
@@ -285,31 +316,11 @@ public partial class MainWindow
     {
         if (_soundCatalog is not { } catalog) return;
         var window = new SoundWindow(catalog, row.Event, SoundReplacements, SoundPreview, Log) { Owner = this };
-        window.Closed += async (_, _) => await RefreshSoundRowsAsync();
-        window.Show();
-    }
-
-    private async Task RefreshSoundRowsAsync()
-    {
-        if (_soundCatalog is null || SoundResultsGrid.ItemsSource is not IReadOnlyList<SoundRow> { Count: > 0 } rows) return;
-        var selected = (SoundResultsGrid.SelectedItem as SoundRow)?.Name;
-        var catalog = _soundCatalog;
-        var replacements = SoundReplacements;
-        var state = await Task.Run(replacements.LoadState);
-        var replaced = state.Replacements.Select(record => record.SourceId).ToHashSet();
-        var refreshed = await Task.Run(() => rows.Select(row =>
+        window.Closed += async (_, _) =>
         {
-            var clips = row.Event.SourceIds.Select(catalog.Clip).OfType<SoundClip>().ToArray();
-            var count = clips.Count(clip => replaced.Contains(clip.SourceId));
-            var lengths = clips.Select(SoundLength).OfType<TimeSpan>().ToArray();
-            return row with
-            {
-                Length = FormatLengths(lengths),
-                Status = count == 0 ? string.Empty : count == clips.Length ? "Replaced" : $"{count} of {clips.Length} replaced",
-            };
-        }).ToArray());
-        SoundResultsGrid.ItemsSource = refreshed;
-        SoundResultsGrid.SelectedItem = refreshed.FirstOrDefault(row => row.Name == selected);
+            if (window.AudioChanged) await AudioChangedAsync();
+        };
+        window.Show();
     }
 
     private async void SoundRestoreAllButton_Click(object sender, RoutedEventArgs e)
@@ -335,7 +346,7 @@ public partial class MainWindow
             }
             SoundStatusText.Text = $"Restored {records.Count:N0} clip(s). The game plays its original sounds again.";
             Log($"Sounds restored: clips={records.Count}.");
-            await RefreshSoundRowsAsync();
+            await AudioChangedAsync();
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or InvalidDataException or InvalidOperationException)
         {

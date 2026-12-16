@@ -60,7 +60,37 @@ public enum BossHitKind
 /// <param name="Key">The row's own type number.</param>
 /// <param name="Power">The low end of the damage coefficient for a damage hit, otherwise the row's first value.</param>
 /// <param name="Reference">What the row points at: a projectile's file, a summoned NPC, a status.</param>
-public sealed record BossHit(long Id, int Key, BossHitKind Kind, long Power, long Reference, BossHitArea Area, int HitType);
+public sealed record BossHit(long Id, int Key, BossHitKind Kind, long Power, long Reference, BossHitArea Area, int HitType)
+{
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public int OffsetAngleRandom { get; init; }
+
+    [JsonIgnore]
+    public BossSummonOffset? Summon { get; init; }
+
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public int SpawnPoint { get; init; }
+}
+
+public sealed record BossSummonOffset(float Forward, float Right, float Facing);
+
+public sealed record BossActor(string Model, string ActionFile, float Scale, int Skill);
+
+public sealed record BossLaunch(float X, float Y, float Angle, int Turn, int Seed)
+{
+    internal static BossLaunch From(BossHit hit, string kind, int turn, int stage, int ordinal)
+    {
+        // Volley rows can already contain a ring of distinct offsets. The notify turns the shot, not the ring.
+        var area = hit.Area;
+        var seed = unchecked((int)hit.Id * 397 ^ stage * 65537 ^ ordinal);
+        if (kind == "FixArea")
+        {
+            var at = BossAttackGround.Place("projectile", 0, 0, area, 0, 0, 0);
+            return new(at.X, at.Y, at.Angle + turn, turn, seed);
+        }
+        return new(area.OffsetX, area.OffsetY, area.OffsetAngle + turn, turn, seed);
+    }
+}
 
 /// <summary>
 /// One hit a projectile deals, <paramref name="Delay"/> seconds after it appears (0 for a missile's hit, which lands
@@ -102,6 +132,9 @@ public sealed record BossProjectile(long Id, string Kind, IReadOnlyList<BossProj
 /// <param name="Duration">Seconds it lasts, for warnings and windows.</param>
 public sealed record BossAttackEvent(string Kind, float Start, float Duration)
 {
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public IReadOnlyList<BossSpawn>? Spawns { get; init; }
+
     [JsonIgnore]
     public IReadOnlyList<PlacedEffect> Effects { get; init; } = [];
 
@@ -112,6 +145,9 @@ public sealed record BossAttackEvent(string Kind, float Start, float Duration)
     public BossProjectile? Projectile { get; init; }
 
     public long? ProjectileId => Projectile?.Id;
+
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public BossLaunch? Launch { get; init; }
 
     /// <summary>A warning's decal look as the game names it (Circle, Ractangle2, FanShape...).</summary>
     public string? Decal { get; init; }
@@ -139,8 +175,10 @@ public sealed record BossAttackEvent(string Kind, float Start, float Duration)
     /// <summary>For a move: the condition (Next, ChangeTarget, SkillEffectHit, MultipleProbability...).</summary>
     public string? Condition { get; init; }
 
+    public const int EndVariant = -2;
+
     /// <summary>
-    /// For a move: the stages it can go to, -1 for staying in this stage until it ends; empty when Arkive does not read
+    /// For a move: the stages it can go to, -1 for staying until the stage ends, -2 for the variant boundary; empty when Arkive does not read
     /// where. A single condition gives the stage for when it holds first, then the one for when it does not.
     /// </summary>
     public IReadOnlyList<int>? Stages { get; init; }
@@ -171,6 +209,8 @@ public sealed record BossAttackStage(int Index, string Name, float Duration, str
 /// <param name="Number">The attack's number when the name gives one.</param>
 public sealed record BossAttack(int Id, string Name, string Title, int? Number, IReadOnlyList<BossAttackStage> Stages)
 {
+    public IReadOnlyList<BossDifficulty> Difficulties { get; init; } = [];
+
     public IReadOnlyList<int> VariantStarts { get; init; } = [0];
 
     public int HitCount => Stages.Sum(stage => stage.Events.Count(item => item.Kind is "hit" or "projectile"));
@@ -205,6 +245,14 @@ public sealed record BossEntry(string Name, string ActionFile, string Model, int
 public sealed record BossAttackSet(IReadOnlyList<BossAttack> Attacks, IReadOnlyDictionary<long, BossProjectile> Projectiles)
 {
     public static BossAttackSet Of(IReadOnlyList<BossAttack> attacks) => new(attacks,
-        attacks.SelectMany(attack => attack.Stages).SelectMany(stage => stage.Events).Select(item => item.Projectile).OfType<BossProjectile>()
+        attacks.SelectMany(attack => attack.Stages).SelectMany(stage => stage.Events).SelectMany(ProjectilesOf)
             .DistinctBy(projectile => projectile.Id).ToDictionary(projectile => projectile.Id));
+
+    private static IEnumerable<BossProjectile> ProjectilesOf(BossAttackEvent item)
+    {
+        if (item.Projectile is not null) yield return item.Projectile;
+        if (item.Spawns is null) yield break;
+        foreach (var spawn in item.Spawns)
+            if (spawn.Projectile is not null) yield return spawn.Projectile;
+    }
 }

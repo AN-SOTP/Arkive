@@ -216,19 +216,27 @@ public sealed partial class PackageIndexStore
             }).ConfigureAwait(false);
         var documents = await LoadPackagesByAliasAsync(rootPath, packages.Keys, metadata, cancellationToken: cancellationToken)
             .ConfigureAwait(false);
-        var indexed = new Dictionary<string, (PackageIndexDocument Document, IndexedAsset Asset)>(StringComparer.OrdinalIgnoreCase);
-        foreach (var document in documents)
-            foreach (var asset in document.Assets)
-            {
-                indexed.TryAdd(document.PackageAlias + "." + asset.ObjectName, (document, asset));
-                // A package can hold a static mesh beside a redirector or a material of the same name.
-                if (asset.ClassName.Equals("StaticMesh", StringComparison.OrdinalIgnoreCase))
-                    indexed.TryAdd(document.PackageAlias + "." + asset.ObjectName + ZoneMapSceneBuilder.StaticMeshSuffix, (document, asset));
-            }
+        var indexed = IndexSceneAssets(documents);
         if (Directory.Exists(directory)) Directory.Delete(directory, recursive: true);
         Directory.CreateDirectory(directory);
         return await new ZoneMapSceneBuilder(files, indexed, protectionProvider, textureExport, includeArenaFloors).BuildAsync(map, directory, progress, cancellationToken)
             .ConfigureAwait(false);
+    }
+
+    internal static Dictionary<string, (PackageIndexDocument Document, IndexedAsset Asset)> IndexSceneAssets(
+        IEnumerable<PackageIndexDocument> documents)
+    {
+        var indexed = new Dictionary<string, (PackageIndexDocument, IndexedAsset)>(StringComparer.OrdinalIgnoreCase);
+        foreach (var document in documents)
+            foreach (var asset in document.Assets)
+            {
+                if (asset.ClassName.Equals("ObjectRedirector", StringComparison.OrdinalIgnoreCase)) continue;
+                var key = document.PackageAlias + "." + asset.ObjectName;
+                indexed.TryAdd(key, (document, asset));
+                if (asset.ClassName.Equals("StaticMesh", StringComparison.OrdinalIgnoreCase))
+                    indexed.TryAdd(key + ZoneMapSceneBuilder.StaticMeshSuffix, (document, asset));
+            }
+        return indexed;
     }
 
     /// <summary>

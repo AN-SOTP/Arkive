@@ -63,6 +63,7 @@ public partial class MainWindow : Window
         if (MainTabControl.SelectedItem is TabItem shown && UsesGameDatabase(shown)) _ = ShowGameDatabaseForTabAsync(shown);
         if (_indexHealthStale && MainTabControl.SelectedItem == IndexStatusTab) _ = RefreshIndexHealthAsync();
         if (MainTabControl.SelectedItem == BossAttacksTab) _ = StartBossAttacksAsync();
+        if (MainTabControl.SelectedItem == MusicTab && IsLoaded) _ = OpenMusicAsync();
     }
 
     private void UpdateBannerContext()
@@ -91,6 +92,11 @@ public partial class MainWindow : Window
         {
             PackageAliasText.Text = "Outfit Swap";
             PathText.Text = "Wear one player outfit in place of another, on any body.";
+        }
+        else if (MainTabControl.SelectedItem == MusicTab)
+        {
+            PackageAliasText.Text = "Music";
+            PathText.Text = "Browse the Jukebox and play the game’s music.";
         }
         else if (MainTabControl.SelectedItem == SoundsTab)
         {
@@ -448,6 +454,9 @@ public partial class MainWindow : Window
                     ? _restoredSettings.SoundFavourites
                     : Arkive.Core.Audio.SoundFavourites.ToSaved(_soundFavourites),
                 SoundFavouritesOnly = SoundFavouritesOnlyToggle.IsChecked == true,
+                MusicFavourites = _musicStars.Order().ToArray(),
+                MusicVolume = MusicVolume.Value,
+                MusicQueue = _savedQueue,
             };
             _settingsStore.Save(settings);
             Log(
@@ -480,7 +489,7 @@ public partial class MainWindow : Window
         _databaseBuildCancellation is not null ||
         _skeletalMeshDeploymentBusy || _skeletalMeshDeploymentWrites > 0 || _skeletalMeshEditableWorkspaceBusy ||
         _staticMeshWorkspaceBusy || _proportionBusy || _loginScreenBusy || _fontsBusy || _languageBusy ||
-        _restoringSounds || OwnedWindows.OfType<SoundWindow>().Any(window => window.WritingSound);
+        _musicExport != null || _restoringSounds || OwnedWindows.OfType<SoundWindow>().Any(window => window.WritingSound);
 
     protected override async void OnClosing(System.ComponentModel.CancelEventArgs e)
     {
@@ -507,6 +516,7 @@ public partial class MainWindow : Window
 
     protected override void OnClosed(EventArgs e)
     {
+        CloseMusic();
         StopBossPlayback();
         _bossScene?.Dispose();
         _bossViewLoading?.Cancel();

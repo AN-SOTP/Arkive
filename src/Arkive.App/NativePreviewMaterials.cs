@@ -181,7 +181,7 @@ public sealed partial class NativeParticleRenderer
         private void BindPreview(Preview preview)
         {
             context.PSSetConstantBuffer(0, Buffer(preview.Values, BindFlags.ConstantBuffer, 24));
-            var desc = SamplerDescription.LinearWrap;
+            var desc = SamplerDescription.AnisotropicWrap;
             if (!_samplers.TryGetValue(desc, out var sampler)) _samplers[desc] = sampler = device.CreateSamplerState(desc);
             context.PSSetSampler(0, sampler);
             for (int i = 0; i < preview.Paths.Length; i++)

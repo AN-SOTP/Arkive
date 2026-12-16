@@ -7,7 +7,8 @@
 // Game units: 100 = 1 m; X is the boss's forward, Y its right; angles turn clockwise seen from above.
 
 import { captureFrame } from './native-frame.js';
-import { bossCueAt, bossCueRoutes, stageLength } from './boss-cues.js';
+import { exampleTurn, projectileFrame, tracePath } from './boss-projectiles.js';
+import { bossCueAt, bossCueRoutes, defaultBranch, stageLength } from './boss-cues.js';
 import { createNativePlayback } from './native-playback.js';
 
 const $ = (id) => document.getElementById(id);
@@ -19,7 +20,7 @@ const state = {
   bosses: [], boss: null, attacks: [], projectiles: {}, attack: null, variant: 0, cue: null, choices: {}, path: [], items: [], total: 0,
   time: 0, playing: false, speed: 1, last: 0, tick: 0, selected: null,
   view: { scale: 0.1, panX: 0, panY: 0, fitted: false, extent: 1000, bounds: { minX: 0, maxX: 0, minY: 0, maxY: 0 } },
-  mode: '2d',
+  mode: '2d', sample: 0, target: 0,
   // The game mode the warnings are shown for: null for every mode, a mode's number, or 'other' for a mode no
   // warning's list names.
   gameMode: null,
@@ -80,6 +81,7 @@ window.chrome?.webview?.addEventListener('message', (event) => {
       break;
     case 'bosses':
       state.bosses = message.bosses ?? [];
+      state.actors = new Map(state.bosses.flatMap(boss => (boss.npcIds ?? []).map(id => [id, boss])));
       renderBosses();
       setStatus('');
       $('attackHeader').textContent = state.bosses.length ? `${state.bosses.length} bosses. Pick one to see its attacks.` : 'No bosses were found in the game data.';
@@ -90,7 +92,24 @@ window.chrome?.webview?.addEventListener('message', (event) => {
       updateCueRoutes();
       state.projectiles = message.projectiles ?? {};
       setStatus('');
+      if (state.opening) {
+        const entry = state.opening;
+        state.opening = null;
+        const attack = state.attacks.find(a => a.id === entry.id && (!entry.match || a.name.includes(entry.match)));
+        if (attack) {
+          selectAttack(attack, entry.variant, entry.cue);
+          if (entry.choices) {
+            state.choices = entry.choices;
+            state.overlay = entry.overlay;
+            state.target = entry.target;
+            state.sample = entry.sample;
+            state.time = entry.time;
+            rebuild();
+          }
+        }
+      }
       renderAttacks();
+      $('attackList').querySelector('.selected')?.scrollIntoView({ block: 'nearest' });
       break;
     case 'status':
       setStatus(message.text);
@@ -116,6 +135,7 @@ window.chrome?.webview?.addEventListener('message', (event) => {
       view3d.ready = view3d.wanted;
       view3d.loading = false;
       $('arenaButton').disabled = false;
+      $('fitAttack').disabled = false;
       native.start();
       showViewStatus('', null);
       frameCamera();
@@ -148,18 +168,67 @@ $('bossList').addEventListener('click', (event) => {
   if (!row) return;
   const boss = state.bosses.find((item) => item.actionFile === row.dataset.file);
   if (!boss || boss === state.boss) return;
+  state.back = null;
+  openBoss(boss);
+});
+
+function openBoss(boss, entry) {
+  state.opening = entry;
   resetArena();
   state.boss = boss;
   state.attacks = [];
   state.projectiles = {};
   selectAttack(null);
-  for (const item of $('bossList').querySelectorAll('.row')) item.classList.toggle('selected', item === row);
+  for (const item of $('bossList').querySelectorAll('.row')) item.classList.toggle('selected', item.dataset.file === boss.actionFile);
   $('attackList').innerHTML = '';
   $('attackSearch').hidden = true;
+  $('difficultyFilters').hidden = true;
+  $('difficultyFilter').value = $('evidenceFilter').value = '';
   $('warningFilter').hidden = true;
   $('attackHeader').textContent = `${boss.name}`;
   setStatus(`Reading ${boss.name}'s attacks…`);
   post({ type: 'attacks', actionFile: boss.actionFile });
+}
+
+// The giant uses separate action files. Matching action names and effect families identify
+// counterparts, not a spawn transform or a timestamp at which to overlay them.
+const giantActions = new Map([
+  [4273825, ['MN_KZZY_04', 4274401, '왼팔 내뻗기']],
+  [4273826, ['MN_KZZY_04', 4274402, '양팔 조이기']],
+  [4273883, ['MN_KZZY_04', 4274403, '왼팔 솟']],
+  [4273850, ['MN_KZZY_05', 4276301, '양발 걷기']],
+  [4273851, ['MN_KZZY_05', 4276302, '양발 긁기']],
+  [4273884, ['MN_KZZY_05', 4276303, '양발 휘두르기']],
+]);
+
+function relatedActors() {
+  const entries = new Map();
+  for (const item of state.items) {
+    if (item.kind !== 'summon') continue;
+    const boss = state.actors?.get(item.hit.reference);
+    if (boss && boss !== state.boss) entries.set(boss, { boss });
+  }
+  const giant = state.boss.actionFile === 'MN_KZAY_00' && giantActions.get(state.attack.id);
+  if (giant) {
+    const [file, id, match] = giant;
+    const boss = state.bosses.find(b => b.actionFile === file);
+    if (boss && state.attack.name.replaceAll('_', ' ').includes(match)) entries.set(boss, { boss, id, match });
+  }
+  return [...entries.values()];
+}
+
+$('paths').addEventListener('click', event => {
+  const button = event.target.closest('[data-actor]');
+  if (!button) return;
+  const returning = button.dataset.actor === 'back';
+  const entry = returning ? state.back : state.related[Number(button.dataset.actor)];
+  if (!entry) return;
+  state.back = returning ? null : { boss: state.boss, id: state.attack.id, variant: state.variant, choices: state.choices,
+    time: state.time, target: state.target, sample: state.sample, cue: state.cue, overlay: state.overlay, query: $('bossSearch').value };
+  $('bossSearch').value = entry.query ?? entry.boss.actionFile;
+  $('attackSearch').value = $('warningFilter').value = '';
+  renderBosses();
+  openBoss(entry.boss, entry);
 });
 
 // ---- Game modes ----
@@ -198,7 +267,13 @@ function warningState(attack) {
 const cueLabels = { guard: 'Just Guard', counter: 'Counter' };
 
 function updateCueRoutes() {
-  for (const attack of state.attacks) attack.routes = bossCueRoutes(attack, state.gameMode);
+  for (const attack of state.attacks) {
+    const modes = attack.byMode ??= new Map();
+    if (!modes.has(state.gameMode)) {
+      modes.set(state.gameMode, { routes: bossCueRoutes(attack, state.gameMode), warning: warningState(attack) });
+    }
+    Object.assign(attack, modes.get(state.gameMode));
+  }
 }
 
 function searchCue(query) {
@@ -207,37 +282,60 @@ function searchCue(query) {
   return null;
 }
 
+const evidenceNames = { exclusive: 'named exclusive', label: 'named', variant: 'effect change', rule: 'skill override', candidate: 'unverified' };
+function difficultyTip(items) {
+  return items.map(item => `${item.mode} (${evidenceNames[item.evidence]}): ${item.detail}`).join('\n');
+}
+
 function renderAttacks() {
   const query = $('attackSearch').value.trim().toLowerCase();
   const filter = $('warningFilter').value;
+  const mode = $('difficultyFilter').value;
+  const unknown = mode === 'unknown';
+  $('evidenceFilter').disabled = unknown;
+  const evidence = unknown ? '' : $('evidenceFilter').value;
+  const matches = item => (!mode || item.mode === mode || (mode === 'Extreme' && item.mode.startsWith('Extreme '))) &&
+    (!evidence || item.evidence === evidence || (evidence === 'label' && item.evidence === 'exclusive'));
   const cue = searchCue(query);
   const shown = state.attacks.filter(attack => {
-    if (filter && (cueLabels[filter] ? !attack.routes[filter].size : warningState(attack)?.kind !== filter)) return false;
+    const items = attack.difficulties ?? [];
+    if (unknown ? items.length : (mode || evidence) && !items.some(matches)) return false;
+    if (filter && (cueLabels[filter] ? !attack.routes[filter].size : attack.warning?.kind !== filter)) return false;
     if (cue) return attack.routes[cue].size > 0;
     return !query || attack.title.toLowerCase().includes(query) || attack.name.toLowerCase().includes(query) ||
       String(attack.id).includes(query) || (attack.routes.guard.size && 'just guard'.includes(query));
   });
   $('attackSearch').hidden = state.attacks.length === 0;
+  $('difficultyFilters').hidden = state.attacks.length === 0;
   $('warningFilter').hidden = state.attacks.length === 0;
-  const unwarned = state.attacks.filter((attack) => ['none', 'part'].includes(warningState(attack)?.kind)).length;
+  const unwarned = state.attacks.filter((attack) => ['none', 'part'].includes(attack.warning?.kind)).length;
   $('attackHeader').textContent = state.attacks.length
     ? `${state.attacks.length} attacks of ${state.boss.name}; ${unwarned} have hits with no ground warning${state.gameMode === null ? '' : ` in ${pickedModeName()}`}. Names are the developers' own, put into English word by word.`
     : `${state.boss?.name ?? 'This boss'} has no attacks in its action file.`;
+  if (mode || evidence) $('attackHeader').textContent = `${shown.length} of ${state.attacks.length} attacks · Hover a tag for evidence. Filters do not change playback.`;
   $('attackList').innerHTML = shown.map((attack) => {
-    const warning = warningState(attack);
+    const warning = attack.warning;
+    const items = (attack.difficulties ?? []).filter(matches);
+    const difficulty = items.map(item => {
+      const suffix = { candidate: '?', exclusive: ' only', variant: ' Δ', rule: ' rule' }[item.evidence] ?? '';
+      const exclusive = item.evidence === 'exclusive';
+      return `<span class="tag difficulty${exclusive ? ' exclusive' : ''}" title="${escapeHtml(difficultyTip([item]))}">${escapeHtml(item.mode + suffix)}</span> `;
+    }).join('');
     const badges = Object.entries(cueLabels).filter(([kind]) => attack.routes[kind].size)
       .map(([kind, label]) => `<button class="tag ${kind}" data-cue="${kind}" title="Show ${label} path">${label}</button> `).join('');
     return `
     <div class="row${attack === state.attack ? ' selected' : ''}" data-id="${attack.id}">
       <span class="count">${attack.hitCount} hit${attack.hitCount === 1 ? '' : 's'}</span>
       <div>${escapeHtml(attack.title)}</div>
-      <div class="sub">${badges}${warning ? `<span class="tag ${warning.kind}" title="${escapeHtml(warning.tip)}">${escapeHtml(warning.text)}</span> ` : ''}${escapeHtml(attack.name)} · ${attack.id}</div>
+      <div class="sub attackInfo">${badges}${warning ? `<span class="tag ${warning.kind}" title="${escapeHtml(warning.tip)}">${escapeHtml(warning.text)}</span> ` : ''}${difficulty}<span class="attackId">${escapeHtml(attack.name)} · ${attack.id}</span></div>
     </div>`;
   }).join('') || '<div class="row muted">No attack matches.</div>';
 }
 
 $('attackSearch').addEventListener('input', renderAttacks);
 $('warningFilter').addEventListener('change', renderAttacks);
+$('difficultyFilter').addEventListener('change', renderAttacks);
+$('evidenceFilter').addEventListener('change', renderAttacks);
 $('modeSelect').addEventListener('change', () => {
   const value = $('modeSelect').value;
   state.gameMode = value === '' ? null : value === 'other' ? 'other' : Number(value);
@@ -245,7 +343,7 @@ $('modeSelect').addEventListener('change', () => {
   renderAttacks();
   renderPaths();
   renderEvents();
-  sync3d(true);
+  refreshGround();
   draw();
 });
 
@@ -270,9 +368,14 @@ function selectAttack(attack, variant, cue) {
     view3d.ready = '';
     view3d.loading = false;
     $('arenaButton').disabled = true;
+    $('fitAttack').disabled = true;
+    view3d.framed = '';
     showViewStatus('', null);
   }
+  if (state.attack !== attack) state.overlay = false;
   state.attack = attack;
+  state.sample = 0;
+  state.target = 0;
   state.cue = cue ?? (attack?.routes.guard.size ? 'guard' : 'counter');
   const preferred = attack?.routes[state.cue];
   const alternate = state.cue === 'guard' ? attack?.routes.counter : attack?.routes.guard;
@@ -281,10 +384,10 @@ function selectAttack(attack, variant, cue) {
   state.time = 0;
   state.selected = null;
   state.view.fitted = false;
-  view3d.framed = '';
   setPlaying(false);
   $('attackTitle').innerHTML = attack ? escapeHtml(attack.title) : 'Boss Attacks <span class="badge">Early Preview</span>';
   $('attackName').textContent = attack ? `${attack.name} · skill ${attack.id} · ${attack.stages.length} stage${attack.stages.length === 1 ? '' : 's'}` : '';
+  $('attackName').title = difficultyTip(attack?.difficulties ?? []);
   $('empty').hidden = !!attack;
   for (const id of ['playButton', 'timeSlider']) $(id).disabled = !attack;
   rebuild();
@@ -311,7 +414,7 @@ function optionLabel(exit, index) {
   const when = exit.condition === 'Probability' ? chance
     : exit.stages.length === 2 && condition?.yes ? (index === 0 ? condition.yes : condition.no)
     : [`option ${index + 1}`, chance].filter(Boolean).join(', ');
-  return `${when}: ${target < 0 ? 'stays in this stage' : stageLabel(target)}`;
+  return `${when}: ${target === -2 ? 'end of variant' : target < 0 ? 'stays in this stage' : stageLabel(target)}`;
 }
 
 // Follow the selected variant, taking the chosen option wherever a stage can move to several.
@@ -331,7 +434,7 @@ function buildPath(attack) {
     const stage = attack.stages[index];
     const exit = exitOf(stage);
     const options = exit?.stages ?? [];
-    const pick = options.length ? Math.min(state.choices[path.length] ?? 0, options.length - 1) : -1;
+    const pick = options.length ? Math.min(state.choices[path.length] ?? defaultBranch(options), options.length - 1) : -1;
     const target = pick >= 0 ? options[pick] : null;
     // Moving on cuts the stage at the move's time; staying, or having nowhere to go, plays it out.
     const step = { position: path.length, stage, start: time, end: time + stageLength(stage, exit, target), exit, pick, next: target != null && target >= 0 ? target : null };
@@ -345,6 +448,8 @@ function buildPath(attack) {
 function rebuild() {
   state.path = state.attack ? buildPath(state.attack) : [];
   state.items = collect(state.path);
+  if (!state.items.some(item => item.flight?.spread)) state.sample = 0;
+  if (!state.items.some(item => item.flight?.trace)) state.target = 0;
   const pathEnd = state.path.at(-1)?.end ?? 0;
   // A stationary decal can outlive the animation by seconds. Keep late hits and missiles, not idle decal time.
   const visualEnd = state.path.reduce((end, step) => Math.max(end, step.start + (step.stage.visualEnd ?? 0)), 0);
@@ -363,11 +468,31 @@ function rebuild() {
 
 function renderPaths() {
   const box = $('paths');
+  $('summonKey').hidden = !state.items.some(item => item.kind === 'summon' && !item.unplaced);
+  const back = state.back ? `<button data-actor="back">← ${escapeHtml(state.back.boss.name)}</button>` : '';
   if (!state.attack) {
-    box.innerHTML = '';
+    box.innerHTML = back;
     return;
   }
-  const parts = [];
+  state.related = relatedActors();
+  const parts = state.related.map((entry, i) => {
+    const duplicate = state.related.some(other => other !== entry && other.boss.name === entry.boss.name);
+    const label = escapeHtml(entry.boss.name + (duplicate ? ' · ' + entry.boss.actionFile : ''));
+    return `<button data-actor="${i}" title="Inspect this actor separately">${entry.match ? 'Related' : 'Summon'}: ${label}</button>`;
+  });
+  if (state.related.some(entry => entry.match) && state.mode === '3d')
+    parts.push(`<label title="Illustration only. Starts the related action at the boss’s starting position. Server timing and placement are unknown."><input type="checkbox" data-overlay ${state.overlay ? 'checked' : ''}> Example overlay</label>`);
+  if (back) parts.unshift(back);
+  if (state.items.some(item => item.flight?.spread)) {
+    const options = ['Base angles', 'Example spread 1', 'Example spread 2', 'Example spread 3'];
+    parts.push('<select data-spread aria-label="Projectile angles" title="Random angles: examples assume a centred, uniform arc. Actual rolls and targeting are unknown.">' +
+      options.map((label, i) => `<option value="${i}"${state.sample === i ? ' selected' : ''}>${label}</option>`).join('') + '</select>');
+  }
+  if (state.items.some(item => item.flight?.trace)) {
+    const options = ['Homing: launch heading only', 'Example target: ahead', 'Example target: left', 'Example target: right'];
+    parts.push('<select data-target aria-label="Homing preview" title="The target and steering are unknown. Examples use a fixed point about 10 m from the boss at launch.">' +
+      options.map((label, i) => `<option value="${i}"${state.target === i ? ' selected' : ''}>${label}</option>`).join('') + '</select>');
+  }
   if (state.attack.variantStarts.length > 1) {
     const options = state.attack.variantStarts.map((start, i) => {
       const labels = Object.entries(cueLabels).filter(([kind]) => state.attack.routes[kind].has(start)).map(([, label]) => label);
@@ -394,6 +519,21 @@ function renderPaths() {
 }
 
 $('paths').addEventListener('change', (event) => {
+  if (event.target.matches('[data-overlay]')) {
+    state.overlay = event.target.checked;
+    request3d();
+    return;
+  }
+  if (event.target.matches('select[data-spread], select[data-target]')) {
+    if (event.target.matches('[data-target]')) state.target = Number(event.target.value);
+    else state.sample = Number(event.target.value);
+    state.selected = null;
+    state.items = collect(state.path);
+    renderEvents();
+    sync3d(true);
+    draw();
+    return;
+  }
   if (event.target.matches('select[data-variant]')) {
     selectAttack(state.attack, Number(event.target.value), state.cue);
     return;
@@ -453,9 +593,20 @@ function collect(path) {
           break;
         case 'projectile':
           collectProjectile(items, base, event);
+          for (const child of event.spawns ?? []) {
+            const spawned = { ...base, time: base.time + child.delay, anchor: base.time, parentId: event.projectileId,
+              unplaced: child.positionKnown === false || !!child.hit.area.origin };
+            const frame = { x: child.x, y: child.y, angle: child.angle, fixedWorld: child.fixedWorld };
+            if (child.hit.kind === 'summon') {
+              items.push({ ...spawned, kind: 'summon', frame, hit: child.hit, what: `Summons NPC ${child.hit.reference}` });
+            } else {
+              collectProjectile(items, spawned, { projectileId: child.hit.reference, hit: child.hit }, frame);
+            }
+          }
           break;
         case 'summon':
-          items.push({ ...base, kind: 'summon', frame: place(BOSS, event.hit.area), hit: event.hit, what: `Summons NPC ${event.hit.reference}` });
+          items.push({ ...base, kind: 'summon', frame: event.spawns?.[0] ?? BOSS, hit: event.hit,
+            unplaced: !event.spawns?.[0]?.positionKnown, what: `Summons NPC ${event.hit.reference}` });
           break;
         case 'counter':
           items.push({ ...base, kind: 'counter', duration: Math.max(event.duration, 0.05), what: 'Counter window' });
@@ -475,38 +626,45 @@ function collect(path) {
 
 // A projectile appears at its row's place. A FixArea stays there and deals its hits by its timers; a missile flies
 // off the way it faces at its speed and deals its hit to whoever it meets on the way.
-function collectProjectile(items, base, event) {
-  const spawn = place(BOSS, event.hit.area);
+function collectProjectile(items, base, event, placed) {
+  const launch = event.launch;
   const projectile = state.projectiles[event.projectileId];
+  const spread = launch && projectile?.kind !== 'FixArea' && event.hit.offsetAngleRandom > 0 && event.hit.offsetAngleRandom <= 360 ? event.hit.offsetAngleRandom : 0;
+  const spawn = placed ?? (launch ? { x: launch.x, y: launch.y, angle: launch.angle + exampleTurn(launch, spread, state.sample) }
+    : place(BOSS, event.hit.area));
   const kind = projectile?.kind ?? 'Projectile';
   const hits = projectile?.hits ?? [];
   const flies = kind !== 'FixArea';
-  const flight = kind === 'Missile' && projectile.speed > 0 && projectile.lifetime > 0
-    ? { speed: projectile.speed, lifetime: projectile.lifetime, angle: spawn.angle } : null;
+  const trace = kind === 'Trace';
+  const path = trace && tracePath(spawn, projectile.speed, projectile.lifetime, state.target);
+  const flight = (kind === 'Missile' || trace) && projectile.speed > 0 && projectile.lifetime > 0
+    ? { speed: projectile.speed, lifetime: projectile.lifetime, angle: spawn.angle, spread, trace, path, from: base.time } : null;
   const lasts = flight ? flight.lifetime : Math.max(0.5, ...hits.map((hit) => hit.delay + (hit.repeats - 1) * hit.interval + 0.3));
-  items.push({ ...base, kind: 'proj', frame: spawn, duration: lasts, projectile, flight, hit: event.hit,
+  items.push({ ...base, event, kind: 'proj', frame: spawn, duration: lasts, projectile, flight, hit: event.hit,
     what: { Missile: 'Missile launched', FixArea: 'Projectile placed', Grenade: 'Grenade thrown', Trace: 'Homing projectile launched' }[kind] ?? `Projectile (${kind})` });
   for (const hit of hits) {
+    if (!flies && projectile.certain && (hit.hit.kind === 'summon' || hit.hit.kind === 'projectile' && state.projectiles[hit.hit.reference])) continue;
+    if (projectile.lifetime > 0 && hit.delay > projectile.lifetime + .0001) continue;
+    const repeats = projectile.lifetime > 0 && hit.interval > 0
+      ? Math.min(hit.repeats, 1 + Math.floor((projectile.lifetime - hit.delay + .0001) / hit.interval)) : hit.repeats;
     if (hit.hit.area.shape === 'none' && hit.hit.kind !== 'damage') continue;
     const damage = hit.hit.kind === 'damage';
     const name = flies ? { Missile: 'Missile', Grenade: 'Grenade', Trace: 'Homing projectile' }[kind] ?? 'Projectile' : 'Projectile';
     items.push({ time: base.time + hit.delay, step: base.step, event, kind: damage ? 'hit' : 'other', hit: hit.hit,
       frame: place(spawn, hit.hit.area), parent: projectile, uncertain: !projectile.certain,
       // It lands where the projectile was put, wherever the boss has moved to since.
-      anchor: base.time,
+      anchor: base.anchor ?? base.time,
       // A lasting area hits again and again; a flying projectile's hit lands along its flight.
-      lasting: hit.repeats > 1 ? { repeats: hit.repeats, interval: hit.interval } : null,
-      duration: hit.repeats > 1 ? (hit.repeats - 1) * hit.interval : flight ? flight.lifetime : undefined,
+      lasting: repeats > 1 ? { repeats, interval: hit.interval } : null,
+      duration: flight ? Math.max(0, flight.lifetime - hit.delay) : repeats > 1 ? (repeats - 1) * hit.interval : undefined,
       flight, inFlight: flies,
-      what: `${name}${damage ? ' hit' : `: ${effectName(hit.hit).toLowerCase()}`}${hit.repeats > 1 ? `, ${hit.repeats} times` : ''}` });
+      what: `${name}${damage ? ' hit' : `: ${effectName(hit.hit).toLowerCase()}`}${repeats > 1 ? `, ${repeats} times` : ''}` });
   }
 }
 
 // Where a flying projectile's hit is at a time: along the way it faces, from where it was launched.
 function flightFrame(item, time) {
-  const along = Math.max(0, Math.min(time - item.time, item.flight.lifetime)) * item.flight.speed;
-  const radians = item.flight.angle * Math.PI / 180;
-  return { x: item.frame.x + Math.cos(radians) * along, y: item.frame.y + Math.sin(radians) * along, angle: item.frame.angle };
+  return projectileFrame(item.frame, item.flight, time - item.flight.from);
 }
 
 function direction(angle) {
@@ -541,8 +699,9 @@ function originText(area) {
 
 function describePlace(item) {
   if (!item.frame) return '';
+  if (item.unplaced && !item.hit.area.origin) return item.kind === 'summon' ? 'placement unknown' : 'parent position unknown';
   const area = item.hit?.area;
-  if (item.inFlight && item.flight) return `along its flight ${direction(item.flight.angle)}, up to ${metres(item.flight.speed * item.flight.lifetime)}`;
+  if (item.inFlight && item.flight) return `${flightDirection(item)}, up to ${metres(item.flight.speed * item.flight.lifetime)}`;
   if (item.inFlight) return 'where it lands or meets someone';
   let { x, y } = item.frame;
   // A rectangle runs forward from where it is placed: its middle says better where it lands.
@@ -557,14 +716,35 @@ function describePlace(item) {
   const facing = area && area.shape !== 'circle' && area.shape !== 'none' && turned ? `, pointing ${direction(item.frame.angle)}` : '';
   // A projectile's own hits follow the projectile, which is what the server places.
   const origin = item.parent ? '' : originText(area);
+  if (item.kind === 'proj' && item.flight) return `${origin ? `${origin} (shown ${at})` : at}, ${flightDirection(item)}`;
   return origin ? `${origin} (shown ${at})` : at + facing;
+}
+
+function flightDirection(item) {
+  const label = item.flight.spread ? (state.sample ? 'example' : 'base') : 'heading';
+  return `${label} ${direction(item.flight.angle)}`;
 }
 
 function details(item) {
   const parts = [];
+  if (item.parentId) parts.push(`from projectile ${item.parentId}`);
+  if (item.kind === 'summon') {
+    const actor = state.actors?.get(item.hit.reference);
+    if (actor) parts.push(actor.name);
+    if (item.hit.spawnPoint) parts.push(`arena point ${item.hit.spawnPoint}`);
+    parts.push(item.unplaced ? 'spawn position unknown' : item.frame.fixedWorld ? 'fixed on the map' : 'spawn point');
+  }
   if (item.kind === 'proj') {
     const projectile = item.projectile;
     if (!projectile) return 'the projectile file is missing';
+    if (projectile.kind === 'Trace') parts.push(item.flight?.path ? 'example steering, not a recorded target' : 'target unknown');
+    if (projectile.kind !== 'FixArea' || !projectile.certain) {
+      const follow = new Set(projectile.hits.filter(h => h.hit.kind === 'projectile' || h.hit.kind === 'summon')
+        .map(h => `${h.hit.kind === 'summon' ? 'NPC' : 'projectile'} ${h.hit.reference}`));
+      if (follow.size) parts.push(`possible follow-up: ${[...follow].join(', ')} (trigger unknown)`);
+    }
+    if (item.flight?.spread) parts.push(`random angle ${item.flight.spread}° · ${state.sample ? 'illustrative spread' : 'base shown'}`);
+    if (item.event.launch?.turn) parts.push(`action turn ${item.event.launch.turn}°`);
     if (item.flight) parts.push(`flies ${metres(item.flight.speed)} a second for ${+item.flight.lifetime.toFixed(2)} s`);
     else if (projectile.lifetime > 0) parts.push(`lasts ${+projectile.lifetime.toFixed(2)} s`);
     parts.push(`${projectile.hits.length} hit${projectile.hits.length === 1 ? '' : 's'}`, `file ${projectile.id}`);
@@ -606,15 +786,23 @@ function renderEvents() {
       <td>${escapeHtml(describePlace(item))}</td>
       <td class="muted">${escapeHtml(details(item))}</td>
     </tr>`)).join('') || `<tr><td colspan="4" class="muted">${state.attack ? 'Nothing happens on this path that Arkive can read.' : ''}</td></tr>`;
-  markEvents();
+  markEvents(true);
 }
 
-function markEvents() {
+let markedSelection, markedUntil = -Infinity, markedFrom = Infinity;
+function markEvents(rebuilt = false) {
+  if (!rebuilt && markedSelection === state.selected && state.time > markedFrom && state.time <= markedUntil) return;
+  markedSelection = state.selected;
+  markedFrom = -Infinity;
+  markedUntil = Infinity;
   for (const row of $('events').tBodies[0].rows) {
     const item = state.items[Number(row.dataset.index)];
     if (!item) continue;
     row.classList.toggle('selected', item === state.selected);
-    row.classList.toggle('past', item.time + (item.duration ?? 0) < state.time - FLASH);
+    const end = item.time + (item.duration ?? 0) + FLASH;
+    row.classList.toggle('past', end < state.time);
+    if (end < state.time) markedFrom = Math.max(markedFrom, end);
+    else markedUntil = Math.min(markedUntil, end);
   }
 }
 
@@ -665,8 +853,9 @@ function tick(now) {
 $('playButton').addEventListener('click', () => setPlaying(!state.playing));
 $('speedSelect').addEventListener('change', (event) => { state.speed = Number(event.target.value); });
 $('timeSlider').addEventListener('input', (event) => { state.time = Number(event.target.value); setPlaying(false); markEvents(); draw(); });
-for (const id of ['allCheck', 'warnCheck']) $(id).addEventListener('change', () => { sync3d(true); draw(); });
-$('otherCheck').addEventListener('change', () => { fitView(); renderEvents(); sync3d(true); draw(); });
+$('allCheck').addEventListener('change', () => { sync3d(true); draw(); });
+$('warnCheck').addEventListener('change', () => { refreshGround(); draw(); });
+$('otherCheck').addEventListener('change', () => { fitView(); renderEvents(); refreshGround(); draw(); });
 document.addEventListener('keydown', (event) => {
   if (event.code === 'Space' && !['INPUT', 'SELECT', 'BUTTON'].includes(event.target.tagName) && state.attack) {
     event.preventDefault();
@@ -679,6 +868,8 @@ document.addEventListener('keydown', (event) => {
 // while it lands (again and again for a lasting area) and fades after.
 function showing(item, time, all) {
   const selected = item === state.selected;
+  if (item.kind === 'summon') return all || selected || time >= item.time && time < item.time + .8 ? { fill: .12, line: 1 } : null;
+  if (item.flight?.path && time > item.flight.from + item.flight.path.duration) return null;
   if (item.kind === 'warn') {
     if (!$('warnCheck').checked || hidden(item)) return null;
     const on = time >= item.time && time <= item.time + item.duration;
@@ -704,6 +895,7 @@ function ramp(fraction) {
 }
 
 function colorOf(item, all) {
+  if (item.kind === 'summon') return COLORS.summon;
   if (item.kind === 'warn') return item.guard ? COLORS.guard : COLORS.warn;
   if (item.kind === 'other') return COLORS.other;
   return all ? ramp(state.total > 0 ? Math.min(1, item.time / state.total) : 0) : COLORS.hit;
@@ -721,6 +913,11 @@ const native = createNativePlayback($('nativeLive'), $('nativeStatus'), post,
   floor => {
     if (!arena.loaded || arena.floor === floor) return;
     arena.floor = floor;
+    const viewer = viewerWindow()?.arkiveViewer;
+    if (viewer) {
+      viewer.arenaFloor = floor;
+      if (floor === false) viewer.requestRender();
+    }
     $('arenaStatus').textContent = arena.name + (floor == null ? ' · Studio fallback' : floor ? '' : ' · No static floor at spawn');
   });
 
@@ -738,6 +935,7 @@ function resetArena(error) {
   if (viewer) {
     $('lightingButton').disabled = false;
     viewer.arena = false;
+    viewer.arenaFloor = undefined;
     viewer.arenaSurface = null;
     viewer.arenaLighting(null);
   }
@@ -774,6 +972,7 @@ function showArena(message) {
   const viewer = viewerWindow()?.arkiveViewer;
   if (viewer) {
     viewer.arena = true;
+    viewer.arenaFloor = undefined;
     viewer.arenaSurface = null;
     viewer.arenaLighting(message.cubemap, message.cubemapAngle).catch(() => {
       if (message.request === arena.request) $('arenaStatus').textContent = message.text + ' · reflection map unavailable';
@@ -803,11 +1002,13 @@ window.arkiveEmbeddedHost = {
 
 function setMode(mode) {
   state.mode = mode;
+  if (state.attack) renderPaths();
   $('view2dButton').classList.toggle('active', mode === '2d');
   $('view3dButton').classList.toggle('active', mode === '3d');
   $('map').hidden = mode === '3d';
   $('view3d').hidden = mode !== '3d';
   $('vfxButton').hidden = mode !== '3d';
+  $('fitAttack').hidden = mode !== '3d';
   $('nativeLive').hidden = mode !== '3d';
   $('arenaButton').hidden = mode !== '3d';
   $('arenaStatus').hidden = mode !== '3d' || !$('arenaStatus').textContent;
@@ -823,7 +1024,10 @@ function setMode(mode) {
   }
   if (mode === '2d') showViewStatus('', null);
   request3d();
-  if (mode === '3d') native.start();
+  if (mode === '3d') {
+    native.start();
+    if (view3d.ready === view3d.wanted) sync3d(true);
+  }
   draw();
 }
 
@@ -843,15 +1047,18 @@ function showViewStatus(text, progress) {
 function request3d() {
   if (state.mode !== '3d' || !state.attack || !state.boss) return;
   const steps = state.path.map((step) => ({ stage: step.stage.index, duration: +(step.end - step.start).toFixed(4) }));
-  const wanted = `${state.boss.actionFile}|${state.attack.id}|${steps.map((step) => `${step.stage}:${step.duration}`).join(',')}`;
+  const related = state.overlay && state.related.find(entry => entry.match);
+  const overlay = related ? { file: related.boss.actionFile, model: related.boss.model, skill: related.id, match: related.match } : null;
+  const wanted = `${state.boss.actionFile}|${state.attack.id}|${overlay?.skill ?? ''}|${steps.map((step) => `${step.stage}:${step.duration}`).join(',')}`;
   if (wanted === view3d.wanted) return;
   native.switchAttack();
   inspectVfx(false);
   view3d.wanted = wanted;
   view3d.loading = true;
+  $('fitAttack').disabled = true;
   view3d.request++;
   showViewStatus('Preparing the 3D view…', undefined);
-  post({ type: 'view3d', request: view3d.request, actionFile: state.boss.actionFile, model: state.boss.model, skill: state.attack.id, steps });
+  post({ type: 'view3d', request: view3d.request, actionFile: state.boss.actionFile, model: state.boss.model, skill: state.attack.id, steps, overlay });
 }
 
 const viewerWindow = () => view3d.frame?.contentWindow ?? null;
@@ -949,11 +1156,16 @@ $('nativeVfx').addEventListener('click', async () => {
   }
 });
 
-// Looks at the boss from behind its right shoulder, far enough to see the attack's areas; once per attack.
-function frameCamera() {
+$('fitAttack').addEventListener('click', () => frameCamera(true));
+
+function frameCamera(force = false) {
   const viewer = viewerWindow()?.arkiveViewer;
-  const key = `${state.boss?.actionFile}|${state.attack?.id}`;
-  if (!viewer || view3d.framed === key) return;
+  const key = state.boss?.actionFile;
+  if (!viewer || !state.attack) return;
+  if (!force && view3d.framed === key) {
+    view3d.followed = null;
+    return;
+  }
   view3d.framed = key;
   // The middle of what the areas cover (in metres; the game's forward is the view's x, its right the view's z), from
   // far enough to see all of it in a wide, low view.
@@ -963,11 +1175,21 @@ function frameCamera() {
   viewer.controls.target.set(middle[0], 1, middle[1]);
   viewer.camera.position.set(middle[0] - reach * 1.35, reach * 1.15, middle[1] + reach * 0.6);
   viewer.camera.far = Math.max(viewer.camera.far, reach * 20);
-  // Framed for the boss at its starting place; the camera follows it from there.
-  view3d.followed = { x: 0, z: 0 };
+  const place = force && viewer.state.model?.position;
+  view3d.followed = { x: place?.x ?? 0, z: place?.z ?? 0 };
+  viewer.camera.position.x += view3d.followed.x;
+  viewer.camera.position.z += view3d.followed.z;
+  viewer.controls.target.x += view3d.followed.x;
+  viewer.controls.target.z += view3d.followed.z;
   viewer.camera.updateProjectionMatrix();
   viewer.controls.update();
   viewer.requestRender();
+}
+
+function refreshGround() {
+  if (state.mode !== '3d' || view3d.ready !== view3d.wanted) return;
+  native.clear();
+  viewerWindow()?.arkiveSkills?.external.refreshGround();
 }
 
 // Hands the frame the time to show and, when the path or what is shown changed, the areas to draw on its ground.
@@ -977,12 +1199,14 @@ function sync3d(areas) {
   if (state.mode !== '3d' || !external || view3d.ready !== view3d.wanted || !state.attack) return;
   if (areas) {
     const all = $('allCheck').checked;
-    external.setGround(state.items.filter((item) => item.hit && item.frame && item.hit.area.shape !== 'none' &&
+    external.setGround(state.items.filter((item) => item.kind === 'summon' ? !item.unplaced : item.hit && item.frame && item.hit.area.shape !== 'none' &&
       (item.kind === 'hit' || item.kind === 'warn' || item.kind === 'other') && (!item.inFlight || item.flight)).map((item) => ({
-      item, time: item.anchor ?? item.time, color: colorOf(item, all), shape: item.hit.area.shape, range: item.hit.area.range, inner: item.hit.area.inner, width: item.hit.area.angle,
-      x: item.frame.x, y: item.frame.y, angle: item.frame.angle,
-      flight: item.inFlight ? { ...item.flight, from: item.time } : null,
-    })), (entry, time) => showing(entry.item, time, $('allCheck').checked && !entry.flight));
+      item, time: item.anchor ?? item.time, color: colorOf(item, all),
+      shape: item.kind === 'summon' ? 'circle' : item.hit.area.shape, range: item.kind === 'summon' ? 45 : item.hit.area.range,
+      inner: item.kind === 'summon' ? 35 : item.hit.area.inner, width: item.hit.area.angle,
+      x: item.frame.x, y: item.frame.y, angle: item.frame.angle, fixedWorld: item.frame.fixedWorld,
+      flight: item.inFlight ? item.flight : null,
+    })), (entry, time) => showing(entry.item, time, $('allCheck').checked && !entry.flight), state.sample, state.target);
   }
   external.setTime(state.time);
   const cue = cueAt(state.time);
@@ -996,6 +1220,10 @@ function follow() {
   const viewer = viewerWindow()?.arkiveViewer;
   const place = viewer?.state?.model?.position;
   if (!place) return;
+  if (!view3d.followed) {
+    view3d.followed = { x: place.x, z: place.z };
+    return;
+  }
   const dx = place.x - view3d.followed.x;
   const dz = place.z - view3d.followed.z;
   if (!dx && !dz) return;
@@ -1018,8 +1246,9 @@ function fitView() {
   const bounds = { minX: -300, maxX: 300, minY: -300, maxY: 300 };
   for (const item of state.items) {
     // Other effects (server checks, often 30 m wide) are hidden unless asked for, so they do not set the zoom.
-    if (!item.frame || item.inFlight || hidden(item) || item.kind === 'summon') continue;
-    const size = Math.min(item.hit?.area.shape === 'rectangle' ? Math.hypot(item.hit.area.range, item.hit.area.angle / 2) : item.hit?.area.range ?? 0, 6000);
+    if (!item.frame || item.inFlight || hidden(item) || item.unplaced) continue;
+    const size = item.kind === 'summon' ? 100 :
+      Math.min(item.hit?.area.shape === 'rectangle' ? Math.hypot(item.hit.area.range, item.hit.area.angle / 2) : item.hit?.area.range ?? 0, 6000);
     extent = Math.max(extent, Math.min(Math.hypot(item.frame.x, item.frame.y) + size, 6000));
     bounds.minX = Math.min(bounds.minX, item.frame.x - size);
     bounds.maxX = Math.max(bounds.maxX, item.frame.x + size);
@@ -1148,7 +1377,7 @@ function draw() {
       const on = time >= item.time && time <= item.time + item.duration;
       if (all || on || selected) drawProjectile(context, item, on || selected ? 1 : 0.5);
     } else if (item.kind === 'summon') {
-      if (!(all || Math.abs(time - item.time) < 0.8 || selected)) continue;
+      if (item.unplaced || !showing(item, time, all)) continue;
       const [x, y] = toScreen(item.frame.x, item.frame.y);
       context.fillStyle = COLORS.summon;
       context.font = '12px Segoe UI';
@@ -1245,14 +1474,16 @@ function drawProjectile(context, item, alpha) {
   context.beginPath();
   context.arc(x, y, 5, 0, Math.PI * 2);
   context.fill();
-  if (!item.projectile || item.projectile.kind === 'FixArea') return;
+  if (!item.flight) return;
   const radians = item.frame.angle * Math.PI / 180;
-  const length = item.flight ? item.flight.speed * item.flight.lifetime : 300;
+  const length = item.flight.speed * item.flight.lifetime;
   const [tx, ty] = toScreen(item.frame.x + Math.cos(radians) * length, item.frame.y + Math.sin(radians) * length);
   context.setLineDash([6, 4]);
   context.beginPath();
   context.moveTo(x, y);
-  context.lineTo(tx, ty);
+  if (item.flight?.path) {
+    for (const point of item.flight.path.points) context.lineTo(...toScreen(point.x, point.y));
+  } else context.lineTo(tx, ty);
   context.stroke();
   context.setLineDash([]);
 }
@@ -1260,11 +1491,24 @@ function drawProjectile(context, item, alpha) {
 // The strip a missile's hit sweeps along its flight: as wide as the hit, as long as the flight.
 function drawSweep(context, item) {
   const radius = item.hit.area.range;
+  if (item.flight.path) {
+    context.beginPath();
+    for (const point of item.flight.path.points) {
+      if (point.time + item.flight.from < item.time) continue;
+      const at = projectileFrame(item.frame, item.flight, point.time);
+      context.lineTo(...toScreen(at.x, at.y));
+    }
+    context.strokeStyle = rgba(colorOf(item, true), .25);
+    context.lineWidth = Math.max(1, radius * 2 * state.view.scale);
+    context.stroke();
+    return;
+  }
   const radians = item.flight.angle * Math.PI / 180;
   const forward = [Math.cos(radians), Math.sin(radians)];
   const right = [-Math.sin(radians), Math.cos(radians)];
   const length = item.flight.speed * item.flight.lifetime;
-  const corners = [[0, -radius], [length, -radius], [length, radius], [0, radius]].map(([along, across]) =>
+  const start = item.flight.speed * (item.time - item.flight.from);
+  const corners = [[start, -radius], [length, -radius], [length, radius], [start, radius]].map(([along, across]) =>
     toScreen(item.frame.x + forward[0] * along + right[0] * across, item.frame.y + forward[1] * along + right[1] * across));
   context.beginPath();
   corners.forEach(([x, y], index) => (index ? context.lineTo(x, y) : context.moveTo(x, y)));

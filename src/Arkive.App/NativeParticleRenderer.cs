@@ -20,11 +20,29 @@ public sealed record NativeParticleResult(byte[]? Png, string Summary, int Group
 
 public sealed partial class NativeParticleRenderer : IDisposable
 {
+    internal static long ParticleBudget(ulong available) =>
+        (long)Math.Clamp(available / 32, 64UL << 20, 192UL << 20);
+
+    internal static int ParticleScale(int width, int height, long remaining)
+    {
+        int scale = 1;
+        while ((long)Math.Max(1, width / scale) * Math.Max(1, height / scale) > remaining)
+        {
+            if (scale >= 8 || Math.Max(width, height) / scale <= 64) return 0;
+            scale *= 2;
+        }
+        return scale;
+    }
+
     internal static void Warmup(bool arena = false)
     {
         _ = Pass.SceneWarmup.Value;
         _ = NativeSceneCompositor.Warmup.Value;
-        if (arena) _ = Pass.ArenaWarmup.Value;
+        if (arena)
+        {
+            _ = Pass.ArenaWarmup.Value;
+            _ = Pass.ProjectionWarmup.Value;
+        }
     }
 
     private readonly Pass _pass;
@@ -103,8 +121,29 @@ public sealed partial class NativeParticleRenderer : IDisposable
             "Shade", "ShadeLayer", "Quad", "Overlay", "Paint");
         internal static readonly Lazy<Task> ArenaWarmup = NativeShaders.Warmup(ZoneSource,
             "ZonePS", "ZoneVS", "GroundVS", "GroundPS", "SkyVS", "SkyPS", "ShadowPS");
-        private const long ParticleTexels = 64 * 1024 * 1024;
-        private long _verticesLeft, _submittedLeft, _texelsLeft = ParticleTexels;
+        internal static readonly Lazy<Task> ProjectionWarmup = NativeShaders.Warmup(ProjectionSource,
+            "WarningVS", "WarningPS", "ProjectFx");
+        private long _verticesLeft, _submittedLeft, _texelsLeft = ParticleBudget(0);
+        private bool _modelBudgetSet;
+        private int _reducedTextures;
+
+        private long TextureAllowance()
+        {
+            try
+            {
+                using var dxgi = device.QueryInterface<IDXGIDevice>();
+                using var adapter = dxgi.GetAdapter();
+                using var budget = adapter.QueryInterfaceOrNull<IDXGIAdapter3>();
+                if (budget != null)
+                {
+                    var memory = budget.QueryVideoMemoryInfo(0, MemorySegmentGroup.Local);
+                    if (memory.Budget > memory.CurrentUsage)
+                        return ParticleBudget(memory.Budget - memory.CurrentUsage);
+                }
+            }
+            catch (SharpGen.Runtime.SharpGenException) { }
+            return ParticleBudget(0);
+        }
         private int _drawsLeft;
         private sealed record ParticleGeometry(ID3D11Buffer Vertices, ID3D11Buffer? Indices);
         private readonly Dictionary<(NativeParticleMesh Mesh, DxbcStageParameter[] Layout), ParticleGeometry> _frameMeshes = [];
@@ -145,7 +184,13 @@ public sealed partial class NativeParticleRenderer : IDisposable
                 _textures[key].Dispose();
                 _textures.Remove(key);
             }
-            _texelsLeft = ParticleTexels;
+            _texelsLeft = TextureAllowance();
+            if (!_modelBudgetSet)
+            {
+                _modelTexelsLeft = Math.Max(_modelTexelsLeft, _texelsLeft * 2);
+                _modelBudgetSet = true;
+            }
+            _reducedTextures = 0;
             var scene = frame.Scene;
             if (arena == null && frame.Shaders.Length == 0) return;
             var pending = new HashSet<(string Path, bool Srgb)>();
@@ -295,10 +340,32 @@ public sealed partial class NativeParticleRenderer : IDisposable
             var skipped = new Dictionary<string, int>();
             if (frame.Omitted > 0) skipped["unsupported or over budget"] = frame.Omitted;
             var bindings = new ParticleBindings();
+            float? plane = null;
+            int projections = 0;
             foreach (var group in frame.Groups)
             {
                 if (solids.Contains(group)) continue;
                 token.ThrowIfCancellationRequested();
+                if (_floorDepth != null && _floorFound)
+                {
+                    // Keep the original blend order; only adjacent coplanar draws can share a projection.
+                    var next = !group.Factory.StartsWith("distort:", StringComparison.Ordinal)
+                        && group.GroundPlane(_platformHeight) is float ground &&
+                        assets.Textures.GetValueOrDefault(group.Material)?.Shader?.BlendMode.ToLowerInvariant()
+                            is "blend_translucent" or "blend_additive" or "blend_alphacomposite"
+                        ? ground : (float?)null;
+                    if (plane is float y && (next == null || Math.Abs(next.Value - y) > .005f))
+                    {
+                        ProjectGroundEffects(y, bindings);
+                        plane = null;
+                    }
+                    if (plane == null && next != null && projections < 16)
+                    {
+                        BeginGroundEffects();
+                        plane = next;
+                        projections++;
+                    }
+                }
                 if (group.Factory.StartsWith("distort:", StringComparison.Ordinal))
                 {
                     if (output.IsEmpty) continue;
@@ -321,7 +388,9 @@ public sealed partial class NativeParticleRenderer : IDisposable
                 if (reason == null) drawn++;
                 else skipped[reason] = skipped.GetValueOrDefault(reason) + 1;
             }
+            if (plane is float pending) ProjectGroundEffects(pending, bindings);
             var summary = $"{frame.Time:0.00}s · {driver} · {drawn} emitter draws";
+            if (projections != 0) summary += $" · ground layers: {projections}";
             if (frame.Scene is { } scene) summary += $" · native scene · {scene.Lights.Length / 8} lights";
             if (_mapView != null) summary += " · map";
             else if (_hdrScene && arena != null) summary += _intactPlatform ? " · arena (intact platform)" :
@@ -332,6 +401,7 @@ public sealed partial class NativeParticleRenderer : IDisposable
             if (offsets > 0) summary += $" · {offsets} distortion draws";
             if (unsupportedOffsets > 0) summary += $" · {unsupportedOffsets} unsupported distortion draws";
             if (skipped.Count != 0) summary += " · skipped: " + string.Join(", ", skipped.Select(x => $"{x.Value} {x.Key}"));
+            if (_reducedTextures > 0) summary += $" · {_reducedTextures} reduced textures";
             if (drawn + offsets == 0 && frame.Scene == null) return new(null, summary + ". Try a different time or emitter.", 0, 0);
             context.ClearState();
             if (!output.IsEmpty && frame.Output != NativeOutput.Effects)
@@ -342,7 +412,7 @@ public sealed partial class NativeParticleRenderer : IDisposable
                     offsets > 0 ? _offsets : null, frame.Scene == null || _mapView?.Environment == -1 ? null : _zoneGrade, _zoneLut,
                     _modulated ? _transmission : null, _hdrScene && arena != null ? (_mapEnvironment ?? arena.Lighting).PostProcess.BloomKernelSize : 0,
                     slot, frame.Output == NativeOutput.Live,
-                    frame.Scene is { Lighting.Channel: 0 } && arena == null && (_flags & 7) == 0);
+                    frame.Scene is { Lighting.Channel: 0 } && arena == null && (_flags & 7) == 0, frame.Resolve2x);
                 return new(null, summary, drawn, 0, true, _hdrScene && arena != null ? _floorFound : null, readback);
             }
             using var staging = device.CreateTexture2D(Hdr, width, height, mipLevels: 1,
@@ -616,7 +686,7 @@ public sealed partial class NativeParticleRenderer : IDisposable
                 if (!uint.TryParse(name.AsSpan(6), out var slot) || slot >= 16) return "sampler";
                 var info = shader.Sampling?.GetValueOrDefault(name);
                 if (Texture(path, info != null && TexturePropertyProbe.SamplesSrgb(info)) is not { } texture)
-                    return "texture";
+                    return $"texture ({Path.GetFileName(path)})";
                 var desc = SamplerDescription.LinearWrap;
                 desc.AddressU = Address(info?.AddressX);
                 desc.AddressV = Address(info?.AddressY);
@@ -719,18 +789,27 @@ public sealed partial class NativeParticleRenderer : IDisposable
         }
 
         private ImageData? Decode(string relative, bool model, int maxDimension = 8192)
-            => Decode(relative, model, ref (model ? ref _modelTexelsLeft : ref _texelsLeft), maxDimension);
+            => Decode(relative, model, ref (model ? ref _modelTexelsLeft : ref _texelsLeft), maxDimension, !model);
 
-        private ImageData? Decode(string relative, bool model, ref long budget, int maxDimension)
+        private ImageData? Decode(string relative, bool model, ref long budget, int maxDimension, bool allowReduction = false)
         {
             var folder = model ? source!.Directory : root;
             var path = Path.GetFullPath(relative, folder);
             if (!path.StartsWith(Path.TrimEndingDirectorySeparator(folder) + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase)
                 || !path.EndsWith(".png", StringComparison.OrdinalIgnoreCase) || !File.Exists(path)) return null;
             using var stream = File.OpenRead(path);
-            var decoded = BitmapFrame.Create(stream, BitmapCreateOptions.IgnoreColorProfile, BitmapCacheOption.OnDemand);
+            BitmapSource decoded = BitmapFrame.Create(stream, BitmapCreateOptions.IgnoreColorProfile, BitmapCacheOption.OnDemand);
             int w = decoded.PixelWidth, h = decoded.PixelHeight;
             if (w < 1 || w > maxDimension || h < 1 || h > maxDimension) return null;
+            if (allowReduction && (long)w * h > budget)
+            {
+                int scale = ParticleScale(w, h, budget);
+                if (scale == 0) return null;
+                decoded = new TransformedBitmap(decoded, new ScaleTransform(1d / scale, 1d / scale));
+                w = decoded.PixelWidth;
+                h = decoded.PixelHeight;
+                _reducedTextures++;
+            }
             if (Interlocked.Add(ref budget, -(long)w * h) < 0)
             {
                 Interlocked.Add(ref budget, (long)w * h);

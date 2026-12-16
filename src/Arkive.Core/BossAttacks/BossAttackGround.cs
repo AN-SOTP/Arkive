@@ -30,16 +30,33 @@ public static class BossAttackGround
                     shapes.Add(Place("warning", item.Start, Math.Max(item.Duration, 0.2f), hit.Area, 0, 0, 0));
                     break;
                 case "projectile" when item.Hit is { } spawn && item.Projectile is { } projectile:
-                    var at = Place("projectile", item.Start, 0, spawn.Area, 0, 0, 0);
+                    var at = item.Launch is { } launch
+                        ? new BossGroundShape("projectile", item.Start, 0, spawn.Area, launch.X, launch.Y, launch.Angle)
+                        : Place("projectile", item.Start, 0, spawn.Area, 0, 0, 0);
                     // A missile's hit lands wherever its flight takes it, which is not a place on the ground to mark.
                     if (projectile.Kind != "FixArea") break;
-                    foreach (var landing in projectile.Hits.Where(landing => landing.Hit.Area.Shape != BossAreaShape.None))
-                        shapes.Add(Place(landing.Hit.Kind == BossHitKind.Damage ? "hit" : "other", item.Start + landing.Delay,
-                            HitFlash + (landing.Repeats - 1) * landing.Interval, landing.Hit.Area, at.X, at.Y, at.Angle));
+                    AddLandings(projectile, at.Start, at.X, at.Y, at.Angle);
+                    foreach (var child in item.Spawns ?? [])
+                        if (child.Projectile is { Kind: "FixArea" } fixedArea)
+                            AddLandings(fixedArea, item.Start + child.Delay, child.X, child.Y, child.Angle);
                     break;
             }
         }
         return shapes.OrderBy(shape => shape.Start).ToArray();
+
+        void AddLandings(BossProjectile area, float start, float x, float y, float angle)
+        {
+            foreach (var landing in area.Hits)
+            {
+                if (landing.Hit.Area.Shape == BossAreaShape.None || landing.Hit.Kind is BossHitKind.Projectile or BossHitKind.Summon) continue;
+                if (area.Lifetime is { } limit && landing.Delay > limit + .0001f) continue;
+                var length = (landing.Repeats - 1) * landing.Interval;
+                if (area.Lifetime is { } end && landing.Interval > 0)
+                    length = Math.Min(length, MathF.Floor((end - landing.Delay + .0001f) / landing.Interval) * landing.Interval);
+                shapes.Add(Place(landing.Hit.Kind == BossHitKind.Damage ? "hit" : "other", start + landing.Delay,
+                    HitFlash + length, landing.Hit.Area, x, y, angle));
+            }
+        }
     }
 
     // The area turns by its own angle within the frame it is placed in (the boss's, or a projectile's), and its offset

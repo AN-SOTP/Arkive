@@ -126,6 +126,12 @@ public sealed record SoundMusicPlaylistEntry(
     uint SegmentId, uint ItemId, string? Type, int LoopCount, int LoopRandomMin, int LoopRandomMax, int Weight, int AvoidRepeatCount,
     bool UsesWeights, bool Shuffle, IReadOnlyList<SoundMusicPlaylistEntry> Children);
 
+/// <summary>Version 134 music transition settings. Keep sync and entry codes in their native form.</summary>
+public sealed record SoundMusicTransition(
+    uint[] From, uint[] To, int ExitFadeMs, int ExitOffsetMs, uint ExitSync, uint ExitCue, bool PlayPostExit,
+    int EntryFadeMs, int EntryOffsetMs, uint EntryCue, uint JumpTo, ushort JumpKind, ushort EntryKind,
+    bool PlayPreEntry, bool MatchCue, uint? BridgeSegmentId);
+
 /// <summary>A switch or state group a music switch node chooses by.</summary>
 public sealed record SoundMusicSwitchGroup(string GroupType, uint GroupId);
 
@@ -183,6 +189,8 @@ public sealed class SoundNode
     public SoundMusicTrack? Track { get; set; }
 
     public IReadOnlyList<SoundMusicPlaylistEntry>? MusicPlaylist { get; set; }
+
+    public IReadOnlyList<SoundMusicTransition> MusicTransitions { get; set; } = [];
 
     public IReadOnlyList<SoundMusicSwitchGroup>? MusicSwitchGroups { get; set; }
 }
@@ -505,26 +513,48 @@ public sealed class SoundBankLogic
             sources, clips, lookAhead);
     }
 
-    /// <summary>The transition rules every music switch and playlist node carries; none of it is kept.</summary>
-    private static void SkipTransitionRules(ref Cursor cursor)
+    private static SoundMusicTransition[] ReadTransitionRules(ref Cursor cursor)
     {
-        var rules = cursor.Count(55);
-        for (var index = 0; index < rules; index++)
+        var rules = new SoundMusicTransition[cursor.Count(55)];
+        for (var index = 0; index < rules.Length; index++)
         {
-            cursor.Skip(cursor.Count(4) * 4); // from
-            cursor.Skip(cursor.Count(4) * 4); // to
-            cursor.Skip(21); // leaving: time, curve, offset, sync point, cue filter, play post-exit
-            cursor.Skip(26); // arriving: time, curve, offset, cue filter, jump-to, jump and entry kinds, play pre-entry, match cue name
-            var transitionSegment = cursor.U8();
-            if (transitionSegment > 1) throw new InvalidDataException("A music transition rule is not laid out as expected.");
-            if (transitionSegment == 1) cursor.Skip(30);
+            var from = ReadIds(ref cursor);
+            var to = ReadIds(ref cursor);
+            var exitFade = cursor.S32();
+            cursor.Skip(4); // curve
+            var exitOffset = cursor.S32();
+            var sync = cursor.U32();
+            var exitCue = cursor.U32();
+            var post = cursor.U8();
+            var entryFade = cursor.S32();
+            cursor.Skip(4); // curve
+            var entryOffset = cursor.S32();
+            var entryCue = cursor.U32();
+            var jumpTo = cursor.U32();
+            var jumpKind = cursor.U16();
+            var entryKind = cursor.U16();
+            var pre = cursor.U8();
+            var match = cursor.U8();
+            var bridge = cursor.U8();
+            if (bridge > 1)
+                throw new InvalidDataException("A music transition rule is not laid out as expected.");
+            uint? segment = null;
+            if (bridge == 1)
+            {
+                segment = cursor.U32();
+                cursor.Skip(26); // bridge fades and flags
+            }
+            // Enabled pre/post flags are stored as 0xff in the Lost Ark banks.
+            rules[index] = new(from, to, exitFade, exitOffset, sync, exitCue, post != 0,
+                entryFade, entryOffset, entryCue, jumpTo, jumpKind, entryKind, pre != 0, match != 0, segment);
         }
+        return rules;
     }
 
     private static void ReadMusicSwitch(ref Cursor cursor, SoundNode node)
     {
         ReadMusicNode(ref cursor, node);
-        SkipTransitionRules(ref cursor);
+        node.MusicTransitions = ReadTransitionRules(ref cursor);
         cursor.Skip(1); // continue playing on a switch change
         var depth = cursor.Count(5);
         var groups = new uint[depth];
@@ -545,7 +575,7 @@ public sealed class SoundBankLogic
     private static void ReadMusicPlaylist(ref Cursor cursor, SoundNode node)
     {
         ReadMusicNode(ref cursor, node);
-        SkipTransitionRules(ref cursor);
+        node.MusicTransitions = ReadTransitionRules(ref cursor);
         var total = cursor.Count(30);
         var read = 0;
         var top = new List<SoundMusicPlaylistEntry>();

@@ -10,9 +10,9 @@ using Arkive.Core.BossAttacks;
 internal static class BossAttacksCommand
 {
     public const string Name = "boss-attacks";
-    public const string Usage = "boss-attacks <Packages-directory> [--class ACTION | --check] [--warnings] [--cache DIR] [--out FILE]" +
+    public const string Usage = "boss-attacks <Packages-directory> [--class ACTION | --check] [--warnings | --difficulties] [--cache DIR] [--out FILE]" +
                                 "   (without --class, lists the bosses and their action files; --check reads every boss and counts what was and was not read; " +
-                                "--warnings lists which attacks' own hits have a ground warning, for one boss with --class or as a line per boss)";
+                                "--warnings lists ground warnings; --difficulties lists difficulty evidence for one boss or all bosses)";
 
     public static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web)
     {
@@ -21,13 +21,24 @@ internal static class BossAttacksCommand
         Converters = { new JsonStringEnumConverter(JsonNamingPolicy.CamelCase) },
     };
 
-    public static int Run(string packagesRoot, string? actionFile, string? cache, string? output, bool check = false, bool warnings = false)
+    public static int Run(string packagesRoot, string? actionFile, string? cache, string? output, bool check = false, bool warnings = false, bool difficulties = false)
     {
         cache ??= Path.Combine(Path.GetTempPath(), "Arkive", "boss-attacks");
         using var data = BossAttackGameData.Open(packagesRoot, cache);
         if (check) return Check(data);
         if (warnings) return Warnings(data, actionFile, output);
-        object result = actionFile is null ? data.Bosses() : BossAttackSet.Of(data.Attacks(actionFile));
+        if (difficulties)
+        {
+            var lines = new List<string> { "action file\tboss\tattack\ttitle\tmode\tevidence\tdetail" };
+            foreach (var boss in data.Bosses().Where(b => actionFile == null || b.ActionFile.Equals(actionFile, StringComparison.OrdinalIgnoreCase)))
+            foreach (var attack in data.Catalogue(boss.ActionFile))
+            foreach (var item in attack.Difficulties)
+                lines.Add(string.Join('\t', boss.ActionFile, boss.Name, attack.Id, attack.Title, item.Mode, item.Evidence, item.Detail));
+            if (output is null) foreach (var line in lines) Console.WriteLine(line);
+            else File.WriteAllLines(output, lines);
+            return 0;
+        }
+        object result = actionFile is null ? data.Bosses() : BossAttackSet.Of(data.Catalogue(actionFile));
         var text = JsonSerializer.Serialize(result, Json);
         if (output is null) Console.WriteLine(text);
         else File.WriteAllText(output, text);

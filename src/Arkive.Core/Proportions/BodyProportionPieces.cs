@@ -90,7 +90,7 @@ public static class BodyProportionSceneCombiner
 
     public sealed record CombinedPart(string ObjectName, string ModelUrl, int MaterialOffset, int MaterialCount);
 
-    public static CombinedScene Combine(IReadOnlyList<ModelViewerSceneResult> pieces, string cacheRoot)
+    public static CombinedScene Combine(IReadOnlyList<ModelViewerSceneResult> pieces, string cacheRoot, int summonStart = int.MaxValue)
     {
         if (pieces.Count == 0) throw new ArgumentException("No pieces to combine.", nameof(pieces));
         JsonObject? combined = null;
@@ -98,8 +98,14 @@ public static class BodyProportionSceneCombiner
         var textures = new JsonArray();
         var diagnostics = new JsonArray();
         var parts = new List<CombinedPart>();
+        var shared = new Dictionary<string, CombinedPart>(StringComparer.OrdinalIgnoreCase);
         foreach (var piece in pieces)
         {
+            if (parts.Count >= summonStart && shared.TryGetValue(piece.Directory, out var instance))
+            {
+                parts.Add(instance);
+                continue;
+            }
             var folder = Path.GetRelativePath(cacheRoot, piece.Directory).Replace('\\', '/');
             var node = JsonSerializer.SerializeToNode(piece.Scene, ModelViewerSceneService.JsonOptions)!.AsObject();
             Rebase(node, piece.Directory, folder);
@@ -123,9 +129,11 @@ public static class BodyProportionSceneCombiner
                     diagnostics.Add($"{piece.Scene.Object.ObjectName}: {text}");
             }
             parts.Add(new CombinedPart(piece.Scene.Object.ObjectName, (string?)node["modelUrl"] ?? "", offset, materials.Count - offset));
+            if (parts.Count > summonStart) shared[piece.Directory] = parts[^1];
             combined ??= node;
         }
         combined!["materials"] = materials;
+        if (summonStart < pieces.Count) combined["summonStart"] = summonStart;
         combined["textures"] = textures;
         combined["diagnostics"] = diagnostics;
         combined["parts"] = JsonSerializer.SerializeToNode(parts, ModelViewerSceneService.JsonOptions);

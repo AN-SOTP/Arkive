@@ -152,6 +152,8 @@ public sealed record ZoneSceneEnvironment(
     public float FogHeight { get; init; }
     public float CharacterIndirect { get; init; } = 1;
     public float CharacterContrast { get; init; } = 1;
+    public float CharacterShadowedIndirect { get; init; } = 1;
+    public float CharacterShadowedContrast { get; init; } = 1;
     public float[]? OppositeFogColour { get; init; }
     public float OppositeFogBrightness { get; init; } = 1;
     public float FogTerminatorAngle { get; init; } = 90;
@@ -164,7 +166,7 @@ public sealed record ZonePostProcess
 {
     public float ToneScale { get; init; } = 1;
     public float ToneRange { get; init; } = 4;
-    public float ToneToe { get; init; } = 1;
+    public float ToneToe { get; init; }
     public float BloomScale { get; init; } = 1;
     public float BloomThreshold { get; init; } = 1;
     public float BloomScreenBlendThreshold { get; init; } = 10;
@@ -214,7 +216,7 @@ public sealed record ZoneMapScene(
     public IReadOnlyList<ZoneSceneLight> Lights { get; init; } = [];
     public IReadOnlyList<ZoneAttractor> Attractors { get; init; } = [];
 
-    public const int CurrentVersion = 14;
+    public const int CurrentVersion = 17;
     public const string FileName = "scene.json";
     public const string DataFileName = "scene.bin";
 
@@ -248,10 +250,10 @@ public sealed partial class ZoneMapSceneBuilder(
 {
     // A mesh is drawn at its most detailed level with at most this many vertices (else its least detailed).
     private const int VertexBudget = 65_000;
-    private const int TextureSize = 512;
+    private const int TextureSize = 1024;
     private const int GroundTextureSize = 1024;
-    private const int GlowTextureSize = 256;
-    private const int NormalTextureSize = 256;
+    private const int GlowTextureSize = 512;
+    private const int NormalTextureSize = 512;
     // Baked light is soft: each lightmap is kept at most a quarter of its size across (64 pixels for the small ones,
     // which are most), packed into pages of this size.
     private const int LightmapPage = 2048;
@@ -698,7 +700,8 @@ public sealed partial class ZoneMapSceneBuilder(
     {
         var allocations = properties.Structs("weightmaplayerallocations", catalog.Names)
             .Select(item => (Layer: item.Text("layername"), Texture: item.Byte("weightmaptextureindex") ?? 0, Channel: item.Byte("weightmaptexturechannel") ?? 0))
-            .Where(item => item.Layer is not null && item.Channel is >= 0 and < 4).ToArray();
+            .Where(item => item.Layer is not null && !item.Layer.Equals("__datalayer__", StringComparison.OrdinalIgnoreCase)
+                && item.Channel is >= 0 and < 4).ToArray();
         var textures = properties.Objects("weightmaptextures");
         if (allocations.Length == 0 || textures.Length == 0) return ([], null);
         var pictures = new RgbaImage?[textures.Length];
@@ -874,7 +877,7 @@ public sealed partial class ZoneMapSceneBuilder(
     {
         ToneScale = settings.Float("scene_tonemapperscale") ?? 1,
         ToneRange = settings.Float("scene_tonemapperrange") ?? 4,
-        ToneToe = Math.Clamp(settings.Float("scene_tonemappertoefactor") ?? 1, 0, 1),
+        ToneToe = Math.Clamp(settings.Float("scene_tonemappertoefactor") ?? 0, 0, 1),
         BloomScale = settings.Find("benablebloom") != null && !settings.Bool("benablebloom") ? 0 : settings.Float("bloom_scale") ?? 1,
         BloomThreshold = settings.Float("bloom_threshold") ?? 1,
         BloomScreenBlendThreshold = settings.Float("bloom_screenblendthreshold") ?? 10,
@@ -914,13 +917,16 @@ public sealed partial class ZoneMapSceneBuilder(
             Array(settings.Vector("scene_shadows") ?? Vector3.Zero), Array(settings.Vector("scene_midtones") ?? Vector3.One),
             Array(settings.Vector("scene_highlights") ?? Vector3.One), settings.Float("scene_desaturation") ?? 0)
         {
-            Cubemap = cubemap,
-            CubemapAngle = data.Float("pbr_environmentcubemapangle") ?? 0,
+            Cubemap = cubemap ?? _world?.Cubemap,
+            CubemapAngle = data.Float("pbr_environmentcubemapangle") ??
+                (cubemap == null ? _world?.World.Float("pbrenvironmentcubemapangle") : null) ?? 0,
             PostProcess = ReadPostProcess(settings),
             FogBrightness = data.Float("ehf_lightinscatteringbrightness") ?? 1,
             FogHeight = (data.Float("ehf_fogheight") ?? _fog?.Float("fogheight") ?? 0) * .01f,
-            CharacterIndirect = Math.Clamp(data.Float("wle_characterlitindirectbrightness") ?? 1, 0, 16),
-            CharacterContrast = Math.Clamp(data.Float("wle_characterlitindirectcontrastfactor") ?? 1, 0, 4),
+            CharacterIndirect = Math.Clamp(data.Float("wle_characterlitindirectbrightness") ?? _world?.World.Float("characterlitindirectbrightness") ?? 1, 0, 16),
+            CharacterContrast = Math.Clamp(data.Float("wle_characterlitindirectcontrastfactor") ?? _world?.World.Float("characterlitindirectcontrastfactor") ?? 1, 0, 4),
+            CharacterShadowedIndirect = Math.Clamp(data.Float("wle_charactershadowedindirectbrightness") ?? _world?.World.Float("charactershadowedindirectbrightness") ?? 1, 0, 16),
+            CharacterShadowedContrast = Math.Clamp(data.Float("wle_charactershadowedindirectcontrastfactor") ?? _world?.World.Float("charactershadowedindirectcontrastfactor") ?? 1, 0, 4),
             OppositeFogColour = Colour(data, "ehf_oppositelightcolor") is { } opposite ? Array(opposite) : null,
             OppositeFogBrightness = data.Float("ehf_oppositelightbrightness") ?? 1,
             FogTerminatorAngle = data.Float("ehf_lightterminatorangle") ?? 90,
@@ -1037,6 +1043,8 @@ public sealed partial class ZoneMapSceneBuilder(
             FogHeight = (fog.Float("fogheight") ?? 0) * .01f,
             CharacterIndirect = Math.Clamp(world.Float("characterlitindirectbrightness") ?? 1, 0, 16),
             CharacterContrast = Math.Clamp(world.Float("characterlitindirectcontrastfactor") ?? 1, 0, 4),
+            CharacterShadowedIndirect = Math.Clamp(world.Float("charactershadowedindirectbrightness") ?? 1, 0, 16),
+            CharacterShadowedContrast = Math.Clamp(world.Float("charactershadowedindirectcontrastfactor") ?? 1, 0, 4),
             OppositeFogColour = Colour(fog, "oppositelightcolor") is { } opposite ? Array(opposite) : null,
             OppositeFogBrightness = fog.Float("oppositelightbrightness") ?? 1,
             FogTerminatorAngle = fog.Float("lightterminatorangle") ?? 90,
@@ -1221,6 +1229,10 @@ public sealed partial class ZoneMapSceneBuilder(
               Math.Max(0, glowStrength);
         var tiling = values.Scalars.TryGetValue("uv_tiling", out var uvTiling) && uvTiling > 0 ? uvTiling : 1;
         var normalKey = values.Textures.Where(pair => NormalParameter().IsMatch(pair.Key)).Select(pair => pair.Value).FirstOrDefault();
+        if (diffuse < 0 && glow < 0 && normalKey != null && !values.Chain.Any(parent => parent.EndsWith("_trn'", StringComparison.OrdinalIgnoreCase)) &&
+            PairedDiffuse(normalKey) is { } paired && indexed.TryGetValue(paired, out var match) &&
+            AssetTypes.IndexedKind(match.Asset.Kind, match.Asset.ClassName) == AssetKind.Texture)
+            diffuse = await TextureAsync(paired, directory, TextureSize, cancellationToken).ConfigureAwait(false);
         var normal = normalKey is null ? -1 : await TextureAsync(normalKey, directory, NormalTextureSize, cancellationToken).ConfigureAwait(false);
         var roughness = values.Scalars.TryGetValue("roughness_intensity", out var rough) ? Math.Clamp(rough * 0.75f, 0.25f, 1) : 0.85f;
         if (values.Scalars.TryGetValue("roughness_power", out var power) && power > 0) roughness = Math.Clamp(roughness * (0.6f + power), 0.25f, 1);
@@ -1281,6 +1293,13 @@ public sealed partial class ZoneMapSceneBuilder(
     }
 
     /// <summary>A texture a material names (by object name only): in the material's own package, else any package.</summary>
+    internal static string? PairedDiffuse(string normal)
+    {
+        var suffix = normal.LastIndexOf("_n_", StringComparison.OrdinalIgnoreCase);
+        if (normal.EndsWith("_n", StringComparison.OrdinalIgnoreCase)) suffix = normal.Length - 2;
+        return suffix > normal.LastIndexOf('.') ? normal[..(suffix + 1)] + "d" + normal[(suffix + 2)..] : null;
+    }
+
     private string? FindTexture(string materialPackage, string name)
     {
         var local = materialPackage + "." + name;

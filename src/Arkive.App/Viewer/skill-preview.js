@@ -2,6 +2,7 @@
 // describes it. Each stage plays its animation; each effect the skill starts appears at its time, follows its socket
 // (or bone) and takes the colour, size and other values the skill hands it.
 import * as THREE from 'three';
+import { projectileFrame, sampleProjectile, tracePath } from './boss-projectiles.js';
 import { ParticleEffect, EffectAssets, ueRotator as rotator } from './particle-sim.js';
 
 const escapeHtml = (text) => String(text ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
@@ -54,11 +55,20 @@ export function createSkillPreview(context) {
       external.on = true;
       external.time = Math.max(0, time);
     },
-    setGround(items, look) {
+    setGround(items, look, sample = 0, target = 0) {
       external.on = true;
+      if (sample !== (external.sample ?? 0) || target !== (external.target ?? 0)) {
+        external.sample = sample;
+        external.target = target;
+        if (player.playing) restart();
+      }
       settled = null;
       player.groundSource = items.map((item) => ({ ...item, look }));
       buildGround(player.groundSource);
+      updateGround(external.time);
+      requestRender();
+    },
+    refreshGround() {
       updateGround(external.time);
       requestRender();
     },
@@ -240,12 +250,13 @@ export function createSkillPreview(context) {
   // The object an effect follows: the named socket or bone, else the character itself, moved by the effect's own
   // offset, rotation and scale. Its scale also turns the effect's Unreal centimetres into the viewer's metres.
   function attachment(notify) {
-    const root = model();
+    const actor = notify.actor != null ? player.actors[notify.actor] : null;
+    const root = notify.actor != null ? actor?.root : model();
     if (!root) return null;
     let parent = root;
     const object = new THREE.Object3D();
     if (notify.projectile) {
-      const launch = notify.projectile;
+      const launch = sampleProjectile(notify.projectile, external.sample);
       const at = placedFrame(launch, launch.frame);
       const [sx, sy, sz] = notify.scale ?? [1, 1, 1];
       object.scale.set(sx * 0.01, sz * 0.01, sy * 0.01);
@@ -256,11 +267,35 @@ export function createSkillPreview(context) {
         object.position.add(new THREE.Vector3(offset[0], offset[2], offset[1]).applyQuaternion(object.quaternion).multiplyScalar(0.01));
       }
       if (notify.rotation) object.quaternion.multiply(rotator(notify.rotation, 360));
+      if (external.target && launch.traceAge != null && launch.speed > 0) {
+        const radians = launch.angle * Math.PI / 180;
+        const distance = launch.speed * launch.traceAge;
+        const origin = { x: launch.x - Math.cos(radians) * distance, y: launch.y - Math.sin(radians) * distance, angle: launch.angle };
+        const lifetime = launch.traceAge + notify.duration;
+        const path = tracePath(origin, launch.speed, lifetime, external.target);
+        if (path) {
+          const offset = object.position.clone().sub(new THREE.Vector3(at.x * .01, object.position.y, at.y * .01));
+          const rotation = object.quaternion.clone();
+          const axis = new THREE.Vector3(0, 1, 0);
+          const turn = new THREE.Quaternion();
+          const rotated = new THREE.Vector3();
+          object.userData.trace = {
+            duration: Math.max(0, path.duration - launch.traceAge),
+            move(age) {
+              const pose = placedFrame(projectileFrame(origin, { lifetime, path }, age + launch.traceAge), launch.frame);
+              turn.setFromAxisAngle(axis, (at.angle - pose.angle) * Math.PI / 180);
+              object.quaternion.copy(turn).multiply(rotation);
+              object.position.set(pose.x * .01, object.position.y, pose.y * .01).add(rotated.copy(offset).applyQuaternion(turn));
+            },
+          };
+          object.userData.trace.move(0);
+        }
+      }
       world.add(object);
       object.updateWorldMatrix(true, false);
       return object;
     }
-    const holder = notify.socket ? findSocket(notify.socket, notify.socketOccurrence) : null;
+    const holder = notify.socket ? actor ? actor.socket(notify.socket) : findSocket(notify.socket, notify.socketOccurrence) : null;
     if (holder) {
       parent = holder.bone;
       if (holder.socket) {
@@ -302,8 +337,17 @@ export function createSkillPreview(context) {
   async function start(data) {
     stop();
     const names = new Map(Object.keys(data.systems).map(name => [name.toLowerCase(), name]));
-    data = { ...data, stages: data.stages.map(stage => {
-      const notifies = [...(stage.notifies ?? []), ...(stage.projectiles ?? [])].map(notify => ({
+    const spawned = data.stages.map(() => []);
+    for (const [actor, summon] of (data.summons ?? []).entries()) {
+      let start = summon.start;
+      for (const stage of summon.stages) {
+        for (const effect of stage.effects ?? [])
+          spawned[summon.stage].push({ ...effect, actor, start: start + effect.start });
+        start += stage.duration;
+      }
+    }
+    data = { ...data, stages: data.stages.map((stage, index) => {
+      const notifies = [...(stage.notifies ?? []), ...(stage.projectiles ?? []), ...spawned[index]].map(notify => ({
         ...notify, system: names.get(notify.system?.toLowerCase()) ?? notify.system,
         projectile: notify.projectile ? { ...notify.projectile } : undefined,
       }));
@@ -377,7 +421,16 @@ export function createSkillPreview(context) {
       }
     }
     resolvePartVisibility(player.stages, player.weapons, poses, stances, data.equipment);
-    computeMotion();
+    placeModel(null);
+    const path = sequenceMotion(player.stages, player.clips);
+    player.motion = path.motion;
+    player.origin = path.origin;
+    player.actors = [];
+    for (const summon of data.summons ?? []) {
+      const actor = await loadActor(summon, data);
+      if (player.data !== data) return;
+      player.actors.push(actor);
+    }
     const launchFrames = new Map();
     for (const stage of player.stages) for (const { projectile } of stage.notifies) {
       if (!projectile) continue;
@@ -426,18 +479,17 @@ export function createSkillPreview(context) {
     root.quaternion.setFromAxisAngle(new THREE.Vector3(0, 1, 0), move?.yaw ?? 0);
   }
 
-  function computeMotion() {
+  function sequenceMotion(stages, clips) {
     const still = { position: new THREE.Vector3(), yaw: 0 };
-    player.motion = player.stages.map(() => still);
-    player.origin = null;
-    placeModel(null);
+    const motion = [];
+    let origin = null;
     let move = still;
     let leftAt = null;
-    for (const [index, stage] of player.stages.entries()) {
-      const clip = stage.anim ? player.clips.get(stage.anim) : null;
+    for (const stage of stages) {
+      const clip = stage.anim ? clips.get(stage.anim) : null;
       const bone = rootOf(clip);
       if (!clip || !bone) {
-        player.motion[index] = move;
+        motion.push(move);
         continue;
       }
       // The root bone's place in the world with the model at the origin.
@@ -447,11 +499,12 @@ export function createSkillPreview(context) {
         return bone.matrixWorld.clone();
       };
       const begins = rootAt(0);
-      player.origin ??= begins.clone();
+      origin ??= begins;
       if (leftAt) move = flat(leftAt.clone().multiply(begins.clone().invert()));
-      player.motion[index] = move;
+      motion.push(move);
       leftAt = flatMatrix(move).multiply(rootAt(stage.duration));
     }
+    return { motion, origin };
   }
 
   // Where the monster is and which way it faces at a time, from where it started: in game units (X forward, Y to its
@@ -526,7 +579,7 @@ export function createSkillPreview(context) {
     group.rotation.y = -placed.angle * Math.PI / 180;
     group.renderOrder = 2;
     group.visible = false;
-    return { group, fill, grow, lines, placed };
+    return { group, fill, grow, lines, at };
   }
 
   function placedFrame(item, at) {
@@ -556,7 +609,7 @@ export function createSkillPreview(context) {
     world.add(group);
     player.ground = { group, items: [] };
     for (const item of shapes) {
-      const made = groundMesh(item, bossFrame(item.time ?? 0));
+      const made = groundMesh(item, item.fixedWorld ? { x: 0, y: 0, angle: 0 } : bossFrame(item.time ?? 0));
       if (!made) continue;
       group.add(made.group);
       player.ground.items.push({ ...item, ...made });
@@ -589,10 +642,10 @@ export function createSkillPreview(context) {
         item.grow.scale.set(look.grow, 1, item.shape === 'rectangle' ? 1 : look.grow);
       }
       if (item.flight) {
-        const along = Math.max(0, Math.min(t - item.flight.from, item.flight.lifetime)) * item.flight.speed;
-        const radians = item.placed.angle * Math.PI / 180;
-        item.group.position.x = (item.placed.x + Math.cos(radians) * along) * 0.01;
-        item.group.position.z = (item.placed.y + Math.sin(radians) * along) * 0.01;
+        const pose = placedFrame(projectileFrame(item, item.flight, t - item.flight.from), item.at);
+        item.group.position.x = pose.x * .01;
+        item.group.position.z = pose.y * .01;
+        item.group.rotation.y = -pose.angle * Math.PI / 180;
       }
     }
   }
@@ -665,12 +718,81 @@ export function createSkillPreview(context) {
     placeModel(null);
     flash.w = 0;
     for (const weapon of player.weapons) weapon.root.visible = true;
+    for (const actor of player.actors ?? []) if (actor) actor.root.visible = false;
     for (const part of player.bodyParts) part.root.visible = true;
     animation.end();
     requestRender();
     render();
   }
 
+
+  async function loadActor(summon, data) {
+    const owner = model(), parent = player.stages[summon.stage];
+    if (!owner || !parent) return null;
+    let root = owner.children.find(c => c.userData.summonStart === summon.firstPart);
+    if (!root) {
+      const parts = owner.children.filter(c => c.userData.summonPart >= summon.firstPart &&
+        c.userData.summonPart < summon.firstPart + summon.partCount);
+      if (parts.length !== summon.partCount) return null;
+      root = new THREE.Group();
+      root.userData.attached = true;
+      root.userData.summonStart = summon.firstPart;
+      root.visible = false;
+      root.matrixAutoUpdate = false;
+      owner.add(root);
+      for (const part of parts) { part.visible = true; root.add(part); }
+    }
+    const clips = new Map();
+    for (const { anim } of summon.stages) {
+      if (!anim || clips.has(anim)) continue;
+      for (const source of summon.animations) {
+        const info = source.list.find(entry => entry.name.toLowerCase() === anim.toLowerCase());
+        if (!info) continue;
+        const clip = await animation.loadPart(source.baseUrl, source.bones, info, root);
+        if (player.data !== data) return null;
+        if (clip?.bones.some(Boolean)) { clips.set(anim, clip); break; }
+      }
+    }
+    if (!clips.size) return null;
+    const at = summon.fixedWorld ? summon : placedFrame(summon, bossFrame(parent.begins + summon.anchor));
+    const base = new THREE.Matrix4().makeRotationY(-at.angle * Math.PI / 180)
+      .setPosition(at.x * .01, ground?.() ?? 0, at.y * .01);
+    const scale = owner.scale.clone().multiplyScalar(summon.scale);
+    placeModel(null);
+    root.matrix.makeScale(summon.scale, summon.scale, summon.scale);
+    root.matrixWorldNeedsUpdate = true;
+    const { motion } = sequenceMotion(summon.stages, clips);
+    let end = parent.begins + summon.start;
+    const stages = summon.stages.map((stage, index) => {
+      const begins = end;
+      end += stage.duration;
+      const world = base.clone().multiply(flatMatrix(motion[index])).scale(scale);
+      return { ...stage, clip: clips.get(stage.anim), begins, end, world };
+    });
+    const bones = bonesIn(root, true);
+    function socket(name) {
+      const socket = summon.sockets?.find(s => s.name.toLowerCase() === name.toLowerCase());
+      const bone = bones.get((socket?.bone ?? name).toLowerCase());
+      return bone ? { bone, socket } : null;
+    }
+    return { root, stages, npc: summon.npc, socket };
+  }
+
+  function poseActors(time) {
+    if (!player.actors?.length) return;
+    const owner = model();
+    owner.updateWorldMatrix(true, false);
+    for (const actor of player.actors) {
+      if (!actor) continue;
+      const stage = actor.stages.find(s => time >= s.begins && time < s.end);
+      const local = stage ? time - stage.begins : 0;
+      actor.root.visible = !!stage?.clip && !stage.hidden?.some(h => local >= h.start && local < h.end);
+      // The native scene shares a model root, but a summon stays where the caster was when it appeared.
+      actor.root.matrix.copy(owner.matrixWorld).invert().multiply((stage ?? actor.stages.at(-1)).world);
+      actor.root.matrixWorldNeedsUpdate = true;
+      if (stage?.clip) animation.posePart(stage.clip, clipTime(stage, stage.clip, local));
+    }
+  }
 
   function poseWeapons(stage, local) {
     for (const part of player.bodyParts) part.root.visible = !hiddenPart(stage, local, part.partIndex);
@@ -748,6 +870,7 @@ export function createSkillPreview(context) {
       poseWeapons(stage, local);
       placeModel(player.motion?.[index]);
     }
+    poseActors(t);
     // Effects due in this stage (and any stage skipped over in a long frame).
     const current = stageAt(t);
     for (let s = 0; s <= current; s++) {
@@ -760,6 +883,8 @@ export function createSkillPreview(context) {
         const model = player.data.systems[notify.system];
         const anchor = model ? attachment(notify) : null;
         if (!model || !anchor) return;
+        const trace = anchor.userData.trace;
+        if (trace?.duration === 0) { anchor.removeFromParent(); return; }
         const effect = new ParticleEffect({ model, root: world, parent: anchor, assets, seed: 1 + s * 65537 + n,
           parameters: notify.parameters, ground: ground?.() ?? 0, surface: context.surface });
         const speed = notify.projectile?.speed;
@@ -767,17 +892,19 @@ export function createSkillPreview(context) {
         effect.useSimulation(external.programs?.[notify.system], moving, player.revision);
         // Look attachments are already running when the attack starts, even on a paused first frame.
         if (notify.appearance) effect.update(0.5);
-        const stopAt = notify.duration > 0 ? start + notify.duration : Infinity;
+        const stopAt = trace ? start + trace.duration : notify.duration > 0 ? start + notify.duration : Infinity;
         const skipped = Math.min(stopAt, t - dt) - start;
-        if (speed && skipped > 0) anchor.position.addScaledVector(anchor.userData.forward, speed * .01 * skipped);
-        player.effects.push({ effect, anchor, speed, stopAt, startedAt: start });
+        if (trace && skipped > 0) trace.move(skipped);
+        else if (speed && skipped > 0) anchor.position.addScaledVector(anchor.userData.forward, speed * .01 * skipped);
+        player.effects.push({ effect, anchor, speed, trace, stopAt, startedAt: start });
       });
     }
     for (const item of player.effects) {
       const elapsed = Math.min(dt, Math.max(0, t - item.startedAt));
       if (item.speed && item.effect.active) {
         const moving = Math.min(elapsed, Math.max(0, item.stopAt - t + elapsed));
-        item.anchor.position.addScaledVector(item.anchor.userData.forward, item.speed * 0.01 * moving);
+        if (item.trace) item.trace.move(Math.min(item.stopAt, t) - item.startedAt);
+        else item.anchor.position.addScaledVector(item.anchor.userData.forward, item.speed * 0.01 * moving);
       }
       if (item.effect.active && t >= item.stopAt) {
         const active = Math.max(0, item.stopAt - (t - elapsed));

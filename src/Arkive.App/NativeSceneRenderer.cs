@@ -61,7 +61,7 @@ public sealed partial class NativeParticleRenderer
                 float4 lights[64];
                 float4 sun;
                 float4 sunColour;
-                float4 zoneAmbient, zoneFog, zoneFogColour, oppositeFog, cue;
+                float4 zoneAmbient, zoneFog, zoneFogColour, oppositeFog, cue, platform;
             };
             struct Vertex {
                 float3 pos : POSITION;
@@ -125,6 +125,10 @@ public sealed partial class NativeParticleRenderer
                         lit += shadowDepth.SampleCmpLevelZero(shadowFilter,uv,p.z-bias,int2(x,y));
                 return lerp(lit/9,1,smoothstep(.90,1,edge));
             }
+            float3 fogColour(float3 ray) {
+                float toward = smoothstep(oppositeFog.w-.15,oppositeFog.w+.15,dot(ray,sun.xyz));
+                return lerp(oppositeFog.rgb,zoneFogColour.rgb,toward);
+            }
             // Three r160 PMREM: 256px faces, then smaller levels and six extra roughness bands.
             float3 radiance(Texture2D atlas, float3 d, float level) {
                 float3 a = abs(d);
@@ -142,7 +146,15 @@ public sealed partial class NativeParticleRenderer
                 }
                 float size = exp2(max(4,level));
                 float2 tile = float2(face,lower)*size + float2(48*max(0,4-level),1024-4*size);
-                return atlas.SampleLevel(filtered, (tile + 1 + (uv*.5+.5)*(size-2)) / float2(768,1024), 0).rgb;
+                float3 light = atlas.SampleLevel(filtered, (tile + 1 + (uv*.5+.5)*(size-2)) / float2(768,1024), 0).rgb;
+                // An unassigned arena uses the shared probe for light distribution, not its sunset colours.
+                if (zoneAmbient.w == 2) {
+                    float3 ambient = zoneAmbient.rgb*3.14159;
+                    float3 sky = lerp(max(ambient,fogColour(d)),ambient,saturate(d.y));
+                    float3 tint = sky/max(.001,max(sky.x,max(sky.y,sky.z)));
+                    return max(ambient,dot(light,float3(.2126,.7152,.0722))*tint);
+                }
+                return light;
             }
             float3 probe(Texture2D atlas, float3 dir, float r) {
                 float mip = r >= .8 ? 3-5*r : r >= .4 ? 5-7.5*r :
@@ -222,10 +234,6 @@ public sealed partial class NativeParticleRenderer
                 }
                 return sum;
             }
-            float3 fogColour(float3 ray) {
-                float toward = smoothstep(oppositeFog.w-.15,oppositeFog.w+.15,dot(ray,sun.xyz));
-                return lerp(oppositeFog.rgb,zoneFogColour.rgb,toward);
-            }
             float3 fogged(float3 lit, float3 world) {
                 float3 delta = world-eye.xyz;
                 float dist = max(.0001,length(delta));
@@ -253,7 +261,7 @@ public sealed partial class NativeParticleRenderer
                         float height = saturate(-v.y);
                         float3 skyLight = lerp(fogColour(-v),zoneAmbient.rgb*3.14159,sqrt(height));
                         float scatter = pow(saturate(dot(-v,sun.xyz)),16);
-                        float3 sky = any(horizon) ? horizon : skyLight;
+                        float3 sky = zoneAmbient.w == 1 && any(horizon) ? horizon : skyLight;
                         return float4(fogged(sky+sunColour.rgb*scatter*.025,eye.xyz-v*800),1);
                     }
                     if (sun.w == 1) c = probe(environment,-v,sunColour.w);
@@ -278,9 +286,12 @@ public sealed partial class NativeParticleRenderer
                 float3 lit = base;
                 if (viewport.w != 2) {
                     float3 ambient = radiance(environment,n,-2);
+                    float shadow = zoneAmbient.w > 0 && any(sunColour.rgb) ? visibility(pos,n) : 1;
                     if (zoneAmbient.w > 0) {
-                        float3 indirect = ambient+zoneAmbient.rgb*(.725+.275*n.y);
-                        ambient = max(0,lerp(zoneAmbient.rgb*.725,indirect,bg.w))*sunColour.w;
+                        float2 settings = lerp(platform.zw,float2(sunColour.w,bg.w),shadow);
+                        float3 sky = zoneAmbient.rgb*3.14159 + sunColour.rgb*.12;
+                        float3 indirect = ambient+sky*(.725+.275*n.y);
+                        ambient = max(0,lerp(sky*.725,indirect,settings.y))*settings.x;
                     }
                     if (viewport.w != 3) ambient += lerp(float3(.051,.051,.065),1,.5+.5*n.y)*1.2/3.14159;
                     float3 reflected = normalize(lerp(reflect(-v,n), n, r*r));
@@ -289,10 +300,7 @@ public sealed partial class NativeParticleRenderer
                     lit = base*(1-metal)*(1-fresnel)*ambient + particleLighting(pos,base,r,metal,n,v);
                     lit += probe(environment,reflected,r)*fresnel;
                     if (viewport.w == 1) lit += direct(base,r,metal,n,v,v)*2.6;
-                    else {
-                        float shadow = zoneAmbient.w > 0 && any(sunColour.rgb) ? visibility(pos,n) : 1;
-                        lit += direct(base,r,metal,n,v,sun.xyz)*sunColour.rgb*shadow;
-                    }
+                    else lit += direct(base,r,metal,n,v,sun.xyz)*sunColour.rgb*shadow;
                     if (zoneAmbient.w > 0) lit += mapLighting(pos,base,r,metal,n,v,6u);
                     if (viewport.w == 0) {
                         lit += direct(base,r,metal,n,v,float3(-4,1,2))*float3(.59,.65,.8);
@@ -356,6 +364,11 @@ public sealed partial class NativeParticleRenderer
 
         private void ReleaseSceneTargets()
         {
+            _floorTarget = null;
+            _floorDepth = null;
+            _arenaTargets = null;
+            _groundFxView = null;
+            _groundFxInput = null;
             foreach (var resource in _sceneTargets) resource.Dispose();
             _sceneTargets.Clear();
             _sceneView = null;
@@ -410,6 +423,14 @@ public sealed partial class NativeParticleRenderer
             _gbuffer = outputs;
             _inputs = inputs;
             _sceneTargets.Add(_sceneView = device.CreateRenderTargetView(_colour!));
+            if (arena is { FullMap: false })
+            {
+                using var floor = device.CreateTexture2D(Format.R32_Float, _width, _height, mipLevels: 1,
+                    bindFlags: BindFlags.RenderTarget | BindFlags.ShaderResource);
+                _sceneTargets.Add(_floorTarget = device.CreateRenderTargetView(floor));
+                _sceneTargets.Add(_floorDepth = device.CreateShaderResourceView(floor));
+                _arenaTargets = [_sceneView, _floorTarget];
+            }
             _sceneTargets.Add(_layerDepth = device.CreateTexture2D(Format.R32_Typeless, _width, _height, mipLevels: 1,
                 bindFlags: BindFlags.DepthStencil | BindFlags.ShaderResource));
             _sceneTargets.Add(_layerView = device.CreateDepthStencilView(_layerDepth,
@@ -646,7 +667,7 @@ public sealed partial class NativeParticleRenderer
             UpdateMap(ref _sky, light.Sky);
             if (_environment == null && scene.Poses.Length > 0 || light.Background == 2 && _sky == null)
                 throw new InvalidDataException("Missing native environment map.");
-            var values = new Vector4[82];
+            var values = new Vector4[83];
             var matrices = System.Runtime.InteropServices.MemoryMarshal.Cast<Vector4, Matrix4x4>(values.AsSpan(0, 8));
             matrices[0] = vp;
             matrices[1] = inverse;
@@ -686,6 +707,7 @@ public sealed partial class NativeParticleRenderer
             context.OMSetBlendState(null);
             ShadeScene(constants);
             if (arena != null) DrawArena(constants, vp);
+            if (_floorDepth != null) DrawGroundWarnings(scene, constants);
             var layers = _layers;
             layers.Clear();
             _forwardLayers.Clear();
@@ -754,7 +776,7 @@ public sealed partial class NativeParticleRenderer
             context.RSSetState(_raster);
             foreach (var overlay in scene.Overlays)
             {
-                if (overlay.Kind == 3 || overlay.Vertices.Length == 0) continue;
+                if (overlay.Kind is 3 or NativeOverlay.Ground || overlay.Vertices.Length == 0) continue;
                 context.PSSetShader(_paint);
                 context.OMSetBlendState(_alpha);
                 context.OMSetDepthStencilState(overlay.Kind == 4
@@ -950,7 +972,7 @@ public sealed partial class NativeParticleRenderer
                 var sampling = plan.Sampling?.GetValueOrDefault(name);
                 var texture = Texture(Uri.UnescapeDataString(path), sampling != null && TexturePropertyProbe.SamplesSrgb(sampling), true);
                 if (texture == null) throw new InvalidDataException($"Missing texture for {material.Info.Name}.");
-                var desc = SamplerDescription.LinearWrap;
+                var desc = SamplerDescription.AnisotropicWrap;
                 desc.AddressU = Address(sampling?.AddressX);
                 desc.AddressV = Address(sampling?.AddressY);
                 if (!_samplers.TryGetValue(desc, out var sampler)) _samplers[desc] = sampler = device.CreateSamplerState(desc);

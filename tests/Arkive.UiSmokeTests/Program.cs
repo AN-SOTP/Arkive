@@ -41,6 +41,8 @@ internal static class Program
                     await ReleaseScreenshotCapture.RunAsync(shots);
                 else if (args is ["--extraction", ..])
                     await ExtractionWindowChecks.VerifyAsync(root);
+                else if (args is ["--music", ..])
+                    await MusicChecks.VerifyAsync(root, args.ElementAtOrDefault(1));
                 else if (args is ["--sounds", ..])
                     await SoundFavouriteChecks.VerifyAsync(root, args.ElementAtOrDefault(1));
                 else if (args is ["--fonts", ..])
@@ -81,6 +83,12 @@ internal static class Program
 
     private static async Task RunAsync(string root, string? screenshotDirectory)
     {
+        var first = new SessionLog();
+        first.Write("First session");
+        var second = new SessionLog();
+        second.Write("Second session");
+        Check(first.FilePath != second.FilePath && File.ReadAllText(first.FilePath).Contains("First session") &&
+              !File.ReadAllText(first.FilePath).Contains("Second session"), "Starting another session overwrote an earlier log.");
         CreateLibraryFixture(root);
         var window = CreateWindow(root);
         await ReadyCheckedChecks.VerifyFirstLaunchAsync(window);
@@ -101,8 +109,8 @@ internal static class Program
         WorkspaceChecks.Open(window, "Mods");
         window.UpdateLayout();
         Check(tabs.Items.OfType<TabItem>().Where(tab => tab.Visibility == Visibility.Visible)
-                .Select(tab => tab.Header.ToString()).SequenceEqual(["Asset Library", "Create Mod", "Edit Mods", "Simple Upscale", "Outfit Swap", "Sounds", "Login Screen", "Fonts", "Language", "Tweaks", "Boss Attacks", "Mods"]),
-            "The main navigation should expose Asset library, Create mod, Edit mods, Simple upscale, Outfit swap, Sounds, Login screen, Fonts, Language, Tweaks, Boss attacks, and Mods.");
+                .Select(tab => tab.Header.ToString()).SequenceEqual(["Asset Library", "Create Mod", "Edit Mods", "Simple Upscale", "Outfit Swap", "Sounds", "Login Screen", "Fonts", "Language", "Tweaks", "Boss Attacks", "Mods", "Music"]),
+            "The main navigation should expose Asset library, Create mod, Edit mods, Simple upscale, Outfit swap, Sounds, Login screen, Fonts, Language, Tweaks, Boss attacks, Mods and Music.");
         Check(tabs.SelectedItem == Control<TabItem>(window, "ModifiedUpksTab"), "Mods was not the initial destination.");
         var kinds = Control<ComboBox>(window, "WorkshopKindComboBox").Items.OfType<ComboBoxItem>()
             .Select(item => $"{item.Content}={item.Tag}").ToArray();

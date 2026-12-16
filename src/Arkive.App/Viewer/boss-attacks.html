@@ -25,6 +25,27 @@
       <option value="modes">Warned only in some game modes</option>
       <option value="full">Every hit warned</option>
     </select>
+    <div id="difficultyFilters" hidden>
+      <select id="difficultyFilter" aria-label="Difficulty references" title="Find difficulty references in the game data. These do not determine which attacks a raid can use.">
+        <option value="">All difficulties</option>
+        <option>Normal</option>
+        <option>Hard</option>
+        <option value="Hell">Hell (legacy)</option>
+        <option>Nightmare</option>
+        <option>Extreme</option>
+        <option>Extreme Normal</option>
+        <option>Extreme Hard</option>
+        <option value="unknown">Unclassified</option>
+      </select>
+      <select id="evidenceFilter" aria-label="Difficulty evidence">
+        <option value="">All evidence</option>
+        <option value="exclusive">Named exclusive</option>
+        <option value="label">Mode in name</option>
+        <option value="variant">Effect change</option>
+        <option value="rule">Skill override</option>
+        <option value="candidate">Unverified</option>
+      </select>
+    </div>
     <div id="attackList" class="list" role="listbox" aria-label="Attacks"></div>
   </aside>
   <div id="splitSide" class="split along" title="Drag to resize the lists"></div>
@@ -40,6 +61,7 @@
           <button id="view3dButton" title="The boss playing the attack, with its effects and the same hit areas and warnings on the ground. Drag to turn, right-drag to move, wheel to zoom.">3D view</button>
         </span>
         <button id="vfxButton" hidden aria-expanded="false" aria-controls="vfxPanel">Inspect VFX</button>
+        <button id="fitAttack" hidden disabled title="Centre the 3D camera on this attack and its hit areas">Fit attack</button>
         <button id="lightingButton" hidden aria-expanded="false" disabled>Lighting</button>
         <button id="arenaButton" hidden aria-pressed="false" disabled title="Preview the recorded spawn and map lighting in Direct3D. First load builds the zone.">Arena</button>
         <select id="arenaLocation" hidden aria-label="Recorded boss location"></select>
@@ -80,6 +102,7 @@
       <div id="viewStatus" hidden><span id="viewStatusText"></span><progress id="viewProgress" max="1"></progress></div>
       <div id="mapNote"></div>
       <div id="legend">
+        <span id="summonKey" hidden><i class="sw summon"></i>Summon</span>
         <span><i class="sw hit"></i>Hit</span><span><i class="sw warn"></i>Warning</span><span><i class="sw guard"></i>Just Guard</span><span><i class="sw counter"></i>Counter</span><span><i class="sw proj"></i>Projectile</span>
         <span><i class="sw other"></i>Other effect</span><span><i class="sw target"></i>Placed on a target</span>
       </div>

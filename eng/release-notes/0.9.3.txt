@@ -1,0 +1,35 @@
+Arkive 0.9.3 adds a soundtrack library and persistent player, brings independently spawned actors into Boss Attacks, and improves how Direct3D 11 draws models, arenas and ground effects.
+
+### Explore → Music
+
+- Browse Jukebox tracks, raid and dungeon music, login themes and other recordings. Search by title, area, boss, event or source ID. The catalogue loads in the background, stays available between visits and can be refreshed after a game update.
+- Compare versions and related recordings. Identical arrangements share a row; **Game events** lists their original names and purposes. Jukebox and Music Box titles use game records and verified audio matches. Similarity alone is labelled as an estimate.
+- Choose an encounter and gate, then queue a suggested listening order. Denouement Gate 2 has a separate hidden route. Add individual tracks, queue visible results, play next, reorder, shuffle or favourite a particular version. Queues and favourites survive a restart.
+- Keep listening while using other pages. Click the playing title to return, drag the waveform to seek, hover over segment and loop markers, or mark **A** and **B** to repeat a passage.
+- Play an intro followed by its loop, repeat a full sequence or inspect individual clips. **Join queued cues** prepares the next recording. Switch phases at the next supported exit, crossfade immediately or resume a timed playlist during the same session.
+- Export a selected recording as tagged WAV or FLAC with a loop count and ending. Listening and exporting do not change game files. Gate order is estimated; interactive mixes and unsupported transitions can differ from the game.
+
+### Sounds and interface
+
+- Sounds and Music share a background catalogue load. Search recognises more Western aliases, computes clip lengths as needed and keeps the latest pending search. The Music filter can list tracks without a search term.
+- Sound replacement checks backups before writing, preserves a conflicting backup and verifies the result. Fitting a replacement to its new length now accounts for shared placements and linked intros. The confirmation lists shared uses.
+- Updated Explore icons, context menus and slider grips. Menus without icons no longer reserve an empty column. Fixed a startup error where simultaneous sessions could overwrite or lock the same log.
+
+### Boss Attacks
+
+- Filter by Normal, Hard, legacy Hell, Nightmare, Extreme Normal or Extreme Hard. Evidence badges distinguish an explicitly named exclusive from a mode label, effect change, skill override or unverified candidate. These filters are separate from the warning display. Export the catalogue with `arkive boss-attacks "<Packages-directory>" --difficulties --out difficulties.tsv`.
+- Summoned actors can now appear alongside the boss with their own models, materials, animation, visibility and effects. Examples include Prokel’s Shadow with Brelshaza and Mordum’s red and blue hammers. Spawn events include delayed summons from stationary projectiles and matching fixed arena points.
+- Teal markers indicate known spawn locations, not damage. Use **Summon** to inspect a linked actor and return to the original path and time. For six related Aegir actions, **Example overlay** lets you preview the giant’s action alongside him. Its timing and placement are illustrative and it is off by default.
+- Projectile previews use per-shot offsets, turns and stationary rotations. Compare repeatable example spreads or try a stationary target for supported homing shots. The map, effects and moving areas update together. The event list distinguishes unknown placement and possible follow-ups.
+- Corrected paths that could flow into the next variant and improved Counter and Just Guard branch selection. Switching attacks on the same boss keeps the camera. **Fit attack** reframes the selected pattern and known spawn points.
+
+### Direct3D 11 and arenas
+
+- Ground warnings and supported flat effects follow visible arena surfaces, reducing flicker and clipping. Studio previews retain the flat grid.
+- Improved character lighting, shadowed areas, reflections and directional fog. Corrected excessive brightness on surfaces receiving both local and global directional light.
+- Improved distant model detail and close-up clipping. Live 3D previews can supersample when resolution allows. Increased particle, beam and detailed mesh capacity, with separate texture allowances.
+- Moved more arena preparation, catalogue processing and scene setup off the UI thread. Reduced progress updates during large loads and reused work when switching difficulty filters.
+
+These are offline previews. Server-selected positions, target movement, follow-up AI and encounter timing are not replayed. Where the client does not establish an actor’s position or action, Arkive may show only a timeline event or marker.
+
+**Downloads:** use `Arkive-Setup-0.9.3-win-x64.exe` to install or update. The matching `.sha256` file is provided for verification.

@@ -38,10 +38,14 @@ public sealed class NativePlayback : IDisposable
 
     public NativePlayback(CoreWebView2 page, ParticleEditorAssets assets, ShaderCacheIndex? index, string textureRoot, int session,
         NativeSceneSource? scene = null, NativeArena? arena = null)
+        : this(page, assets, index, textureRoot, session, scene, arena, new NativeCascade(assets, scene)) { }
+
+    internal NativePlayback(CoreWebView2 page, ParticleEditorAssets assets, ShaderCacheIndex? index, string textureRoot, int session,
+        NativeSceneSource? scene, NativeArena? arena, NativeCascade cascade)
     {
         _scene = scene;
         _arena = arena;
-        _cascade = new(assets, scene);
+        _cascade = cascade;
         (_page, _assets, _index, _textureRoot, Session) = (page, assets, index, textureRoot, session);
         _shared = page.Environment.CreateSharedBuffer(2 * Capacity);
         try

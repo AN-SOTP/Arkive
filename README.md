@@ -14,7 +14,7 @@ Arkive operates on files **while the game, launcher and anti-cheat are closed**.
 
 ## Screenshots
 
-The library and mod examples use fictional data. The 3D viewers, maps and login screens use a local game installation. The outfit photos show a custom mod in game. These are examples, not downloadable mods.
+The asset library and mod examples use fictional data. The 3D viewers, maps, [Music](#music), [Sounds](#sounds) and login screens use a local game installation. The outfit photos show a custom mod in game. These are examples, not downloadable mods.
 
 ### Asset Library
 
@@ -250,11 +250,153 @@ Ctrl-click toggles rows, Shift-click selects a range and Ctrl+A selects every ro
 
 **Interface movies** (the game's HUD and menu movies) are a mod type too, and interface names are searchable, so "health bar" finds the picture that draws it. In Edit Mods, **Edit colours** recolours a texture whole or one named part of an interface atlas at a time.
 
+### Music
+
+Open **Explore → Music** for the soundtrack. On the first visit, Arkive checks the sound index, reads the sound banks and looks up English Jukebox titles in the background. You can switch pages while it loads. Returning to Music reuses the loaded catalogue. Use **Refresh** after a game update. If the titles are unavailable, you can still browse the audio events.
+
+![Music in Explore showing Thaemine Gate 4, the selected battle recording, its two game events and the waveform player](docs/screenshots/music.png)
+
+* Search by title, album, boss, area, event name or source ID. Choose **Jukebox** to compare 2D and 3D versions. **Favourite** saves the selected version. **Favourites only** narrows the current search, collection and album to starred entries. **Compare** looks for closely matching recordings with similar durations. A waveform match is a suggestion. A shared source means the events actually use the same clip.
+* Choose **Raids** or **Abyssal Dungeons**, then an activity. A gate selector appears for multi-gate encounters. Select a recording and use **Game events** to inspect its different playback purposes and original names. **+ Queue gate** appends the estimated route and **Play queue** starts it. **Join queued cues** prepares the next recording and lets the current sequence finish. Denouement Gate 2 offers a hidden route. **+ Queue visible** includes each visible recording once. See [raid music and gate order](#raid-music-and-gate-order).
+* Hover over waveform lines and the label under the waveform to identify segment changes, loop passes, the playhead and scheduled switches.
+* To change raid phase, play one cue and select another. Choose **At next exit** or **Crossfade now** in the details panel. The bar above the player shows the destination and time remaining. **Resume at** lets you return to a timed playlist you left earlier.
+* Right-click a track to play it next, queue it, favourite the selected version, compare recordings, inspect the event or export audio. Right-click a queue item or related recording to show it in the library. The queue and favourites are saved with your settings.
+* A coloured symbol marks the current recording even while you browse another row. Return to Music to see its selected version. If filters hide it, use **Show playing track** to clear them.
+* Double-click a track or press Enter to play. The player stays available across pages. Drag the waveform to seek, use **A** and **B** to repeat a passage and **×** to clear it. Repeat one track, the queue or just the loop. Choose **Intro + loop** to hear supported intros and loops. **Full cycle** repeats every segment in the specified order. A **cue timing only** label indicates that the in-game mix may differ. Select individual clips for alternative takes and interactive music.
+* **Export** renders the selected version as a tagged WAV or FLAC. Choose a loop count and an ending. Volume and A–B practice points only affect listening. **Inspect** opens the original sound controls. Listening and exporting do not replace game audio.
+
+#### Music player
+
+![The persistent music player with previous, play, next, waveform, A–B, shuffle, repeat and volume controls](docs/screenshots/music-player.png)
+
+The player stays at the bottom of Arkive when you switch workspaces. Click the track title to return to its entry. The vertical line in the waveform marks the start of the next segment or loop. Hover over a marker to see its exact time.
+
+#### Raid music and gate order
+
+In **Explore → Music**, choose **Raids** or **Abyssal Dungeons** and pick an activity. The **Gates** selector appears beside the activity for encounters with multiple checkpoints. You can filter by stage or search for a boss, event name or source ID.
+
+##### One recording, multiple uses
+
+A row represents one playback arrangement. **Game events** in the details panel lists where that recording is used. Selecting an event updates its purpose, original name, versions and inspection target. Search, stage and activity filters match the individual uses. When several match, Arkive favours ordinary battle and ready cues over skips and setup events. Saved queues and favourites retain the original event and version keys.
+
+For example, **Stairs of Worship · Skip** starts playlist 28611325 after a cutscene skip. **Abyss Lord Kazeros · Ready** resumes it while the group prepares. Both play source 998009821 with the same timing. They share a row. The two game events still have different actions, and the resume action has no directly editable clip.
+
+The comparison checks source identity, order, trims, segment boundaries, repetition counts and the loop start. Where different IDs have matching timing, size and audio formats, Arkive checks the full WEM data with SHA-256 before grouping. If a read fails, the sources stay separate. Different mixes, cuts and intro arrangements can share a song title and still have their own rows.
+
+##### Activity guide
+
+* **Abyss Raid · Argos** has three phases in the Temple of Reconstructed Memory. Gate 3 puts the introduction before the main phase, despite its higher event number. Choose a weather cue manually for an alternative. The default queue avoids playing every weather change.
+* **Epic Raid · Behemoth** uses Neglected Ancient Ruin and Behemoth's Hideout. Their loading events are `DesertedAR` and `BeheN` in the mode bank.
+* **Legion Raid · Thaemine** has four gates. Valtan and Vykas have two current gates. Kakul-Saydon and Akkan have three. Brelshaza has four. The older Vykas and Brelshaza encounters are accessible separately.
+* **Abyssal Dungeons** includes Kayangel, Ivory Tower of Chaos, Horizon Cathedral and the earlier dungeons. Dungeons with their own entrance and no internal checkpoints are listed separately. The retired Firehorn fight is in the Ivory Tower legacy album.
+
+##### Where the titles come from
+
+The Jukebox links its own events to English titles through `TownMusic.PlayMusic` and `TownMusic.MusicName`. Choose **Other → Music Box of Memories** for an additional set of directly named recordings. Arkive matches the sound bank and event in `CumulativePointMusic.AkEvent`, checks the prop ID and classification in `Prop`, then reads `CommonActionDesc` in `GameMsg_English`. Only explicit playback prompts supply a title. For example, interaction 680000 identifies `BGM_Memories_MBProp_AnotherSalvation` as **Second Salvation**. If the lookup fails, the original event name is still available.
+
+Arkive checks all music sources for a shared Jukebox source ID or identical WEM content. If a whole clip has one unambiguous match, the title can appear in the list. The details panel identifies a match inside a longer arrangement by source ID. Search still finds the original event names and source IDs. Zone, boss and scene labels describe where a cue is used. They are separate from soundtrack titles.
+
+The December 2026 review covered 994 table databases, 255 Jukebox entries and 3,844 other music entries. It found 11 explicit Music Box prompts. There was no general event-to-song table for the rest of the catalogue. Of 115 candidate source pairs with the same channel count, rate and sample count, two had identical WEM data.
+
+| Jukebox title | Jukebox source | Other source | What the match establishes |
+| --- | --- | --- | --- |
+| Dear Friends (#4010) | 351022808 | 83430391 | The alternate playback events use the same recording. |
+| Apocalypse Poem (#5026) | 261732192 | 797240252 | This source plays inside longer Thaemine arrangements. The title applies only to this part. |
+
+The opening of Thaemine Gate 4 event `bgm_valhatrond_ed_04_m06_prop_startfinalkamen` and **Thaemine, Conqueror of Stars** (#5027) have the same length and very similar musical content. Their WEM data and decoded samples differ. No direct title link was found, so Arkive keeps the encounter label. Audio similarity, event numbering, timing and names alone cannot establish a soundtrack title.
+
+##### Play a gate in order
+
+1. Choose the encounter and gate. For **Kazeros Raid · Denouement · Final Day**, choose **Gate 2** for the normal ending or **Gate 2 + hidden** for the alternate route.
+2. Select a cue and choose **+ Queue gate** or **+ Queue hidden route**. This appends the gate to your existing queue, turns off shuffle and single-track repeat, and applies **Loop plays** to looping recordings. The gate uses the album and route, even when search, stage or favourites filters hide some of the music.
+3. Choose **Play queue** to start from the top or double-click the first new entry to start the gate. Move or remove cues to customise the order.
+
+With **Join queued cues** enabled, Arkive prepares the next raid or dungeon recording during the last 20 seconds of the current one. It plays every segment and requested loop pass before joining on the same audio device. You can still choose a manual switch. A–B, **One** and **Loop part** hold the current track. If the next recording loads too late or needs another channel layout, regular queue playback takes over and a gap is possible.
+
+Gate queues estimate a listening order. They omit setup events, skips, known alternatives and consecutive duplicates. Where a transition already includes the next phase's loop, it plays once as a single arrangement. **+ Queue visible** adds each visible recording once in list order.
+
+##### Read the waveform
+
+Hover over a line to see its timestamp and meaning. A segment boundary can be inside a single loop pass. The intro marker separates the one-time opening from the repeating section. Later loop markers count whole passes. A and B enclose your repeat selection. A scheduled switch has its own destination marker. The moving line shows the current position. Hover over **Track**, **Intro**, **Loop**, **Outro** or the A–B readout below the waveform for details.
+
+##### Switch phase during playback
+
+1. Play a raid or dungeon recording, then single-click another encounter entry or select another clip. Double-clicking still starts fresh playback.
+2. In **Raid phase**, choose **At next exit** for a switch at the next segment exit after the destination is ready. A plain clip offers **At track end**. You can also right-click a raid track, queue item or related recording to schedule this switch.
+3. Choose **Crossfade now** to blend over one second instead. This can be shorter near the end of a recording. While waiting for an exit, use **Crossfade now** or **Cancel** in the bar above the player. Once the transition becomes audible, let it finish.
+
+Pause holds the transition. Seeking cancels a pending switch. Clear an A–B loop before scheduling a new phase. The selected repeat mode carries over. For an extended listen, set **Loop part** so the current phase can continue while you decide when to switch.
+
+When you return to a timed playlist you left earlier in this listening session, **Resume at** offers its saved position. Arkive preselects this when the event explicitly resumes that playlist without a corresponding stop. You can always choose to start at its entry. Closing the player or starting a fresh track clears these positions.
+
+The destination is decoded before the switch and rendered at the current device rate. The player mixes the incoming lead-in and outgoing tail where the cue markers provide them. When a recording has an exposed edge, a four-millisecond taper reduces clicks without changing the cue time. When a lead-in or tail would overload the output, the player reduces gain equally on both channels and smoothly restores it. The last recording can ring out after the exit marker. Exports save the selected recording individually. You can listen with the game closed.
+
+##### Try Thaemine, Gate 4
+
+* Search for `bgm_valhatrond_ed_04_m02_ready`. The event resumes playlist 525582070. One pass plays source 75526553 five times, 902093467 once, then 75526553 five times. **Loop plays** repeats the whole cycle.
+* The battle event `bgm_valhatrond_ed_04_m04_battle_kamen` resumes 26609474 and prepares 525582070 in a paused state. Its first version plays the resumed intro and loop. The other playlist is still available in the version list.
+* Search for `valhatrond_ed_04` and select **Multi-playlist** to see the event that prepares four playlists. Right-click a related recording to open it or add it to the queue.
+
+##### Where the timing comes from
+
+For a continuous playlist, Arkive follows the bank's segment order, repeat counts, entry and exit cues, trim and clip positions. An indefinitely repeating final segment leaves the intro outside the loop. When a repeating parent contains only finite segments, the cycle includes all of them. The player, seeking, waveform, WAV and FLAC export use the same sample timeline.
+
+A **cue timing only** preview preserves the sequence but can omit a custom fade or overlap. Random choices, ambiguous layers, unsupported jumps and bridges stay available as clips. For events involving several playlists, Arkive links other events by the exact playlist ID. A shared source or similar audio alone cannot establish a phase change.
+
+##### What the local banks establish
+
+Arkive follows play, pause, stop, resume and mute actions when they identify a single audible playlist with supported timing. These are listening previews. A resume action alone cannot identify a particular clip for replacement. Counts and mappings may change after a game update.
+
+###### Kazeros and the Death maps
+
+The local level minimaps name zones 37541–37546 `LV_KUR_DEATH_ED_01_PS` through `06_PS`. The order in `ZoneBase`, checkpoints in `ZoneEpicGate`, boss names in `ZoneEpicGateCheckPointRewardDisplay` and English `GameMsg` text give the following grouping.
+
+| Event prefix | Album and gate | Boss or area |
+| --- | --- | --- |
+| `death_01` | Act 4 · Fortress of Destruction, Gate 1 | Covetous Master Echidna |
+| `death_02` | Act 4, Gate 2 | Armoche, Sentinel of the Abyss |
+| `death_03` | Denouement · Final Day, Gate 1 | Abyss Lord Kazeros |
+| `death_04` | Denouement, Gate 2 | Archdemon Kazeros |
+| `death_05` | Gate 2 hidden route | Land of Death and Order |
+| `death_06` | Gate 2 ending | Collapsed Diaspero |
+
+Cue numbers restart on each map. Arkive sorts by gate and map before the cue number. The normal and hidden exits use separate `04_m11` and `04_m12` events. Both listening routes end with `06_m01_scene_fallingcastle`. The field music after that scene remains available separately. The last Denouement replay record, 3755113 in zone 37546, is **Diaspero Collapses**. Arkive infers the event match from the map, replay order and name. Scene descriptions and phase names are listening labels. They do not establish official soundtrack titles or the exact time a game mechanic triggers music.
+
+###### Other shared maps
+
+Akkan gates 2 and 3 share zone 37072. Brelshaza gates 2 and 3 share zone 37092. Arkive uses the named approach and ready events to estimate the boundaries. The old Brelshaza gate 2 and 5 cues have a separate **Legacy** album to keep them out of the current four-gate order. Other gate numbers may come from the event name alone.
+
+###### Final Act locations
+
+The `LoadingSound` field in `ZoneBase` links events to maps. English area names and the order of the available scene replays give the browsing order. Where the replay list has no title, the label describes the music event.
+
+| Prefix | Zone | Area |
+| --- | --- | --- |
+| `ContLand_D` | 12042 | Contaminated Land |
+| `TrisionF_D` | 12043 | Trixion |
+| `CastleAbs_D` | 12044 | Abyssal Fortress |
+| `FateChamber_D` | 12045 | Contract Chamber |
+| `ConDeath_1end` | 12046 | Diaspero Territory |
+| `Trix_1end` | 12047 | Trixion |
+| `RealmByndGt_1end` | 12048 | The World Beyond the Rift |
+| `CradleOdr_1end` | 12049 | Cradle of Order |
+| `ColFaterania_1end` | 12050 | Collapsing Petrania |
+| `CereVictory_1end` | 11628 | Allied Forces Site of Triumph |
+| `BVictorySite_1end` | 11614 | Velyonar Site of Triumph |
+
+Quest 4500433 starts at the Allied Forces Site of Triumph and its English objectives concern the war memorials. Velyonar has the events `gloriousending` and `newbeginning`. These support an ending sequence. The local tables checked do not identify an exact quest trigger for those two events, so their position after the memorial is an estimate.
+
+###### Cradle of Order
+
+In the local English GameMsg table, the keys `tip.name.floor_lv_kur_cradleodr_1end_d_ps_1` and `tip.name.floor_lv_kur_cradleodr_1end_d_ps_-3` match the Cradle of Order zone and End of the Abyss area in entries `tip.name.zonebase_12049` and `tip.name.area_12049_04`. You can search for either name. These labels identify the level. They do not prove which quest or floor triggers every cue, so the matching events remain under their Final Act sound bank.
+
 ### Sounds
+
+![Sounds in Explore showing Kazeros search results, lengths, clip counts and the Listen and replace and Export Set controls](docs/screenshots/sounds.png)
 
 Open **Explore → Sounds** (**Customise → Sounds** in 0.9.0) to play the game's sound effects, voices and music and replace clips with your own audio. Search by a sound's name: the names are the developers' own (bgm for music, vox for voices, Korean boss names such as kazeroth for Kazeros; some bosses are translated for you). Right-click a sound and choose **Add to Favourites** to mark it, and switch on **Favourites Only** to list just your favourites.
 
-**Listen and replace** (or a double-click) opens the sound's clips with playback controls. **Replace with audio file** takes a .wav, .mp3, .ogg, .flac, .m4a or .wma file and writes it into the game's audio files (close Lost Ark first). For music, **Fit sound bank to new length** (on by default) changes the song's timing in the sound bank so a longer or shorter file plays through and loops; without it, a longer file is cut with a fade and a shorter one ends in silence. **Restore original** and **Restore all sounds** put the game's audio back byte for byte. A game update or a Steam file check puts the originals back; the clip then says so.
+**Listen and replace** (or a double-click) opens the sound's clips with playback controls. **Replace with audio file** takes a .wav, .mp3, .ogg, .flac, .m4a or .wma file and writes it into the game's audio files (close Lost Ark first). For music, **Fit sound bank to new length** (on by default) changes the song's timing in the sound bank so a longer or shorter file plays through and loops; without it, a longer file is cut with a fade and a shorter one ends in silence. **Restore original** and **Restore all sounds** put the game's audio back byte for byte. Arkive checks each loose-file backup against the current original before writing. If the backup differs, Arkive preserves it and stops. Fitting updates every eligible placement of the clip, including linked intros. The confirmation lists shared uses.
 
 ### Login Screen
 
@@ -299,7 +441,17 @@ Model screenshots with transparency and colour, surface and lit texture exports 
 
 Filter the attack list by **Just Guard warnings** or **Counter windows**. You can also search for **Just Guard** or **Counter**. Click the yellow **Just Guard** or blue **Counter** badge to open a path that includes that cue. If an attack has both, they can occur on different branches. Use **Variant** above the timeline to compare versions. The numbers follow file order, not difficulty. A Just Guard warning shows how long the decal lasts, not the exact input window.
 
-The 3D preview follows the model’s animation sets, equipment switches and timed part visibility where the action data provides them. Scrub across a switch to see the change. Some raid mechanics run on separate actors or depend on encounter state, so an attack can show a warning or hit without the corresponding summoned model or effect.
+Use **All difficulties** to find Normal, Hard, legacy Hell, Nightmare and Extreme references. **Extreme** includes both Extreme Normal and Extreme Hard. Narrow the results with **All evidence** and hover a badge for its source. **Named exclusive** means the original action name explicitly says so. A mode in a name, a changed effect (Δ) or a skill override (rule) does not establish exclusivity. A question mark marks an unverified candidate. **Unclassified** means there is no matching evidence, not that the attack is shared. These filters leave the preview and its separate warning controls unchanged.
+
+To export the catalogue as a tab-separated file, run `arkive boss-attacks "<Packages-directory>" --difficulties --out difficulties.tsv`. Add `--class MN_KZAN_00` for Mordum alone. The export lists matches in the installed client, including legacy records. It is not a list of currently playable raids.
+
+**Projectile angles.** Each missile uses its own launch offset and the turn recorded in the action. For shots with a random-angle setting, the path bar offers **Base angles** and three repeatable **Example spread** previews. The examples treat the setting as a uniform arc centred on the base heading. They illustrate possible variation, not a recording of the server's roll. The event list shows the angle setting and flags target or server placement. Changing the example keeps the current time and updates the 2D map, 3D effects and moving hit areas together.
+
+The 3D preview follows the model’s animation sets, equipment switches and timed part visibility where the action data provides them. Scrub across a switch to see the change.
+
+Changing attacks on the same boss keeps your camera angle and zoom. Select **Fit attack** to frame the new attack, including known summon locations. In **Arena**, warnings and supported ground effects follow the visible floor instead of competing with the platform surface. With Arena off, the preview keeps the flat studio grid.
+
+**Summons** appear on the same timeline as the boss. Teal markers show known spawn points. In 3D, Arkive plays the summoned NPC’s own model, animation and effects when the game files identify its spawn action and position. Try Brelshaza’s *ranged harass* with the status-on branch, then switch to the status-off branch. A spawn action is not the NPC’s full lifetime: server-selected positions, later AI decisions and encounter cooldowns aren’t replayed. Some events therefore have only a marker or a timeline entry. Use the **Summon** shortcut to inspect a linked actor’s attacks separately.
 
 Each attack in the list says whether the game draws a ground warning for the hits the boss deals itself: **no warning**, some of them, all of them, or all of them but only in some game modes. The list under the search box filters on that, and the event list says it hit by hit. A warning in the game's data can carry a list of the game modes (difficulties) it shows in: a boss's ordinary attacks are often warned in Normal and Solo / Matchmaking only. **as in** next to **Warnings** picks a mode, and the map, the timeline, the 3D view and the tags then show the attacks as that mode draws them. The files number the modes without naming them: Normal (0), Hard (1) and Solo (4) are matched from what the game shows, and Nightmare, whose number is not known, is drawn as a mode no list names. What a projectile hits is not counted, since the server places it and its own effect is its warning.
 
@@ -307,7 +459,11 @@ Each attack in the list says whether the game draws a ground warning for the hit
 
 The preview also plays timed ground effects and projectile launch, flight and impact effects where the client supplies them. Flight and impact timing are approximate: Arkive cannot replay server targeting or collisions, so multiple shots can overlap. Some lights, distortion and full-screen effects are missing or look different in the preview.
 
-The game names attacks only in Korean for its developers; Arkive shows those names and an English reading of them, word by word. Shapes, sizes and times come straight from the game's data. Which attack a boss picks, in what order and at what health is decided by the server and is not in the game files. Hits the server places on a player or at a spot it picks are drawn around the boss and marked; grenades and homing projectiles are listed without a path. The first use keeps a copy of the game's hit table (about 50 MB) in Arkive's cache.
+The game names attacks only in Korean for its developers; Arkive shows those names and an English reading of them, word by word. Which attack a boss picks, in what order and at what health is decided by the server. Hits placed on a player or at a spot the server picks are drawn around the boss and marked. Grenades are listed without a path. The first use keeps a copy of the game's hit table (about 50 MB) in Arkive's cache.
+
+**Projectile paths.** The preview uses the recorded launch angle, including rotations on stationary effects. For homing shots with known speed and lifetime, the default projects the initial heading only. Use the **Homing** selector to try a stationary example target ahead, left or right. These curves and the optional random spreads are illustrations, not the game's choice of target, steering or random roll.
+
+**Related actions.** For some attacks, such as Aegir’s giant arms, the files point to a likely counterpart without giving its timing or location. **Related** opens that actor separately. Use **Back** to return. When available, **Example overlay** plays the matching action at the boss’s starting position in the same 3D view. It’s off by default because the placement and timing are illustrative.
 
 In **3D view**, open **Inspect VFX** to see each particle system's emitters, their materials and whether Arkive uses a game shader, an approximation or skips them. Select an emitter to see it alone, then choose **Show all emitters** to restore the full effect. This only changes the preview. When you seek, Arkive replays up to 15 seconds of particle history; very long effects can look different from continuous playback.
 
@@ -317,7 +473,7 @@ Arena previews are static reconstructions. They do not replay terrain destructio
 
 The arena renderer uses terrain layers, material masks and baked lighting. Directional lights cast filtered shadows from scenery, the animated boss and solid mesh effects. Without a usable sun, the preview uses overhead contact shadows. A spawn is not necessarily the combat position. Terrain, dynamic props, backdrops and lighting can be incomplete, and some bosses have no usable placement. Use the studio view to inspect effects in isolation.
 
-In **Inspect VFX**, check the backend and draw counts. If a visible particle group fails to render, Arkive can fall back to WebGL. Unsupported distortion passes are reported separately. Live native frames are limited to 2560 × 1440, and effect snapshots to 1280 × 900.
+In **Inspect VFX**, check the backend and draw counts. If a visible particle group fails to render, Arkive can fall back to WebGL. Unsupported distortion passes are reported separately. Native scenes support up to 3840 × 2160. Smaller model views can render at up to twice the displayed resolution on each axis to smooth fine detail. Live effects without a scene are limited to 2560 × 1440 and effect snapshots to 1280 × 900.
 
 If you press **Play** while the 3D view or its first native scene upload is loading, the timeline waits at the selected time. This can take several seconds. During playback, pause or scrub to inspect a frame. Counter and Just Guard glows are preview cues tied to the timeline and can be shown without leaving the native arena.
 
@@ -628,7 +784,7 @@ Run release jobs on reviewed repository-owned tags, not untrusted PR code with w
 - Arbitrary new exports/imports/classes, renamed native asset identities, unlimited new skeletons and generic UE3/UE4/UE5 import are not implemented.
 - UModel is an original-asset viewer/semantic oracle, not the game's renderer. Some shaders, streamed textures or animations differ; fork upgrades need a new verified tool baseline.
 - The Asset Viewer runs supported game shaders in Arkive's own renderer. Studio and game-light presets are not the same as the map lighting, local lights and fog available in arena previews. Materials without a matching compiled shader can fall back to colour recipes or stored textures. The viewers still require the WebView2 Runtime.
-- The skill preview simulates effects from the game data. Some rarer modules are missing. Vortex motion, ribbon geometry, flat-ground decals, bloom, atmospheric lighting and transparent layer order are approximations. Distortion and particle lighting depend on the active renderer and supported passes. Camera effects, hit reactions and live target selection are not simulated, and a skill's conditional branches are shown as separate versions. Large effects are best judged from a game-like high camera. Boss parts a skill summons separately (Echidna's mirror) are not shown, and NPC skills are listed by developer names.
+- The skill preview simulates effects from the game data. Some rarer modules are missing. Vortex motion, ribbon geometry, flat-ground decals, bloom, atmospheric lighting and transparent layer order are approximations. Distortion and particle lighting depend on the active renderer and supported passes. Camera effects, hit reactions and live target selection are not simulated, and a skill's conditional branches are shown as separate versions. Large effects are best judged from a game-like high camera. For independently summoned actors, use **Boss Attacks**. Some, such as Echidna’s mirror, may still be missing. NPC skills are listed by developer names.
 - **Outfit Swap is not 100% accurate, and there will be issues.** Some materials and parts can come out wrong, particularly when putting Mage outfits on other bodies (hands, fingers and wrists especially). A Summoner outfit can show silver toes in the open world, dresses can come out slightly less bright than the original, and swaps onto male bodies and the Specialist are rougher. Check a swap in game before sharing it.
 - Cross-character replacements may deform during live animations. Stress poses cannot prove every animation, cloth/morph/attachment or physics case.
 - Some cloth/morph/animation layouts and references remain unsupported. Full kits can retain unresolved dependencies and first-time preparation can be expensive; progress is not a completion-time guarantee. When a package also holds a second mesh with the same name, UModel cannot tell them apart: its cross-check is skipped for that mesh, and the kit cannot say which same-named material the mesh uses, so it leaves that material in the exported kit.

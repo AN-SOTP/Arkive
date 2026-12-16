@@ -534,18 +534,20 @@
                     <Border x:Name="MenuSurface" Background="{TemplateBinding Background}" Padding="{TemplateBinding Padding}" BorderBrush="Transparent" BorderThickness="1">
                         <Grid>
                             <Grid.ColumnDefinitions>
-                                <ColumnDefinition Width="20" />
+                                <ColumnDefinition Width="Auto" />
                                 <ColumnDefinition Width="*" />
                                 <ColumnDefinition Width="Auto" />
-                                <ColumnDefinition Width="14" />
+                                <ColumnDefinition Width="Auto" />
                             </Grid.ColumnDefinitions>
-                            <ContentPresenter ContentSource="Icon" VerticalAlignment="Center" />
-                            <Path x:Name="Checkmark" Visibility="Collapsed" Data="M 0,4 L 3,7 L 9,0"
-                                  Stroke="{TemplateBinding Foreground}" StrokeThickness="1.5" VerticalAlignment="Center" />
+                            <Grid x:Name="MenuIconSlot" Width="22">
+                                <ContentPresenter ContentSource="Icon" VerticalAlignment="Center" />
+                                <Path x:Name="Checkmark" Visibility="Collapsed" Data="M 0,4 L 3,7 L 9,0"
+                                      Stroke="{TemplateBinding Foreground}" StrokeThickness="1.5" VerticalAlignment="Center" />
+                            </Grid>
                             <ContentPresenter Grid.Column="1" ContentSource="Header" RecognizesAccessKey="True" VerticalAlignment="Center" />
                             <TextBlock Grid.Column="2" Text="{TemplateBinding InputGestureText}" Margin="18,0,0,0"
                                        Foreground="{DynamicResource TextSecondaryBrush}" VerticalAlignment="Center" />
-                            <Path x:Name="SubmenuArrow" Grid.Column="3" Visibility="Collapsed" Data="M 0,0 L 4,4 L 0,8"
+                            <Path x:Name="SubmenuArrow" Grid.Column="3" Width="14" Visibility="Collapsed" Data="M 0,0 L 4,4 L 0,8"
                                   Stroke="{TemplateBinding Foreground}" StrokeThickness="1.5" VerticalAlignment="Center" HorizontalAlignment="Right" />
                             <Popup x:Name="PART_Popup" IsOpen="{Binding IsSubmenuOpen, RelativeSource={RelativeSource TemplatedParent}}"
                                    Placement="Right" PlacementTarget="{Binding RelativeSource={RelativeSource TemplatedParent}}"
@@ -558,6 +560,14 @@
                         </Grid>
                     </Border>
                     <ControlTemplate.Triggers>
+                        <MultiTrigger>
+                            <MultiTrigger.Conditions>
+                                <Condition Property="Icon" Value="{x:Null}" />
+                                <Condition Property="IsCheckable" Value="False" />
+                                <Condition Property="IsChecked" Value="False" />
+                            </MultiTrigger.Conditions>
+                            <Setter TargetName="MenuIconSlot" Property="Visibility" Value="Collapsed" />
+                        </MultiTrigger>
                         <Trigger Property="IsHighlighted" Value="True">
                             <Setter TargetName="MenuSurface" Property="BorderBrush" Value="{DynamicResource AccentBrush}" />
                         </Trigger>
@@ -584,6 +594,7 @@
             </Setter.Value>
         </Setter>
     </Style>
+    <Style x:Key="{x:Static MenuItem.SeparatorStyleKey}" TargetType="Separator" BasedOn="{StaticResource {x:Type Separator}}" />
     <Style TargetType="{x:Type ProgressBar}">
         <Setter Property="Background" Value="{DynamicResource ControlBackgroundBrush}" />
         <Setter Property="Foreground" Value="{DynamicResource AccentBrush}" />

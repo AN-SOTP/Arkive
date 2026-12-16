@@ -8,7 +8,7 @@ namespace Arkive.App;
 internal sealed class NativeSceneCompositor(ID3D11Device device, ID3D11DeviceContext context) : IDisposable
 {
     // Work in linear HDR until the final display pass. Source alpha is coverage, not light intensity.
-    internal static readonly Lazy<Task> Warmup = NativeShaders.Warmup(Source, "Composite", "Bright", "StudioBright", "BlurX", "BlurY", "Smooth", "VS");
+    internal static readonly Lazy<Task> Warmup = NativeShaders.Warmup(Source, "Composite", "Bright", "StudioBright", "BlurX", "BlurY", "Smooth", "Resolve2x", "VS");
     private const string Source = """
         Texture2D source : register(t0);
         Texture2D nearGlow : register(t1);
@@ -30,6 +30,9 @@ internal sealed class NativeSceneCompositor(ID3D11Device device, ID3D11DeviceCon
             return o;
         }
         float3 display(float2 uv) { return source.SampleLevel(linearClamp, uv, 0).rgb; }
+        float4 Resolve2x(Quad p) : SV_Target {
+            return source.SampleLevel(linearClamp,p.uv,0);
+        }
         float luma(float3 c) { return sqrt(dot(c, float3(.299,.587,.114))); }
         float4 Smooth(Quad p) : SV_Target {
             uint w,h;
@@ -154,7 +157,7 @@ internal sealed class NativeSceneCompositor(ID3D11Device device, ID3D11DeviceCon
     private readonly List<IDisposable> _resources = [];
     private readonly List<IDisposable> _surfaces = [];
     private ID3D11VertexShader? _vertex;
-    private ID3D11PixelShader? _bright, _studioBright, _horizontal, _vertical, _combine, _smooth;
+    private ID3D11PixelShader? _bright, _studioBright, _horizontal, _vertical, _combine, _smooth, _resolve2x;
     private ID3D11RenderTargetView? _composite;
     private ID3D11ShaderResourceView? _resolved;
     private ID3D11SamplerState? _sampler;
@@ -220,6 +223,7 @@ internal sealed class NativeSceneCompositor(ID3D11Device device, ID3D11DeviceCon
     private readonly ID3D11RenderTargetView[] _targets = new ID3D11RenderTargetView[10];
     private readonly ID3D11ShaderResourceView[] _views = new ID3D11ShaderResourceView[10];
     private uint _width, _height;
+    private bool _halfSize;
 
     private static T Keep<T>(List<IDisposable> list, T value) where T : IDisposable
     {
@@ -227,7 +231,7 @@ internal sealed class NativeSceneCompositor(ID3D11Device device, ID3D11DeviceCon
         return value;
     }
 
-    private void Prepare(uint w, uint h)
+    private void Prepare(uint w, uint h, bool resolve2x)
     {
         if (_vertex == null)
         {
@@ -239,10 +243,11 @@ internal sealed class NativeSceneCompositor(ID3D11Device device, ID3D11DeviceCon
             _vertical = Keep(_resources, device.CreatePixelShader(Compile("BlurY")));
             _combine = Keep(_resources, device.CreatePixelShader(Compile("Composite")));
             _smooth = Keep(_resources, device.CreatePixelShader(Compile("Smooth")));
+            _resolve2x = Keep(_resources, device.CreatePixelShader(Compile("Resolve2x")));
             _sampler = Keep(_resources, device.CreateSamplerState(SamplerDescription.LinearClamp));
             _vertex = Keep(_resources, device.CreateVertexShader(Compile("VS", "vs_5_0")));
         }
-        if (w == _width && h == _height) return;
+        if (w == _width && h == _height && _halfSize == resolve2x) return;
         Release(_surfaces);
         for (int i = 0; i < _targets.Length; i++)
         {
@@ -257,18 +262,19 @@ internal sealed class NativeSceneCompositor(ID3D11Device device, ID3D11DeviceCon
             bindFlags: BindFlags.RenderTarget | BindFlags.ShaderResource);
         _composite = Keep(_surfaces, device.CreateRenderTargetView(intermediate));
         _resolved = Keep(_surfaces, device.CreateShaderResourceView(intermediate));
-        _result = Keep(_surfaces, device.CreateTexture2D(format, w, h, mipLevels: 1, bindFlags: BindFlags.RenderTarget));
+        _result = Keep(_surfaces, device.CreateTexture2D(format, resolve2x ? w / 2 : w, resolve2x ? h / 2 : h,
+            mipLevels: 1, bindFlags: BindFlags.RenderTarget));
         _display = Keep(_surfaces, device.CreateRenderTargetView(_result));
-        (_width, _height) = (w, h);
+        (_width, _height, _halfSize) = (w, h, resolve2x);
     }
 
     private static uint Scale(uint size, int shift) => ((size - 1) >> shift) + 1;
 
     public double Draw(ID3D11Texture2D target, ID3D11ShaderResourceView scene, uint width, uint height, Span<byte> output,
         ID3D11ShaderResourceView? offsets, ID3D11Buffer? grade, ID3D11ShaderResourceView? lut,
-        ID3D11ShaderResourceView? transmission, float kernel, int slot, bool smooth, bool studio)
+        ID3D11ShaderResourceView? transmission, float kernel, int slot, bool smooth, bool studio, bool resolve2x = false)
     {
-        Prepare(width, height);
+        Prepare(width, height, resolve2x);
         using var effects = device.CreateShaderResourceView(target);
         context.IASetPrimitiveTopology(PrimitiveTopology.TriangleList);
         context.VSSetShader(_vertex);
@@ -276,7 +282,7 @@ internal sealed class NativeSceneCompositor(ID3D11Device device, ID3D11DeviceCon
         if (grade != null) context.PSSetConstantBuffer(0, grade);
         void Pass(ID3D11ShaderResourceView input, ID3D11PixelShader? shader, int index)
         {
-            var shift = index < 0 ? 0 : 1 + index / 2;
+            var shift = shader == _resolve2x ? 1 : index < 0 ? 0 : 1 + index / 2;
             context.RSSetViewport(0, 0, Scale(width, shift), Scale(height, shift));
             context.OMSetRenderTargets(index >= 0 ? _targets[index] : smooth && shader == _combine ? _composite! : _display!, null);
             context.PSSetShader(shader);
@@ -317,12 +323,12 @@ internal sealed class NativeSceneCompositor(ID3D11Device device, ID3D11DeviceCon
             Pass(_views[8], _vertical, 9);
         }
         Pass(effects, _combine, -1);
-        if (smooth) Pass(_resolved!, _smooth, -1);
+        if (smooth) Pass(_resolved!, resolve2x ? _resolve2x : _smooth, -1);
         context.ClearState();
         long start = Stopwatch.GetTimestamp();
         var stage = _slots[Math.Max(slot, 0)];
         var queue = slot < 0 ? null : _queue;
-        stage.Submit(device, context, queue, _result!, width, height);
+        stage.Submit(device, context, queue, _result!, resolve2x ? width / 2 : width, resolve2x ? height / 2 : height);
         if (queue != null) return -1;
         stage.Copy(context, output);
         return Stopwatch.GetElapsedTime(start).TotalMilliseconds;

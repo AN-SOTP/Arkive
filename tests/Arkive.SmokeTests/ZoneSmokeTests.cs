@@ -15,6 +15,7 @@ internal static class ZoneSmokeTests
         new("reads where a placed mesh lies on its level's baked lightmaps", TestZoneSceneLightmaps),
         new("matches movable lights to the level's authored mesh channels", TestLightingChannels),
         new("keeps zone surface masks linear and handles missing or invalid strengths", TestZoneSurface),
+        new("resolves map textures and meshes beside same-name redirectors", TestSceneIndex),
         new("zone colours decode byte and linear tags to the same display colour", TestZoneColour),
     ];
 
@@ -31,8 +32,25 @@ internal static class ZoneSmokeTests
         Assert(ZoneMapSceneBuilder.Colour([linear], "tint") == null, "invalid environment hue");
     }
 
+    private static void TestSceneIndex()
+    {
+        IndexedAsset redirect = new(1, AssetKind.Object, "objectredirector", "floor", 16, 0);
+        IndexedAsset texture = new(2, AssetKind.Texture, "Texture2D", "floor", 256, 16);
+        IndexedAsset mesh = new(3, AssetKind.StaticMesh, "StaticMesh", "floor", 1024, 272);
+        foreach (var assets in new[] { new[] { redirect, texture, mesh }, new[] { texture, mesh, redirect } })
+        {
+            var index = PackageIndexStore.IndexSceneAssets([new("", "", "arena", 0, 0, default, assets, null)]);
+            Assert(index["arena.floor"].Asset == texture &&
+                   index["arena.floor" + ZoneMapSceneBuilder.StaticMeshSuffix].Asset == mesh,
+                "a redirector shadowed a renderable asset");
+        }
+    }
+
     private static void TestZoneSurface()
     {
+        Assert(ZoneMapSceneBuilder.PairedDiffuse("a.tile_n_ksr") == "a.tile_d_ksr" &&
+               ZoneMapSceneBuilder.PairedDiffuse("a.tile_n") == "a.tile_d" &&
+               ZoneMapSceneBuilder.PairedDiffuse("a_n_b.tile_normal") == null, "wrong normal map sibling");
         var surface = ZoneSurface.From(4, 6, new Dictionary<string, float>
         {
             ["metallic_intensity"] = 0, ["ao_power"] = float.NaN, ["roughness_intensity"] = .535f,

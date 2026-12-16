@@ -48,3 +48,4 @@ outputs/
 .mcp.json
 *.md
 !/README.md
+/tweaks/bus/

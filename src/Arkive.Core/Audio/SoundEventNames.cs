@@ -20,10 +20,18 @@ public static class SoundEventNames
         IProgress<SoundCatalogProgress>? progress = null,
         CancellationToken cancellationToken = default)
     {
-        var indexFiles = Directory.Exists(indexCacheDirectory)
-            ? Directory.GetFiles(indexCacheDirectory, "*.json.gz", SearchOption.TopDirectoryOnly)
-            : [];
-        var stamp = Stamp(indexFiles);
+        // FileInfo returned by EnumerateFiles already carries the modification time.
+        // Avoid a separate file-system request per package while retaining the same cache stamp.
+        var indexFiles = new List<string>();
+        long newest = 0;
+        if (Directory.Exists(indexCacheDirectory))
+            foreach (var file in new DirectoryInfo(indexCacheDirectory).EnumerateFiles("*.json.gz"))
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                indexFiles.Add(file.FullName);
+                newest = Math.Max(newest, file.LastWriteTimeUtc.Ticks);
+            }
+        var stamp = $"{indexFiles.Count}:{newest}";
         var cachePath = Path.Combine(soundCacheDirectory, "event-names.tsv.gz");
         if (TryReadCache(cachePath, stamp) is { } cached) return cached;
 
@@ -44,7 +52,7 @@ public static class SoundEventNames
                 }
                 var done = Interlocked.Increment(ref completed);
                 if (done % 500 == 0)
-                    progress?.Report(new SoundCatalogProgress(done, indexFiles.Length, "Collecting sound names from the package index"));
+                    progress?.Report(new SoundCatalogProgress(done, indexFiles.Count, "Collecting sound names from the package index"));
                 return ValueTask.CompletedTask;
             });
         var result = names.Distinct().OrderBy(item => item.Name, StringComparer.OrdinalIgnoreCase).ToArray();
@@ -79,13 +87,6 @@ public static class SoundEventNames
             }
         }
         return events;
-    }
-
-    private static string Stamp(string[] indexFiles)
-    {
-        long newest = 0;
-        foreach (var file in indexFiles) newest = Math.Max(newest, File.GetLastWriteTimeUtc(file).Ticks);
-        return $"{indexFiles.Length}:{newest}";
     }
 
     private static IReadOnlyList<(string Name, string Set)>? TryReadCache(string path, string stamp)

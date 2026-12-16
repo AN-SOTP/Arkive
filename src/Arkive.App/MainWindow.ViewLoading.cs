@@ -129,7 +129,7 @@ public partial class MainWindow
     private DeferredView[] ViewsFor(TabItem tab)
     {
         if (tab == LibraryTab || tab == CreateModTab || tab == WorkshopTab || tab == ModifiedUpksTab ||
-            tab == BodyProportionsTab || tab == SoundsTab || tab == LoginScreenTab || tab == FontsTab ||
+            tab == BodyProportionsTab || tab == MusicTab || tab == SoundsTab || tab == LoginScreenTab || tab == FontsTab ||
             tab == LanguageTab || tab == BossAttacksTab || tab == OutfitSwapTab || tab == TweaksTab)
             return [];
         DeferredView[] own = tab == ExportsTab ? [ExportsView]

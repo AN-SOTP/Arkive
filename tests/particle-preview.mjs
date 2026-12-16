@@ -425,6 +425,36 @@ assert.equal(initial.overlays.length, 1);
 sceneViewer.arena = true;
 assert.equal(captureScene(sceneViewer, sample, initial.scene).overlays.length, 0);
 assert.equal(sceneViewer.grid.visible, true);
+{
+  const group = new THREE.Group();
+  const fill = new THREE.Mesh(new THREE.PlaneGeometry(), new THREE.MeshBasicMaterial({ color: 0xff0000, opacity: .25 }));
+  const grow = fill.clone();
+  grow.scale.x = .5;
+  group.position.set(3, .02, -4);
+  group.rotation.y = -Math.PI / 2;
+  group.add(fill);
+  const hit = { group, fill, grow, lines: [{ material: { opacity: 1 } }], shape: 'fan', range: 1200, width: 300, inner: 200 };
+  const player = { ...sample, ground: { group, items: [hit] } };
+  const capture = viewer => captureScene(viewer, player, initial.scene).overlays;
+  const [fan] = capture(sceneViewer);
+  assert.equal(fan.ground, true);
+  assert.equal(fan.data.length, 16);
+  assert.ok(Math.abs(fan.data[2]) < 1e-6 && Math.abs(fan.data[6] - 5 * Math.PI / 6) < 1e-6);
+  assert.deepEqual([...fan.data.slice(0, 2)], [3, -4]);
+  assert.deepEqual([...fan.data.slice(3, 6)], [1, 12, 2]);
+  assert.deepEqual([...fan.data.slice(7)], [0, 1, 0, 0, 1, .25, .5, .25, 0]);
+  hit.shape = 'rectangle';
+  group.position.x = 8;
+  assert.deepEqual([...capture(sceneViewer)[0].data.slice(0, 8)], [8, -4, fan.data[2], 1, 12, 2, 1.5, 1]);
+  hit.shape = 'circle';
+  grow.visible = false;
+  const [ring] = capture(sceneViewer);
+  assert.ok(Math.abs(ring.data[6] - Math.PI) < 1e-6);
+  assert.equal(ring.data[14], 0);
+  assert.deepEqual(capture({ ...sceneViewer, arenaFloor: false }), capture({ ...sceneViewer, arena: false, grid: null }));
+  group.visible = false;
+  assert.equal(capture(sceneViewer).length, 0);
+}
 sceneViewer.arena = false;
 assert.equal(captureScene(sceneViewer, sample, initial.scene).overlays.length, 1);
 assert.equal(initial.scene.streams.size, 1);
@@ -1070,7 +1100,51 @@ const { createSkillPreview, distributeSockets, resolvePartVisibility } = await i
   assert.deepEqual(stages[0].initialHidden, [3]);
   assert.deepEqual(stages.filter(s => s.parkedParts?.includes(3)).map(s => s.anim), ['Att_Zero', 'Att_Parked']);
 }
-const { bossCueAt, bossCueRoutes } = await import(new URL('boss-cues.js', viewer));
+const { exampleTurn, sampleProjectile, tracePath, projectileFrame } = await import(new URL('boss-projectiles.js', viewer));
+{
+  const origin = { x: 0, y: 0, angle: 0 };
+  const flight = { lifetime: 4, speed: 600, angle: 0 };
+  assert.equal(tracePath(origin, 600, 4, 0), null);
+  assert.deepEqual(projectileFrame(origin, flight, 5), { x: 2400, y: 0, angle: 0 });
+  for (const target of [1, 2, 3]) {
+    const path = tracePath(origin, 600, 4, target);
+    const at = age => projectileFrame(origin, { ...flight, path }, age);
+    assert.deepEqual(at(0), origin);
+    assert.ok(path.duration < 4 && path.duration > 1.6);
+    assert.ok(Math.abs(at(4).y - [0, 0, -700, 700][target]) < 1e-6);
+    assert.deepEqual(at(.65), projectileFrame(origin, { ...flight, path: tracePath(origin, 600, 4, target) }, .65));
+    const side = projectileFrame({ ...origin, y: 100 }, { ...flight, path }, .5);
+    assert.ok(Math.abs(Math.hypot(side.x - at(.5).x, side.y - at(.5).y) - 100) < 1e-6);
+  }
+  assert.ok(tracePath(origin, 1, 600, 2).points.length <= 1201);
+}
+{
+  const launch = { seed: 218, x: 0, y: 500, angle: 90 };
+  const effect = { launch, spread: 330, x: 0, y: 3500, angle: 90 };
+  assert.equal(sampleProjectile(effect, 0), effect);
+  assert.equal(exampleTurn(launch, 0, 1), 0);
+  assert.equal(exampleTurn(launch, 361, 1), 0);
+  const turn = exampleTurn(launch, 330, 1);
+  assert.ok(Math.abs(turn) <= 165 && turn !== 0);
+  assert.notEqual(turn, exampleTurn(launch, 330, 2));
+  const impact = sampleProjectile(effect, 1);
+  assert.equal(impact.angle, launch.angle + turn);
+  assert.ok(Math.abs(impact.x - 3000 * Math.cos(impact.angle * Math.PI / 180)) < 1e-6);
+  assert.ok(Math.abs(impact.y - 500 - 3000 * Math.sin(impact.angle * Math.PI / 180)) < 1e-6);
+  assert.deepEqual(sampleProjectile(effect, 1), impact);
+}
+
+const { bossCueAt, bossCueRoutes, defaultBranch } = await import(new URL('boss-cues.js', viewer));
+{
+  assert.equal(defaultBranch([-2, 1]), 1);
+  assert.equal(defaultBranch([-1, 1]), 0);
+  assert.equal(defaultBranch([-2]), 0);
+  const attack = { variantStarts: [0], stages: [{ duration: 2, events: [
+    { kind: 'move', start: .5, stages: [-2, 1] }, { kind: 'counter', start: 1 }
+  ] }, { duration: 1, events: [{ justGuard: true, start: .5 }] }] };
+  assert.deepEqual(bossCueRoutes(attack, null).counter.get(0), [0]);
+  assert.deepEqual(bossCueRoutes(attack, null).guard.get(0), [1]);
+}
 {
   const move = { kind: 'move', start: .5, stages: [1, 2] };
   const warning = { kind: 'warning', start: 1, justGuard: true, modes: [1] };
@@ -1412,6 +1486,7 @@ playback.stop();
   const exportBuffer = new ArrayBuffer(65536);
   receive({ additionalData: { type: 'nativeLive', session: 5 }, getBuffer: () => exportBuffer });
   assert.equal(playback.render(scene, activePlayer, () => assert.fail()), false);
+  assert.equal(new Int32Array(exportBuffer)[1], 8, 'supersample live models');
   assert.equal(playback.preparing, true);
   assert.equal(playback.render(scene, activePlayer, () => assert.fail()), true);
   playback.show({ session: 4, composed: true });

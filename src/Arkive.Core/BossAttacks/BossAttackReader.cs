@@ -91,11 +91,16 @@ public static class BossAttackReader
                     _ => "effect",
                 };
                 var projectile = hit.Kind == BossHitKind.Projectile ? projectiles(hit.Reference) : null;
+                var launch = projectile?.Kind is "Missile" or "Trace" or "FixArea"
+                    ? BossLaunch.From(hit, projectile.Kind, notify.EffectAngle, index, events.Count) : null;
+                List<BossSpawn>? spawns = projectile?.Kind == "FixArea" ? [] : null;
                 events.Add(new BossAttackEvent(kind, notify.Start, notify.Duration)
                 {
                     Hit = hit,
                     Projectile = projectile,
-                    Effects = projectile is null ? [] : ProjectileEffects.Place(projectile, hit.Area, projectiles),
+                    Launch = launch,
+                    Effects = projectile is null ? [] : ProjectileEffects.Place(projectile, hit.Area, projectiles, launch, spawns),
+                    Spawns = hit.Kind == BossHitKind.Summon ? [BossSpawn.Summon(hit)] : spawns is { Count: > 0 } ? spawns : null,
                 });
             }
             else if (notify.Decal is { } decal && hits(decal.SkillEffectId) is { } shape)
@@ -115,11 +120,10 @@ public static class BossAttackReader
             }
             else if (notify.Branch is { } branch)
             {
-                // A plain move goes to the following stage; a condition's targets must be stages of this action, or -1
-                // for staying in this one.
+                // Some conditions point one past the variant. Never follow that index into the next variant.
                 var stages = branch.IsNext ? (index + 1 < end ? [index + 1] : []) : branch.Stages
-                    .Where(target => target >= -1 && target < end - start)
-                    .Select(target => target < 0 ? -1 : start + target).ToArray();
+                    .Where(target => target >= -1 && target <= end - start)
+                    .Select(target => target == end - start ? BossAttackEvent.EndVariant : target < 0 ? -1 : start + target).ToArray();
                 var valid = branch.IsNext || stages.Length == branch.Stages.Count;
                 events.Add(new BossAttackEvent("move", notify.Start, 0)
                 {
@@ -138,6 +142,13 @@ public static class BossAttackReader
                 events.Add(new BossAttackEvent("stagger", notify.Start, notify.Duration));
             }
         }
+        // Several copies of one summon at the same instant can be assigned different targets by the server.
+        var repeated = events.Where(e => e is { Kind: "summon", Spawns: [{ PositionKnown: true }] })
+            .GroupBy(e => (e.Start, e.Hit!.Id)).Where(group => group.Count() > 1).Select(g => g.Key).ToHashSet();
+        if (repeated.Count > 0)
+            for (var i = 0; i < events.Count; i++)
+                if (events[i] is { Kind: "summon", Hit: { } hit, Spawns: [var spawn] } e && repeated.Contains((e.Start, hit.Id)))
+                    events[i] = e with { Spawns = [spawn with { PositionKnown = false }] };
         if (stage.NextStage is { } next && next > index - start && next < end - start && stage.Duration > 0 &&
             !events.Any(item => item.Kind == "move"))
             events.Add(new BossAttackEvent("move", stage.Duration, 0) { Condition = "Next", Stages = [start + next] });
@@ -193,16 +204,31 @@ public static class BossAttackReader
         while (index < actions.Length)
             Collect(ParseAction(data, actions, ref index), 0, 1, 0);
         var (speed, lifetime) = actions.Length > 0 ? Flight(data, actions[0].Start) : (null, null);
-        if (kind == "Missile" && actions.Length > 0 && lifetime is { } flightTime)
+        if (kind == "Trace" && actions.Length > 0 && lifetime is null)
+        {
+            // Trace may store extra target options between the flight fields and the action count.
+            foreach (var extra in new[] { 4, 8 })
+            {
+                var first = actions[0].Start - extra;
+                if (first < 44 || BinaryPrimitives.ReadInt32LittleEndian(data[(first - 16)..]) != 0) continue;
+                (speed, lifetime) = Flight(data, first);
+                if (lifetime is not null) break;
+            }
+        }
+        if (actions.Length > 0 && lifetime is { } flightTime && (kind == "Missile" || kind == "Trace" && speed > 0))
         {
             var slots = SkillActionReader.ProjectileParticles(data[..actions[0].Start]);
             if (slots is [var launch, var impact, _])
             {
                 if (launch is not null) effects.Add(new(launch, 0, 1, 0));
-                if (impact is not null) effects.Add(new(impact, flightTime, 1, 0));
+                if (kind == "Missile" && impact is not null) effects.Add(new(impact, flightTime, 1, 0));
                 var tail = SkillActionReader.ProjectileParticles(data[actions[^1].End..]);
                 if (tail.Count > (actions[^1].Name == ActionPrefix + "CreateFX" ? 1 : 0) && tail[^1] is { } loop)
-                    effects.Add(new(loop, 0, 1, 0));
+                {
+                    if (kind == "Missile") effects.Add(new(loop, 0, 1, 0));
+                    else if (loop.Asset?.Contains("Start", StringComparison.OrdinalIgnoreCase) == true)
+                        effects.Add(new(loop, 0, 1, 0) { AtOrigin = true });
+                }
             }
         }
         return new BossProjectile(id, kind, result.OrderBy(hit => hit.Delay).ToArray(), timed)
@@ -299,7 +325,8 @@ public static class BossAttackReader
         var lifetime = BinaryPrimitives.ReadSingleLittleEndian(data[(at + 20)..]);
         var speed = BinaryPrimitives.ReadInt32LittleEndian(data[(at + 24)..]);
         var scale = BinaryPrimitives.ReadSingleLittleEndian(data[at..]);
-        if (scale is not (>= 0.05f and <= 20) || lifetime is not (> 0 and <= 600) || speed is < 0 or > 100_000) return (null, null);
+        if (scale is not (>= 0.05f and <= 20) || lifetime is not (> 0 and <= 600) || !float.IsNormal(lifetime) ||
+            speed is < 0 or > 100_000) return (null, null);
         return (speed, lifetime);
     }
 

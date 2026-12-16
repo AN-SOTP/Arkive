@@ -51,6 +51,12 @@ button.tag:hover:not(:disabled) { border-color: currentColor; filter: brightness
 .tag.counter { color: #85bfff; background: #10253f; }
 .tag.none { color: #e5484d; } .tag.part { color: #ff8f3d; } .tag.modes { color: #c9a400; } .tag.full { color: var(--muted); }
 #warningFilter { width: 100%; }
+#difficultyFilters { display: flex; gap: 6px; }
+#difficultyFilters select { flex: 1; min-width: 0; }
+.difficulty { color: var(--accent); }
+.difficulty.exclusive { background: var(--accent); color: var(--accent-text, #111); border-color: var(--accent); font-weight: 600; }
+.attackInfo { display: flex; flex-wrap: wrap; align-items: center; gap: 3px; }
+.attackId { flex: 1 1 60px; overflow: hidden; text-overflow: ellipsis; }
 .badge { font-size: 11px; padding: 1px 6px; background: var(--sel); color: var(--sel-text); border-left: 2px solid var(--accent); vertical-align: middle; }
 main { display: grid; grid-template-rows: auto auto minmax(120px, 1fr) 5px var(--lower-height, 34%); min-width: 0; min-height: 0; }
 #lower { display: flex; flex-direction: column; min-height: 0; }
@@ -61,6 +67,8 @@ main { display: grid; grid-template-rows: auto auto minmax(120px, 1fr) 5px var(-
 .controls label { display: flex; gap: 4px; align-items: center; }
 #paths { padding: 4px 10px; border-bottom: 1px solid var(--line); display: flex; flex-wrap: wrap; gap: 6px; align-items: center; min-height: 30px; }
 #paths select { padding: 1px 4px; }
+#paths button { padding: 2px 6px; }
+.sw.summon { border: 2px solid #12a594; border-radius: 50%; }
 #stage { position: relative; min-height: 0; }
 #arenaButton[aria-pressed="true"] { background: var(--accent); color: var(--accent-text); border-color: var(--accent); }
 #arenaLocation { max-width: 230px; }

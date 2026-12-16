@@ -27,6 +27,8 @@ public sealed record ClassLook(string Name, LookMesh? DefaultMesh, IReadOnlyDict
 
     /// <summary>The look's AnimSets (the body's, then the class's own, which holds its skill animations).</summary>
     public IReadOnlyList<LookMesh> AnimSets { get; init; } = [];
+
+    public IReadOnlyDictionary<string, LookMesh[]> Materials { get; init; } = new Dictionary<string, LookMesh[]>();
 }
 
 /// <summary>
@@ -215,9 +217,23 @@ public static partial class CharacterLooks
             }
             attachments.Add(effect);
         }
+        var materials = new Dictionary<string, LookMesh[]>(StringComparer.OrdinalIgnoreCase);
+        for (var i = 0; i < strings.Count; i++)
+        {
+            var path = ObjectPath().Match(strings[i]);
+            if (!path.Success || path.Groups["class"].Value != "SkeletalMesh") continue;
+            var slots = new List<LookMesh>();
+            while (i + 1 < strings.Count && ObjectPath().Match(strings[i + 1]) is { Success: true } next &&
+                   next.Groups["class"].Value == "MaterialInstanceConstant")
+            {
+                slots.Add(new(next.Groups["package"].Value, next.Groups["object"].Value));
+                i++;
+            }
+            if (slots.Count != 0) materials.TryAdd(path.Groups["object"].Value, slots.ToArray());
+        }
         return new ClassLook(name, Mesh(strings), parts, weapons)
         {
-            AnimSets = animSets, Effects = LookEffects(strings), Attachments = attachments
+            AnimSets = animSets, Effects = LookEffects(strings), Attachments = attachments, Materials = materials
         };
     }
 

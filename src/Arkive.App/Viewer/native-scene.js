@@ -55,7 +55,7 @@ function visible(mesh) {
   return true;
 }
 
-function overlays(player, { grid, arena, state, centimetres }) {
+function overlays(player, { grid, arena, arenaFloor, state, centimetres }) {
   const items = [];
   function add(o, lines) {
     const { attributes, index } = o.geometry;
@@ -81,8 +81,25 @@ function overlays(player, { grid, arena, state, centimetres }) {
     helper.updateMatrixWorld(true);
     if (helper.visible) add(helper, true);
   }
-  player.ground?.group.updateMatrixWorld(true);
-  player.ground?.group.traverseVisible(o => { if (o.isMesh || o.isLine) add(o, !!o.isLine); });
+  if (arena && arenaFloor !== false && !centimetres && player.ground?.group.visible && player.ground.items) {
+    for (const { group, fill, grow, lines, shape, range, width, inner } of player.ground.items) {
+      if (!group.visible) continue;
+      const { x, z } = group.position, angle = -group.rotation.y;
+      const rectangle = shape === 'rectangle';
+      const arc = shape === 'fan' && width < 359.5 ? width * Math.PI / 360 : Math.PI;
+      const { r, g, b } = fill.material.color;
+      items.push({ ground: true, data: new Float32Array([
+        x, z, Math.cos(angle), Math.sin(angle),
+        range * .01, (inner ?? 0) * .01, rectangle ? width * .005 : arc, rectangle ? 1 : 0,
+        r, g, b, lines[0].material.opacity,
+        fill.visible ? fill.material.opacity : 0, grow.visible ? grow.scale.x : 0,
+        grow.visible ? grow.material.opacity : 0, 0,
+      ]) });
+    }
+  } else {
+    player.ground?.group.updateMatrixWorld(true);
+    player.ground?.group.traverseVisible(o => { if (o.isMesh || o.isLine) add(o, !!o.isLine); });
+  }
   if (centimetres) for (const { data } of items)
     for (let i = 0; i < data.length; i++) if (i % 7 < 3) data[i] *= .01;
   if (player.flash?.w > 0) items.push({ data: player.flash.toArray(new Float32Array(4)), flash: true });
@@ -205,7 +222,7 @@ export function writeScene(sceneData, int, float, array, indices, pixels) {
   });
   int(overlays.length);
   for (const o of overlays) {
-    int(o.flash ? 3 : o.onTop ? 4 : o.loop ? 2 : o.lines ? 1 : 0);
+    int(o.ground ? 5 : o.flash ? 3 : o.onTop ? 4 : o.loop ? 2 : o.lines ? 1 : 0);
     int(o.data.length); array(o.data);
   }
   int(sceneData.lights.length / 8); array(sceneData.lights);

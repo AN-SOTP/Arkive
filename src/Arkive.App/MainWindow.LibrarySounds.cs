@@ -41,15 +41,15 @@ public partial class MainWindow
             var replacements = SoundReplacements;
             var sounds = await Task.Run(() => FindSoundRows(catalog, replacements, query, "all", new HashSet<string>(), favouritesOnly: false));
             _librarySoundEvents = sounds.Select(sound => sound.Event).ToArray();
-            var rows = sounds.Select((sound, index) => new LibraryAssetRow(
+            var rows = await Task.Run(() => sounds.Select((sound, index) => new LibraryAssetRow(
                 catalog.AudioRoot, sound.Set, string.Empty, 0, index, AssetKind.Object, LibrarySoundClass, sound.Name, 0, 0, [],
-                MatchReason: string.Join(" · ", new[] { sound.Kind, sound.Length, $"{sound.ClipCount:N0} clip(s)", sound.Status }
-                    .Where(part => !string.IsNullOrEmpty(part))))).ToArray();
+                MatchReason: string.Join(" · ", new[] { sound.Kind, sounds.Count <= 300 ? sound.DisplayLength : string.Empty, $"{sound.ClipCount:N0} clip(s)", sound.Status }
+                    .Where(part => !string.IsNullOrEmpty(part))))).ToArray());
             LibraryGrid.ItemsSource = rows;
             LibraryFacetText.Text = "Sounds come from the game's audio folder. Preview (or double-click) one to listen and replace its clips.";
             LibraryCountText.Text = rows.Length == 0
                 ? "No sound matched. Names use the developers' terms (bgm for music, vox for voices)."
-                : $"{rows.Length:N0} sound(s){(rows.Length >= SoundResultLimit ? $" (the first {SoundResultLimit:N0}; add words to narrow the search)" : string.Empty)}";
+                : $"{rows.Length:N0} sound(s)";
             Log($"Library sound search: query={query}, results={rows.Length}.");
             UpdateLibraryActionState();
             return new PackageIndexSearchResult([], rows.Length, 0, 0);
@@ -63,6 +63,7 @@ public partial class MainWindow
         finally
         {
             _soundBusy = false;
+            RunPendingSoundSearch();
         }
     }
 

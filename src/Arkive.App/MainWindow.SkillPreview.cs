@@ -14,6 +14,7 @@ public partial class MainWindow
         ViewerAnimations(), ModelViewerService(), ModelViewerService().Cache.RootDirectory, ParticleAssets(), Log)
     {
         BossAttacks = FindBossAttackAsync,
+        BossActorLookup = FindBossActorAsync,
     };
 
     private async Task<SkillPreviewOffer?> FindSkillPreviewAsync(Arkive.Core.Viewer.ModelViewerRequest request, CancellationToken cancellationToken)

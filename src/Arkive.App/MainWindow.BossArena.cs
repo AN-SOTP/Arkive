@@ -8,9 +8,23 @@ namespace Arkive.App;
 public partial class MainWindow
 {
     private readonly SemaphoreSlim _arenaBuild = new(1);
-    private IReadOnlyList<BossPlacement>? _bossPlacements;
     private NativeArena? _bossArena;
     private CancellationTokenSource? _arenaLoading;
+
+    private sealed class ArenaProgress(Action<ZoneSceneProgress> update) : IProgress<ZoneSceneProgress>
+    {
+        private readonly IProgress<ZoneSceneProgress> _ui = new Progress<ZoneSceneProgress>(update);
+        private long _last;
+
+        public void Report(ZoneSceneProgress value)
+        {
+            var now = Environment.TickCount64;
+            var last = Volatile.Read(ref _last);
+            if (value.Completed == value.Total ||
+                now - last >= 100 && Interlocked.CompareExchange(ref _last, now, last) == last)
+                _ui.Report(value);
+        }
+    }
 
     private void ClearBossArena()
     {
@@ -46,9 +60,8 @@ public partial class MainWindow
             await _arenaBuild.WaitAsync(token);
             try
             {
-                var placements = _bossPlacements ?? await Task.Run(() => BossArenas.Read(root, token), token);
+                var placements = await Task.Run(() => table.Placements(token), token);
                 token.ThrowIfCancellationRequested();
-                _bossPlacements = placements;
                 var files = await _packageIndexStore.PackageFilesByAliasAsync(root, metadata, token)
                     ?? throw new InvalidOperationException("The Asset Library's index is not ready yet.");
                 var choices = await Task.Run(() =>
@@ -63,10 +76,9 @@ public partial class MainWindow
                 if (selected >= choices.Length) throw new InvalidOperationException("No recorded placement in an indexed map for this boss.");
                 var (map, spawn) = choices[selected];
                 Status($"Preparing {map.Name}…");
-                var progress = new Progress<ZoneSceneProgress>(p => Status($"{map.Name} · {p.Stage} {p.Completed}/{p.Total}"));
-                var directory = await BuildZoneSceneAsync(map, progress, token, bossArena: true);
-                var scene = await Task.Run(() => ZoneMapScene.TryLoad(directory, map.Key), token);
-                if (scene == null || scene.Environments.Count == 0) throw new InvalidDataException("The map has no usable environment.");
+                var progress = new ArenaProgress(p => Status($"{map.Name} · {p.Stage} {p.Completed}/{p.Total}"));
+                var (directory, scene) = await BuildZoneSceneAsync(map, progress, token, bossArena: true);
+                if (scene.Environments.Count == 0) throw new InvalidDataException("The map has no usable environment.");
                 var alternatives = BossArenas.AlternatePlatforms(spawn, scene.Arenas)
                     .Where(p => !choices.Any(c => c.map.Key == map.Key && System.Numerics.Vector3.DistanceSquared(c.spawn.Origin, p.Origin) < 1))
                     .ToArray();

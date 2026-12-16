@@ -97,6 +97,9 @@ public sealed class SoundCatalog
     public int BankCount { get; }
     public int UnsupportedBankCount { get; }
     public int EventCount => _events.Count;
+    // The replacement catalogue intentionally excludes events with no play targets.
+    // Keep the names of raid resume events separate for the read-only Music player.
+    internal (string Name, string Set, uint Id)[] RaidNames { get; private init; } = [];
     public int ClipCount => _clips.Count;
 
     /// <summary>WwiseAudioPackage beside the indexed Packages folder.</summary>
@@ -127,11 +130,13 @@ public sealed class SoundCatalog
 
     private IReadOnlyList<SoundEvent> Search(IReadOnlySet<string>? names, string query, int limit)
     {
-        var parsed = new AssetQuery(ExpandWesternNames(query));
+        var parsed = new AssetQuery(query);
+        var expanded = ExpandWesternNames(query);
+        var alias = expanded == query ? null : new AssetQuery(expanded);
         var results = new List<SoundEvent>();
         foreach (var (name, set, id) in _events)
         {
-            if (names is not null && !names.Contains(name) || !parsed.Matches(name, set)) continue;
+            if (names is not null && !names.Contains(name) || (!parsed.Matches(name, set) && alias?.Matches(name, set) != true)) continue;
             var sources = SourcesFor(id);
             if (sources.Count == 0) continue;
             results.Add(new SoundEvent(name, set, id, sources));
@@ -303,7 +308,12 @@ public sealed class SoundCatalog
             .ToList();
         progress?.Report(new SoundCatalogProgress(packagePaths.Length, packagePaths.Length, "Sound banks read"));
         return new SoundCatalog(
-            audioRoot, clips, eventTargets, children, soundSources, trackSources, events, bankCount, unsupported);
+            audioRoot, clips, eventTargets, children, soundSources, trackSources, events, bankCount, unsupported)
+        {
+            RaidNames = eventNames.Where(e => e.Name.StartsWith("bgm_", StringComparison.OrdinalIgnoreCase) &&
+                MusicActivities.Collection(e.Name.ToLowerInvariant(), e.Set) != null)
+                .Select(e => (e.Name, e.Set, Id: WwiseId(e.Name))).DistinctBy(e => e.Id).ToArray()
+        };
     }
 
     /// <summary>
@@ -391,13 +401,15 @@ public sealed class SoundCatalog
     }
 
     // Players know the raid bosses by their Western names; the sound names use the Korean ones.
-    private static readonly (string Western, string Internal)[] WesternNames =
+    internal static readonly (string Western, string Internal)[] WesternNames =
     [
         ("kazeros", "kazeroth"),
         ("thaemine", "kamen"),
         ("akkan", "illiakan"),
         ("brelshaza", "abrelshud"),
-        ("vykas", "biackiss"),
+        ("vykas", "biackiss"), ("voldis", "voldaik"), ("rimeria", "limlake"),
+        ("vern", "bern"), ("punika", "papunika"), ("feiton", "faten"), ("valtan", "baltan"),
+        ("kakul", "kouku"), ("aegir", "egir"), ("luterra", "luteran"), ("pleccia", "pletze"),
     ];
 
     private static string ExpandWesternNames(string query)

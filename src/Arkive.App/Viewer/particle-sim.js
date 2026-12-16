@@ -20,7 +20,7 @@ export function wrapping(mode) {
   }
 }
 
-export const MAX_PARTICLES = 4000;
+export const MAX_PARTICLES = 8192;
 // Instance buffers start small and double as an emitter needs more, so spawning an effect allocates little.
 const FIRST_CAPACITY = 16;
 

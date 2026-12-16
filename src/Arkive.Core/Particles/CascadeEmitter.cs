@@ -13,7 +13,7 @@ public interface IParticleActor
 
 public sealed partial class CascadeEmitter
 {
-    private const int Limit = 4000;
+    public const int Limit = 8192;
     public const int Stride = 20;
     private const float Dt = 1f / 60;
     private readonly CascadeProgram _plan;

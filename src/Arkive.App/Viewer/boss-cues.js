@@ -1,3 +1,7 @@
+export function defaultBranch(options) {
+  return options[0] === -2 ? Math.max(0, options.findIndex(target => target >= 0)) : 0;
+}
+
 export function stageLength(stage, exit, target) {
   const length = target != null && target >= 0 ? Math.min(exit.start, stage.duration || exit.start) : stage.duration || stage.visualEnd || 0;
   return Math.max(length, 0.01);
@@ -17,9 +21,9 @@ export function bossCueRoutes(attack, mode) {
       for (const event of stage.events) {
         const cue = event.kind === 'counter' ? routes.counter : event.justGuard ? routes.guard : null;
         if (!cue || cue.has(start) || (mode != null && event.modes && !event.modes.includes(mode))) continue;
-        if (event.start <= stageLength(stage, exit, options[0]) + 1e-4) cue.set(start, choices);
-        else if (options.includes(-1) && event.start <= stageLength(stage, exit, -1) + 1e-4)
-          cue.set(start, [...choices, options.indexOf(-1)]);
+        if (event.start <= stageLength(stage, exit, options[defaultBranch(options)]) + 1e-4) cue.set(start, choices);
+        else if (options.some(target => target < 0) && event.start <= stageLength(stage, exit, -1) + 1e-4)
+          cue.set(start, [...choices, options.findIndex(target => target < 0)]);
       }
       if (routes.guard.has(start) && routes.counter.has(start)) break;
       options.forEach((target, pick) => {
