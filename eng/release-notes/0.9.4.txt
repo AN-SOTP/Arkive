@@ -1,0 +1,31 @@
+Arkive 0.9.4 adds timed attack audio, an illustrated Music library and clearer diagnostics for Boss Attacks. It also improves how Direct3D 11 draws ground warnings, arena surfaces and linked effects.
+
+### Explore → Music
+
+- Switch between **Illustrated list** and **Cover grid** in the Jukebox. Both views keep your filters, sort order and selection, and offer the same right-click actions. Titles remain available when the installed game tables lack cover information.
+- Browse collection and location banners, with gate-specific portraits for supported raids and dungeons. Select an encounter album from **All music** to access its gate and stage controls directly. Filtering the results no longer changes the encounter's gate choices.
+- The persistent player shows artwork when available. Use its star to favourite the playing version without leaving another page or changing the recording selected for comparison. Music and Sounds reflect shared favourite changes.
+- Improved the layout at smaller window sizes. The unfiltered library reuses recording groups prepared in the background, and the Jukebox loads its covers as needed.
+
+### Explore → Boss attacks
+
+- Open **Audio** in 3D view to see timed events for the selected path, including the actor, animation, step and local offset. Click a timestamp to seek, or choose a source and **Audition** it. Enable **Play single-source cues with attack** to hear unambiguous clips at playback speed. Switching pages pauses the attack.
+- Events with multiple sources or missing clips are not auto-selected. Available alternatives can still be auditioned. This is a preview, not the game's complete interactive mix.
+- **Inspect VFX** now distinguishes systems with the same short name, lists unavailable effects by step and flags missing or inactive emitter sources. A failed native frame can identify the first omitted effect, emitter and reason for fallback.
+- **Screen effects** in the inspector enables supported blur, noise and distortion passes for the session. These can flash and are off by default.
+
+### Rendering and simulation
+
+- Corrected how linked particles follow moving sources across local and world coordinates. Kept package and group information when resolving animation, trail and projectile effects. Recovered missing flipbook bindings where the material has a single unambiguous sequence atlas.
+- Improved the timing and placement of independently spawned actors and their projectile effects. Stationary ground warnings now use the linked hit's transform when the caster moves before placement.
+- Corrected a rotating ground wave that covered the safe opening on Belgardin's No. 2 Just Guard. D3D11 uses the matching fan for this wave without cutting unrelated effects out of the scene.
+- Improved local lighting, reflections and metallic surfaces in arenas, and reduced geometry blocking the camera. Dark Baratron can now use a textured floor from a sublevel when the normal combat surface is missing. The first arena visit may rebuild its cache.
+- Asset Viewer shader counts now reflect sections in the displayed level of detail. Material diagnostics distinguish missing inputs that are actually sampled.
+
+### Documentation
+
+- Updated the README screenshots for the Music library, player, Sounds, Boss Attacks, Asset Library, mod editor and Mod Library. The gallery includes both Jukebox layouts and the attack audio panel. Each guide below Contents now expands independently.
+
+### Preview limits
+
+Some effects and clips are absent or cannot be resolved from the installed files. Arena lighting, dynamic platform changes, screen effects and server-driven timings remain approximations. Final Day can still look too dark. If a frame falls back to WebGL, include the message from **Inspect VFX**, the boss, attack path and timestamp when reporting it.

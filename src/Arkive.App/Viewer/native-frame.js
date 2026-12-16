@@ -25,8 +25,17 @@ export function captureFrame(viewer, player, live = false, scene = null) {
   const geometryIds = new Map();
   // Static geometry is shared across instances and frames; it must not consume the simulation allowance.
   let meshWords = 2_400_000, budget = 65_536 * 20, omitted = 0, needsColour = false;
+  let omission;
+  function omit(effect, emitter, reason) {
+    omitted++;
+    omission ??= `${reason} · ${effect.systemKey ?? effect.model?.system ?? 'effect'} · ${emitter.model.name}`;
+  }
   for (const { effect } of player.effects) {
-    for (const e of effect.drawEmitters ?? effect.emitters) {
+    const emitters = effect.drawEmitters ?? effect.emitters;
+    const maskWave = scene && effect.groundFan && emitters.some(e => e.alignMode === 2 && !e.drawMesh &&
+      !e.distortion && e.object.visible && /wave/i.test(e.materialName) &&
+      (live && e.nativeVisible && e.nativePlan || e.geometry?.instanceCount > 0));
+    for (const e of emitters) {
       const offset = live && e.distortion;
       const sim = live && e.nativeVisible ? e.nativePlan : null;
       const n = sim ? 0 : offset ? e.distortionCount : e.geometry?.instanceCount ?? 0;
@@ -35,23 +44,27 @@ export function captureFrame(viewer, player, live = false, scene = null) {
       e.object.updateWorldMatrix(true, false);
       e.object.userData.prepareParticles?.(camera);
       const mesh = e.drawMesh;
+      const fan = maskWave && e.alignMode === 2 && !mesh && !offset &&
+        /wave|eraseparticle/i.test(e.materialName) ? effect.groundFan : null;
+      if (fan && /eraseparticle/i.test(e.materialName)) continue;
       const factory = sim?.light ? 'light' : offset ? offset.factory : e.factory;
       const ribbon = factory?.startsWith('fparticlebeamtrail');
       if (!factory || !!(sim?.ribbon || e.ribbon) !== !!ribbon || (e.isTrail && !ribbon) ||
           (n + Number(!!ribbon)) * 20 > budget) {
-        omitted++;
+        omit(effect, e, !factory ? 'No native shader' :
+          (n + Number(!!ribbon)) * 20 > budget ? 'Particle limit' : 'Unsupported trail');
         continue;
       }
       let meshIndex = -1;
       if (mesh) {
         const { position, normal, uv, arkColor, arkTangent, arkUv1, arkUv2, arkUv3 } = e.geometry.attributes;
-        if (!position || !normal || !uv) { omitted++; continue; }
+        if (!position || !normal || !uv) { omit(effect, e, 'Missing mesh attributes'); continue; }
         const key = e.meshGeometry ?? e.geometry;
         if (!geometryIds.has(key)) {
           const indices = e.geometry.index?.array;
           const stride = arkUv2 || arkUv3 ? 24 : 20;
           const size = position.count * stride + (indices?.length ?? 0);
-          if (size > meshWords || indices?.length > 120000) { omitted++; continue; }
+          if (size > meshWords || indices?.length > 120000) { omit(effect, e, 'Mesh limit'); continue; }
           let packed = geometryCache.get(key);
           if (!packed) {
             const vertices = [];
@@ -109,7 +122,7 @@ export function captureFrame(viewer, player, live = false, scene = null) {
         socket: sim?.socket, simulation: sim ? { id: sim.id, seed: effect.seed, tick: effect.steps, stop: effect.stopStep ?? 2147483647,
           ground: effect.ground, anchor: effect.parent?.matrixWorld.elements ?? editorAnchor, generation: effect.generation,
           history: !sim.movable ? effect.history : null } : null,
-        meshIndex, instances, constants, alignment: e.alignMode, u: e.lockU, v: e.lockV, lift: e.lift,
+        meshIndex, instances, constants, fan, alignment: e.alignMode, u: e.lockU, v: e.lockV, lift: e.lift,
         pivot: e.pivotOffset.toArray(), frames: e.subImages, blend: !!e.material.uniforms.blendFrames.value });
     }
   }
@@ -141,7 +154,7 @@ export function captureFrame(viewer, player, live = false, scene = null) {
     projection[14] *= 0.01;
   }
   return { view, projection, sockets,
-    aspect: camera.aspect, time: player.time, groups, meshes, omitted, width, height, scene,
+    aspect: camera.aspect, time: player.time, groups, meshes, omitted, omission, width, height, scene,
     shaders: live && scene?.upload ? shaderHints(player.warm?.effects ?? (viewer.centimetres ? player.effects.map(item => item.effect) : [])) : null,
     depth: live ? inputs?.depth : encode(inputs?.depth), colour: live ? inputs?.colour : encode(inputs?.colour) };
 }
@@ -172,8 +185,10 @@ export function writeFrame(buffer, frame, previousMeshes, offset = 0, capacity =
   const simulated = frame.groups.some(g => g.simulation);
   const reuse = previousMeshes?.size && frame.meshes.length;
   const extraUvs = frame.meshes.some(m => m.stride === 24);
+  const fans = frame.groups.some(g => g.fan);
   int((frame.scene ? 3 : 1) | (simulated ? 12 : 0) | (reuse ? 16 : 0) | (frame.shaders?.length ? 32 : 0) |
-    (frame.output ? 64 : 0) | (extraUvs ? 128 : 0) | (frame.sockets?.length ? 256 : 0) | (frame.resolve2x ? 512 : 0));
+    (frame.output ? 64 : 0) | (extraUvs ? 128 : 0) | (frame.sockets?.length ? 256 : 0) | (frame.resolve2x ? 512 : 0) |
+    (fans ? 1024 : 0));
   if (frame.output) { int(frame.output); int(frame.bakeSlot ?? 0); }
   int(frame.width); int(frame.height); float(frame.aspect); float(frame.time);
   array(frame.view); array(frame.projection);
@@ -211,6 +226,7 @@ export function writeFrame(buffer, frame, previousMeshes, offset = 0, capacity =
     int(g.instances.length); array(g.instances); int(g.constants.length); array(g.constants);
     int(g.alignment); array(g.u); array(g.v); float(g.lift); array(g.pivot);
     int(g.frames[0]); int(g.frames[1]); int(g.blend);
+    if (fans) { int(g.fan ? 1 : 0); if (g.fan) array(g.fan); }
     if (simulated) {
       const sim = g.simulation;
       float(g.depth); int(sim?.id ?? 0);

@@ -1,3 +1,4 @@
+using Arkive.Core.Assets;
 using Arkive.Core.Particles;
 using Arkive.Core.Textures;
 
@@ -8,6 +9,8 @@ internal static class ParticleSmokeTests
     public static IReadOnlyList<SmokeTestCase> Cases { get; } =
     [
         new("reads Lost Ark particle property streams with their one-byte bools and named int tags", TestPropertyStream),
+        new("resolves duplicate particle names by package-relative group", TestPlaybackPath),
+        new("binds only a unique missing particle flipbook", TestAtlas),
         new("validates particle bone lists as arrays of name references", TestBoneNames),
         new("inherits particle defaults without replacing explicit false, zero or nested seed overrides", TestDefaults),
         new("tints particle colour tables by hue, keeping brightness, the header and darkening colours", TestTint),
@@ -15,6 +18,39 @@ internal static class ParticleSmokeTests
         new("applies particle edit settings once per value, scaling base colours but not their over-life scales", TestRecipe),
         new("tints only the particle colours in a chosen hue range, or only the white ones, keeping neutral multipliers", TestTintSelected),
     ];
+
+    private static void TestAtlas()
+    {
+        const string atlas = "fx_j_fire_sq8x8_01";
+        var shape = new Dictionary<string, string> { ["shape_tex"] = "fx_c_symbol_003" };
+        Assert(ParticleMaterialInfo.ResolveTrailingTexture(1, 2, ["flow"], shape) == "fx_c_symbol_003" &&
+               ParticleMaterialInfo.ResolveTrailingTexture(1, 3, ["flow"], shape) is null &&
+               ParticleMaterialInfo.ResolveTrailingTexture(1, 2, ["fx_c_symbol_003"], shape) is null,
+            "the trailing mask was lost or duplicated");
+        shape.Add("colour", "another");
+        Assert(ParticleMaterialInfo.ResolveTrailingTexture(1, 2, ["flow"], shape) is null,
+            "ambiguous collected defaults were guessed");
+        string[] references = ["noise", atlas];
+        Assert(ParticleMaterialInfo.ResolveAtlas("subuv_texture", references, ["Noise"]) == atlas &&
+               ParticleMaterialInfo.ResolveAtlas("TextureSubUV", references, ["noise"]) == atlas,
+            "the shader sampled a solid rectangle instead of the unused flipbook");
+        Assert(ParticleMaterialInfo.ResolveAtlas("texture", references, ["noise"]) is null &&
+               ParticleMaterialInfo.ResolveAtlas("texturesubuv", references, []) is null &&
+               ParticleMaterialInfo.ResolveAtlas("texturesubuv", references, [atlas]) is null &&
+               ParticleMaterialInfo.ResolveAtlas("texturesubuv", [.. references, "smoke_sq4x4"], ["noise"]) is null,
+            "a non-atlas or ambiguous texture was bound by inference");
+    }
+
+    private static void TestPlaybackPath()
+    {
+        var system = new AssetCatalogEntry(1, "dust", "encoded.dust", "ParticleSystem", default, 0, 0);
+        var water = system with { ExportIndex = 2, ObjectPath = "encoded.water.dust" };
+        var catalog = new AssetCatalog { Summary = null!, Names = [], Exports = [], Imports = [],
+            Assets = [water, system], ProtectionProviderName = "" };
+        Assert(ParticleEffects.ResolvePlaybackPath(catalog, "FX_Test.Dust") == system.ObjectPath &&
+            ParticleEffects.ResolvePlaybackPath(catalog, "FX_Test.Water.Dust") == water.ObjectPath &&
+            ParticleEffects.ResolvePlaybackPath(catalog, "FX_Test.Other.Dust") == null, "qualified particle lookup");
+    }
 
     private static void TestTintSelected()
     {

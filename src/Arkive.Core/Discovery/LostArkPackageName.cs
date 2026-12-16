@@ -88,6 +88,15 @@ public static class LostArkPackageName
         return output.ToString();
     }
 
+    /// <summary>Resolve a known game resource without scanning the whole installation.</summary>
+    public static string EncodedStem(string alias)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(alias);
+        if (alias.Length > 128 || alias.Any(c => !char.IsAsciiLetterOrDigit(c) && c is not ('_' or '-')))
+            throw new ArgumentException("Expected a package alias.", nameof(alias));
+        return Encode(alias.ToUpperInvariant());
+    }
+
     private static string Encode(string original)
     {
         var input = Escape(original);

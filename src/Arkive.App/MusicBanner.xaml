@@ -1,0 +1,104 @@
+<UserControl x:Class="Arkive.App.MusicBanner"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             Height="150" IsHitTestVisible="False" Focusable="False">
+    <Border BorderBrush="#373740" BorderThickness="1">
+        <Grid ClipToBounds="True" SizeChanged="Frame_SizeChanged" x:Name="Frame">
+            <Border x:Name="Backdrop" HorizontalAlignment="Left" Opacity=".64" RenderOptions.BitmapScalingMode="HighQuality">
+                <Border.OpacityMask>
+                    <LinearGradientBrush StartPoint="0,0" EndPoint="1,0">
+                        <GradientStop Color="Transparent" Offset=".15"/>
+                        <GradientStop Color="Black" Offset=".64"/>
+                        <GradientStop Color="Transparent" Offset="1"/>
+                    </LinearGradientBrush>
+                </Border.OpacityMask>
+            </Border>
+            <Border x:Name="Scene" HorizontalAlignment="Right" RenderOptions.BitmapScalingMode="HighQuality">
+                <Border.OpacityMask>
+                    <LinearGradientBrush StartPoint="0,0" EndPoint="1,0">
+                        <GradientStop Color="Transparent" Offset="0"/>
+                        <GradientStop Color="#55000000" Offset=".16"/>
+                        <GradientStop Color="#E6000000" Offset=".35"/>
+                        <GradientStop Color="Black" Offset=".46"/>
+                    </LinearGradientBrush>
+                </Border.OpacityMask>
+            </Border>
+            <Border x:Name="Halo" Visibility="Collapsed">
+                <Border.Background>
+                    <RadialGradientBrush Center=".73,.45" GradientOrigin=".73,.45" RadiusX=".24" RadiusY="1.1">
+                        <GradientStop Color="#8C080808" Offset=".12"/>
+                        <GradientStop Color="#36101010" Offset=".58"/>
+                        <GradientStop Color="#00101010" Offset="1"/>
+                    </RadialGradientBrush>
+                </Border.Background>
+            </Border>
+            <Canvas>
+                <Image x:Name="Portrait" Stretch="Fill" RenderOptions.BitmapScalingMode="HighQuality"/>
+            </Canvas>
+            <Border>
+                <Border.Background>
+                    <LinearGradientBrush StartPoint="0,0" EndPoint="0,1">
+                        <GradientStop Color="#00060606" Offset=".25"/>
+                        <GradientStop Color="#25060606" Offset=".77"/>
+                        <GradientStop Color="#75060606" Offset="1"/>
+                    </LinearGradientBrush>
+                </Border.Background>
+            </Border>
+            <!-- A single scalable score across the open side of the library scene. -->
+            <Viewbox x:Name="Score" Visibility="Collapsed" HorizontalAlignment="Left" Stretch="Uniform">
+                <Canvas Width="720" Height="148">
+                    <Canvas.OpacityMask>
+                        <LinearGradientBrush StartPoint="0,0" EndPoint="1,0">
+                            <GradientStop Color="Transparent" Offset="0"/>
+                            <GradientStop Color="Black" Offset=".23"/>
+                            <GradientStop Color="#CF000000" Offset=".62"/>
+                            <GradientStop Color="Transparent" Offset="1"/>
+                        </LinearGradientBrush>
+                    </Canvas.OpacityMask>
+                    <Path Stroke="#9BFFEAC0" StrokeThickness="1" Data="
+                        M0 80 C80 80 160 36 240 36 S400 83 480 83 640 16 720 16
+                        M0 88 C80 88 160 44 240 44 S400 91 480 91 640 24 720 24
+                        M0 96 C80 96 160 52 240 52 S400 99 480 99 640 32 720 32
+                        M0 104 C80 104 160 60 240 60 S400 107 480 107 640 40 720 40
+                        M0 112 C80 112 160 68 240 68 S400 115 480 115 640 48 720 48"/>
+                    <Path Fill="#FFF1D0" Canvas.Left="150" Canvas.Top="18" Data="
+                        M14 58 C2 54 6 38 18 38 C37 38 36 65 16 65 C3 65 -5 52 3 39
+                        C10 28 28 19 19 4 C11 9 12 24 14 35 L21 68
+                        C24 84 5 85 5 75 A5 5 0 1 1 11 80 C17 81 21 76 19 68
+                        L12 34 C9 19 11 7 18 0 C36 19 12 36 8 44 C-1 60 17 69 24 59
+                        C33 46 13 38 11 50 Q10 54 14 58 Z"/>
+                    <Path Fill="#FFEFCE" Data="F1
+                        M244 60 a6 4 -24 1 1 -11 4 a6 4 -24 1 1 11 -4
+                        M284 51 a6 4 -24 1 1 -11 4 a6 4 -24 1 1 11 -4
+                        M344 82 a6 4 -24 1 1 -11 4 a6 4 -24 1 1 11 -4
+                        M404 83 a6 4 -24 1 1 -11 4 a6 4 -24 1 1 11 -4
+                        M444 96 a6 4 -24 1 1 -11 4 a6 4 -24 1 1 11 -4
+                        M484 107 a6 4 -24 1 1 -11 4 a6 4 -24 1 1 11 -4
+                        M564 86 a6 4 -24 1 1 -11 4 a6 4 -24 1 1 11 -4
+                        M604 62 a6 4 -24 1 1 -11 4 a6 4 -24 1 1 11 -4
+                        M242.5 61 V30 L284 21 V52 H282.5 V26 L244 35 V61 Z
+                        M342.5 83 V52 H344 V83 Z M402.5 84 V53 L444 66 V97 H442.5 V71 L404 58 V84 Z
+                        M482.5 108 V77 H484 V108 Z M562.5 87 V55 L604 32 V63 H602.5 V38 L564 60 V87 Z"/>
+                    <Path Fill="#FFFFF3" Data="
+                        M208 80 Q208 88 214 89 Q208 89 208 98 Q207 89 201 89 Q207 88 208 80
+                        M369 35 Q369 42 374 42 Q369 43 369 49 Q368 43 364 42 Q368 42 369 35
+                        M525 53 Q525 64 533 64 Q525 65 525 75 Q524 65 516 64 Q524 64 525 53"/>
+                </Canvas>
+            </Viewbox>
+            <Border x:Name="LabelShade" HorizontalAlignment="Left" Background="{Binding Background, ElementName=Frame}">
+                <Border.OpacityMask>
+                    <LinearGradientBrush StartPoint="0,0" EndPoint="1,0">
+                        <GradientStop Color="Black" Offset=".64"/>
+                        <GradientStop Color="Transparent" Offset="1"/>
+                    </LinearGradientBrush>
+                </Border.OpacityMask>
+            </Border>
+            <StackPanel x:Name="Labels" HorizontalAlignment="Left" VerticalAlignment="Center" Margin="24,0">
+                <TextBlock x:Name="Category" FontWeight="SemiBold" Foreground="#ECECEC" FontSize="11.5" TextTrimming="CharacterEllipsis"/>
+                <TextBlock x:Name="Title" FontWeight="SemiBold" Foreground="White" FontSize="30" Margin="-1,3,0,3"
+                           TextWrapping="Wrap" TextTrimming="CharacterEllipsis"/>
+                <TextBlock x:Name="Subtitle" Foreground="#F0F0F0" FontSize="13" TextTrimming="CharacterEllipsis"/>
+            </StackPanel>
+        </Grid>
+    </Border>
+</UserControl>

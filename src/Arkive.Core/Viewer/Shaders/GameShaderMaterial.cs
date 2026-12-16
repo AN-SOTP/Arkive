@@ -196,6 +196,7 @@ public static class GameShaderMaterial
                 ? expression < bindings.TextureSlots.Count ? bindings.TextureSlots[expression] : -1
                 : expression;
             if (slot < 0) continue;
+            slotParameters[slot] = (texture.Parameter, false);
             string? name = null;
             if (texture.Parameter is not null) material.Textures.TryGetValue(texture.Parameter, out name);
             // Character-creator textures (var_*_ui) the instance leaves unset hold placeholders such as flat_red;
@@ -208,10 +209,18 @@ public static class GameShaderMaterial
             if (name is null && texture.Parameter is null && material.ReferencedTextures is { } referenced &&
                 texture.TextureIndex >= 0 && texture.TextureIndex < referenced.Count)
                 name = referenced[texture.TextureIndex];
+            // Some particle masters store their last unnamed sampler only in CollectedTextureParameters.
+            if (sceneTexture != null && name is null && texture.Parameter is null &&
+                expression == texture.TextureIndex && expressions.Textures.Take(expression).Select((entry, i) =>
+                    entry is UniformTexture { Parameter: null } prior && prior.TextureIndex == i).All(match => match))
+                name = Particles.ParticleMaterialInfo.ResolveTrailingTexture(texture.TextureIndex, expressions.Textures.Count,
+                    material.ReferencedTextures, material.Textures);
             // A material that references exactly one texture leaves no doubt which one an unset parameter means
             // (effect masters like FX_C_Pa_SmokeSeq_01_Tr keep no collected default for their texturesubuv).
             if (name is null && texture.Parameter is not null && !customization && material.ReferencedTextures is { Count: 1 } only)
                 name = only[0];
+            if (name is null && sceneTexture is not null)
+                name = Particles.ParticleMaterialInfo.ResolveAtlas(texture.Parameter, material.ReferencedTextures, material.Textures.Values);
             // The engine's "null" texture is transparent black; its exported PNG has lost the alpha, which as a
             // decal mask would paint the whole region (Beatrice's face turned white).
             if (sceneTexture != null && Particles.ParticleMaterialInfo.IsEditorLabel(name))
@@ -246,7 +255,15 @@ public static class GameShaderMaterial
 
         var settings = new Dictionary<string, TextureSamplingInfo>(StringComparer.Ordinal);
         foreach (var (slot, name) in slotTextures)
-            if (samplers.ContainsKey($"ark_gt{slot}")) settings[$"ark_gt{slot}"] = sampling(name);
+            if (samplers.ContainsKey($"ark_gt{slot}"))
+            {
+                var info = sampling(name);
+                if (sceneTexture is not null && slotParameters[slot].Parameter is null &&
+                    material.Textures.TryGetValue("shape_tex", out var shape) && name.Equals(shape, StringComparison.OrdinalIgnoreCase) &&
+                    material.ReferencedTextures?.Contains(name, StringComparer.OrdinalIgnoreCase) == false)
+                    info = info with { AddressX = info.AddressX ?? "TA_Clamp", AddressY = info.AddressY ?? "TA_Clamp" };
+                settings[$"ark_gt{slot}"] = info;
+            }
 
         DxbcTranslation translation;
         var zeroOffset = false;
@@ -276,19 +293,28 @@ public static class GameShaderMaterial
                 (colours.Contains(slot) || depth) ? sceneTexture!(colours.Contains(slot)) : null;
             if (!screen && DxbcGlslTranslator.EnvironmentBrdfSlot(assembly) is int brdf && !samplers.ContainsKey($"ark_gt{brdf}"))
                 neutralSlots.TryAdd(brdf, TextureDefault.NeutralBrdf);
+            var sampledDefaults = new SortedSet<int>();
             translation = DxbcGlslTranslator.Translate(
                 assembly,
                 slot => samplers.ContainsKey($"ark_gt{slot}") || Scene(slot) is not null,
                 slot => settings.TryGetValue($"ark_gt{slot}", out var info) ? TexturePropertyProbe.SamplesSrgb(info)
                     : colours.Contains(slot) && Scene(slot) is not null,
-                slot => !neutralSlots.TryGetValue(slot, out var value) ? null : value switch
+                slot => !neutralSlots.TryGetValue(slot, out var value) ? null : DefaultSample(slot, value));
+            string DefaultSample(int slot, TextureDefault value)
+            {
+                sampledDefaults.Add(slot);
+                return value switch
                 {
                     TextureDefault.FlatNormal => "vec4(0.5, 0.5, 1.0, 1.0)",
                     TextureDefault.Black => "vec4(0.0, 0.0, 0.0, 1.0)",
                     TextureDefault.White => "vec4(1.0)",
                     TextureDefault.NeutralBrdf => "vec4(0.0, 1.0, 0.0, 1.0)",
                     _ => "vec4(0.0)"
-                });
+                };
+            }
+            if (sampledDefaults.Count > 0)
+                notes.Add("Sampled defaults: " + string.Join(", ", sampledDefaults.Select(slot =>
+                    $"t{slot} ({slotParameters.GetValueOrDefault(slot).Parameter ?? "unnamed"}): {neutralSlots[slot]}")));
             foreach (var slot in translation.Textures2D)
                 if (Scene(slot) is { } reference) samplers[$"ark_gt{slot}"] = reference;
         }

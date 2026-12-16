@@ -79,11 +79,12 @@ public partial class MainWindow
         if (MusicFilterBar == null || MusicGate == null || MusicStars == null) return;
         bool gated = MusicGate.Visibility == Visibility.Visible;
         double width = MusicFilterBar.ActualWidth;
-        bool compact = width < (gated ? 980 : 805);
+        int switcher = MusicLayouts?.Visibility == Visibility.Visible ? 80 : 0;
+        bool compact = width < (gated ? 980 : 805) + switcher;
         MusicStars.Content = compact ? "★" : "★ Favourites only";
         MusicGate.Width = width < 920 ? 105 : 138;
         MusicSection.Width = width < 880 ? 138 : 166;
-        MusicAlbum.Width = Math.Clamp(width - 425 - MusicSection.Width - (gated ? MusicGate.Width + 8 : 0)
+        MusicAlbum.Width = Math.Clamp(width - 425 - switcher - MusicSection.Width - (gated ? MusicGate.Width + 8 : 0)
             + (compact ? 90 : 0), 112, 316);
     }
 }

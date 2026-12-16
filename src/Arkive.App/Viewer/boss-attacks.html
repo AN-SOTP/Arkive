@@ -61,6 +61,7 @@
           <button id="view3dButton" title="The boss playing the attack, with its effects and the same hit areas and warnings on the ground. Drag to turn, right-drag to move, wheel to zoom.">3D view</button>
         </span>
         <button id="vfxButton" hidden aria-expanded="false" aria-controls="vfxPanel">Inspect VFX</button>
+        <button id="audioButton" hidden disabled aria-expanded="false" aria-controls="audioPanel">Audio</button>
         <button id="fitAttack" hidden disabled title="Centre the 3D camera on this attack and its hit areas">Fit attack</button>
         <button id="lightingButton" hidden aria-expanded="false" disabled>Lighting</button>
         <button id="arenaButton" hidden aria-pressed="false" disabled title="Preview the recorded spawn and map lighting in Direct3D. First load builds the zone.">Arena</button>
@@ -87,7 +88,16 @@
       <canvas id="map"></canvas>
       <div id="view3d" hidden></div>
       <div id="arenaStatus" role="status" hidden></div>
+      <section id="audioPanel" hidden aria-label="Attack audio">
+        <label><input type="checkbox" id="syncAudio"> Play single-source cues with attack</label>
+        <label>Volume <input type="range" id="cueVolume" min="0" max="100" value="35"></label>
+        <div id="audioStatus" class="muted" role="status"></div>
+        <div class="muted">Jump to a time or audition a clip. Alternatives are manual. This is a preview, not the in-game mix.</div>
+        <div id="audioList"></div>
+      </section>
       <section id="vfxPanel" hidden>
+        <label title="Preview the attack’s authored screen materials. May include flashes, noise and blur. Only effects with scene sampling or a distortion pass are shown."><input id="screenFx" type="checkbox"> Screen effects (may flash)</label>
+        <div class="muted" id="screenSummary"></div>
         <button id="allVfx">Show all emitters</button>
         <button id="nativeVfx" title="Pause and draw supported particles with the original vertex and pixel shaders">D3D11 snapshot</button>
         <div id="nativeStatus" class="muted"></div>

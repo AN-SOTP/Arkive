@@ -97,15 +97,23 @@ Player classes, bosses and other NPCs play their skills from the game's own skil
 |---|---|
 | ![Belgardin highlighted blue during a Counter window](docs/screenshots/boss-attacks-3d.png) | ![Belgardin highlighted yellow during a Just Guard warning](docs/screenshots/boss-guard.png) |
 
+Open **Audio** on a 3D attack to see which sounds can play automatically and which need a manual choice.
+
+![Belgardin No. 2 at 3.30 seconds with the Audio panel showing four single-source cues and four manual choices](docs/screenshots/boss-audio.png)
+
 ### Music Library and Player
 
-In **Explore → Music**, browse the soundtrack by raid and gate. Here, Thaemine’s Gate 4 battle theme is selected. The [music guide](#music) explains how to queue a gate and switch phases.
+In **Explore → Music**, browse the soundtrack by raid and gate or switch the Jukebox to a grid of covers. The [music guide](#music) explains how to queue a gate and switch phases.
 
 ![Arkive’s Music tab showing Thaemine Gate 4 recordings and the selected battle theme](docs/screenshots/music.png)
 
-The player stays at the bottom of Arkive as you switch pages. Drag the waveform to seek or mark **A** and **B** to repeat a passage.
+| Illustrated list | Cover grid |
+|---|---|
+| ![Jukebox with Swords Crossed selected in the illustrated list](docs/screenshots/music-list.png) | ![The same track selected in the Jukebox cover grid](docs/screenshots/music-covers.png) |
 
-![Music player with waveform, playback controls, A–B repeat, shuffle and volume](docs/screenshots/music-player.png)
+The player stays at the bottom of Arkive as you switch pages. Use the star to save the version you’re hearing, drag the waveform to seek or mark **A** and **B** to repeat a passage.
+
+![Music player with artwork, waveform, A–B repeat, favourite star, shuffle and volume](docs/screenshots/music-player.png)
 
 ### Tweaks (WIP)
 
@@ -133,8 +141,10 @@ https://github.com/user-attachments/assets/81b639c8-ce7a-41b1-869f-009deb6645c7
 
 - [Install and first run](#install-and-first-run)
 - [GUI workflow](#gui-workflow)
-- [3D viewers and Direct3D 11](#3d-viewers-and-direct3d-11)
-- [Boss Attacks](#boss-attacks)
+  - [Music](#music)
+  - [Sounds](#sounds)
+  - [3D viewers and Direct3D 11](#3d-viewers-and-direct3d-11)
+  - [Boss Attacks](#boss-attacks)
 - [Game names and metadata](#game-names-and-metadata)
 - [CLI workflow](#cli-workflow)
 - [How it works](#how-it-works)
@@ -145,16 +155,27 @@ https://github.com/user-attachments/assets/81b639c8-ce7a-41b1-869f-009deb6645c7
 - [Limitations and known issues](#limitations-and-known-issues)
 - [Privacy, security and licensing](#privacy-security-and-licensing)
 
-## Install and first run
+<details>
+<summary><strong>Install and first run</strong></summary>
 
-### Requirements
+<a name="install-and-first-run"></a>
+
+<details>
+<summary><strong>Requirements</strong></summary>
+
+<a name="requirements"></a>
 
 - Windows 11 is recommended, 64-bit x64-compatible. The installer allows Windows 10 1809+, but .NET/OS support depends on edition and lifecycle; see [Microsoft's supported OS list](https://github.com/dotnet/core/blob/main/release-notes/10.0/supported-os.md). Older Windows and Windows on ARM are not verified Arkive targets.
 - A Western/global Steam Lost Ark installation; write access to its Packages folder when applying/restoring mods.
 - Space for exports, decoded packages, staged builds and original backups. A large kit can use several times its source package size.
 - The 3D viewers require the Microsoft Edge WebView2 Runtime, even when Direct3D 11 renders the scene. Hardware acceleration is recommended for complex effects and arenas.
 
-### Installer
+</details>
+
+<details>
+<summary><strong>Installer</strong></summary>
+
+<a name="installer"></a>
 
 1. Download the latest `Arkive-Setup-X.Y.Z-win-x64.exe` from [Releases](https://github.com/AN-SOTP/Arkive/releases/latest). Optionally compare `Get-FileHash -Algorithm SHA256 PATH` with the release's `.sha256` file.
 2. Close running Arkive instances, run the installer and choose destination/shortcut options.
@@ -165,7 +186,12 @@ The per-user installer needs no administrator access and installs to `%LOCALAPPD
 
 The preview installer is **not Authenticode-signed**. Windows may show an unknown-publisher/SmartScreen warning. Verify trusted source and hashes; hashes are not publisher signatures.
 
-### Data and existing libraries
+</details>
+
+<details>
+<summary><strong>Data and existing libraries</strong></summary>
+
+<a name="data-and-existing-libraries"></a>
 
 Installed Arkive keeps `mods`, `staging`, `cache`, `backups`, `logs` and downloaded `updates` under `%LOCALAPPDATA%\Arkive`. Application upgrades/uninstall preserve this folder. Uninstall does not restore the game: restore active mods first.
 
@@ -180,7 +206,14 @@ $env:ARKIVE_DATA_ROOT = 'E:\ArkiveData'
 
 Use a trusted local folder, not the game's Packages directory. Avoid simultaneous instances against one data root. Back up the whole data folder for migration: shared `.arkive` files are portable, but drafts, source evidence and restore receipts are separate.
 
-## GUI workflow
+</details>
+
+</details>
+
+<details>
+<summary><strong>GUI workflow</strong></summary>
+
+<a name="gui-workflow"></a>
 
 Press **Ctrl+K** to find a tool, mod or asset from any workspace. Use the picture button in the header to change the artwork and accent colour.
 
@@ -192,7 +225,10 @@ Press **Ctrl+K** to find a tool, mod or asset from any workspace. Use the pictur
 | **Customise** | Change the login screen, fonts or language and manage interface tweaks. |
 | **Tools** | Check index status, review game updates, run diagnostics or manage package projects. |
 
-### Asset Library
+<details>
+<summary><strong>Asset Library</strong></summary>
+
+<a name="asset-library-1"></a>
 
 Search **All names and filenames** by package filename, object, class or in-game name; the index includes assets whose class is not moddable. Filter by asset type and class: a base body's class filter also finds the classes built on it, so Female Warrior shows Slayer and Valkyrie skins too. From a result you can inspect it in UModel, browse its package, export it, copy its identity or follow its relationships, each labelled as a database link, a verified dependency or a candidate.
 
@@ -212,7 +248,12 @@ The index is resumable and keeps itself up to date: each time the Asset Library 
 
 **Zone names** are searches too: type Final Day and a map card appears above the results, and results name the maps an asset is used in. Map cards and map results are left out when a class filter is set or the asset type is one maps do not hold. **Open in Zone Viewer** lists the map's parts by kind (terrain, sky, fog, lighting and colour grading, effects, characters, meshes, materials, textures), each marked **Only this map** or **Shared with N other maps**, with **Recolour and add to mod**, **Add selected to mod** and **Export selected…**. Its **3D Map (Early Preview)** tab draws the whole map with its baked lighting, fog and colour grading; it is very rough, and many areas will not look as they do in game.
 
-### Create
+</details>
+
+<details>
+<summary><strong>Create</strong></summary>
+
+<a name="create"></a>
 
 1. Choose **Workshop → Create mod** or **New mod** in the Mods workspace. Enter a name and optional version, author and description. **Create mod** saves a draft and opens **Edit mods** without changing the game.
 2. Expand **Add assets**, search and select results. **Add asset only** prepares one editable GLB, PNG/DDS or material project. **Add mesh + textures/materials** prepares a skeletal mesh with every texture and material it uses. References start excluded; tick **Include** only for assets your mod should replace. Where a package holds two same-named textures or materials, the working list shows their group so they can be told apart. You can also select an asset in **Explore → Asset library** and use **Add asset only** or **Add mesh + linked assets** in its inspector.
@@ -222,7 +263,12 @@ The index is resumable and keeps itself up to date: each time the Asset Library 
 6. **Preview changes** shows the result without changing files. **Save and apply** saves, enables, shows the plan and applies after you confirm.
 7. **Share** saves and validates before copying the portable file where you choose.
 
-### Edit
+</details>
+
+<details>
+<summary><strong>Edit</strong></summary>
+
+<a name="edit"></a>
 
 Choose **Mods → Edit mod**, or use the mod selector in **Workshop → Edit mods**. Missing working copies are prepared against a verified clean client (from verified backups when a mod is installed), and existing working edits are kept. Edit, save, then preview or apply with the game closed.
 
@@ -230,7 +276,12 @@ Choose **Mods → Edit mod**, or use the mod selector in **Workshop → Edit mod
 
 Ctrl-click toggles rows, Shift-click selects a range and Ctrl+A selects every row. **Remove selected** works on all selected assets. Pane sizes, density, theme and banner choices are remembered.
 
-### Simple Upscale
+</details>
+
+<details>
+<summary><strong>Simple Upscale</strong></summary>
+
+<a name="simple-upscale"></a>
 
 **Workshop → Simple upscale** reshapes player bodies and outfits, and the NPCs Brelshaza, Echidna, Nineveh, Serca and Beatrice, without Blender. Search for an outfit piece and choose **Open in proportion editor** (tick **Open the whole outfit** for its other pieces too). Sliders cover the arms and neck, breasts or chest, waist and belly, hips and buttocks (including height), and legs; the model changes as you move them. **Save as mod** saves a new mod with each piece reshaped.
 
@@ -242,7 +293,12 @@ Ctrl-click toggles rows, Shift-click selects a range and Ctrl+A selects every ro
 - To change a saved upscale mod, right-click it in **Mods** and choose **Edit Simple Upscale** (or open it in **Edit Mods** and choose **Edit in proportion editor**). The editor's button then reads **Update mod** and saves into that mod; if it is on, choose **Apply changes** to put the new shape in the game. A body-wide mod (or one with more than 20 pieces) opens in one outfit as a preview, Nightwear when it has it; saving reshapes every outfit of its body again (or all of the mod's pieces), with progress and **Stop** in **Simple Upscale**.
 - A mod changes the outfit for every character you see wearing it. Very large values can still make pieces overlap.
 
-### Outfit Swap
+</details>
+
+<details>
+<summary><strong>Outfit Swap</strong></summary>
+
+<a name="outfit-swap"></a>
 
 **Workshop → Outfit swap** puts any player outfit in place of another, on any body: for example an Assassin's anniversary outfit worn as a Slayer's class skin. Search on the left for the outfit to wear and on the right for the one it replaces, by in-game or object name. The class box above each list shows one class's own skins and its body's outfits. Select one of each and choose **Preview swap…**; right-click an outfit to open it alone in the Asset Viewer.
 
@@ -254,20 +310,32 @@ Ctrl-click toggles rows, Shift-click selects a range and Ctrl+A selects every ro
 - The preview shows the new body's face and hair and plays its animations. **Save as mod** saves the swap through the usual mesh, skeleton and animation checks.
 - Outfit Swap is not 100% accurate, and there will be issues: see [Limitations and known issues](#limitations-and-known-issues).
 
-### Particle effects and interface
+</details>
+
+<details>
+<summary><strong>Particle effects and interface</strong></summary>
+
+<a name="particle-effects-and-interface"></a>
 
 **Particle effects** are a mod type: search for an effect, **Preview** it in its own window, or add it in **Edit Mods** and choose **Edit effect**. The window plays the effect live and shows each change as it is made: tint colour and strength, and multipliers for brightness, opacity, size, lifetime, spawn rate and speed, with emitters you can hide one by one.
 
 **Interface movies** (the game's HUD and menu movies) are a mod type too, and interface names are searchable, so "health bar" finds the picture that draws it. In Edit Mods, **Edit colours** recolours a texture whole or one named part of an interface atlas at a time.
 
-### Music
+</details>
+
+<details>
+<summary><strong>Music</strong></summary>
+
+<a name="music"></a>
 
 Open **Explore → Music** for the soundtrack. On the first visit, Arkive checks the sound index, reads the sound banks and looks up English Jukebox titles in the background. You can switch pages while it loads. Returning to Music reuses the loaded catalogue. Use **Refresh** after a game update. If the titles are unavailable, you can still browse the audio events.
 
-![Music in Explore showing Thaemine Gate 4, the selected battle recording, its two game events and the waveform player](docs/screenshots/music.png)
+Choose **Jukebox** and use **Illustrated list** or **Cover grid** next to the filters. Both layouts keep the same selection, sorting and right-click actions. If your installation lacks artwork for a track, you can still find and play it by title.
+
+Use **+ Queue** for one recording or **+ Queue results** for all matching recordings in list order. In raid and dungeon albums, the latter button reads **+ Queue visible**.
 
 * Search by title, album, boss, area, event name or source ID. Choose **Jukebox** to compare 2D and 3D versions. **Favourite** saves the selected version. **Favourites only** narrows the current search, collection and album to starred entries. **Compare** looks for closely matching recordings with similar durations. A waveform match is a suggestion. A shared source means the events actually use the same clip.
-* Choose **Raids** or **Abyssal Dungeons**, then an activity. A gate selector appears for multi-gate encounters. Select a recording and use **Game events** to inspect its different playback purposes and original names. **+ Queue gate** appends the estimated route and **Play queue** starts it. **Join queued cues** prepares the next recording and lets the current sequence finish. Denouement Gate 2 offers a hidden route. **+ Queue visible** includes each visible recording once. See [raid music and gate order](#raid-music-and-gate-order).
+* Choose a raid or dungeon album from **All music**, **Raids** or **Abyssal Dungeons**. A gate selector appears for multi-gate encounters. The banner shows the location or boss when artwork is available. Select a recording and use **Game events** to inspect its different playback purposes and original names. **+ Queue gate** appends the estimated route and **Play queue** starts it. **Join queued cues** prepares the next recording and lets the current sequence finish. Denouement Gate 2 offers a hidden route. See [raid music and gate order](#raid-music-and-gate-order).
 * Hover over waveform lines and the label under the waveform to identify segment changes, loop passes, the playhead and scheduled switches.
 * To change raid phase, play one cue and select another. Choose **At next exit** or **Crossfade now** in the details panel. The bar above the player shows the destination and time remaining. **Resume at** lets you return to a timed playlist you left earlier.
 * Right-click a track to play it next, queue it, favourite the selected version, compare recordings, inspect the event or export audio. Right-click a queue item or related recording to show it in the library. The queue and favourites are saved with your settings.
@@ -275,17 +343,28 @@ Open **Explore → Music** for the soundtrack. On the first visit, Arkive checks
 * Double-click a track or press Enter to play. The player stays available across pages. Drag the waveform to seek, use **A** and **B** to repeat a passage and **×** to clear it. Repeat one track, the queue or just the loop. Choose **Intro + loop** to hear supported intros and loops. **Full cycle** repeats every segment in the specified order. A **cue timing only** label indicates that the in-game mix may differ. Select individual clips for alternative takes and interactive music.
 * **Export** renders the selected version as a tagged WAV or FLAC. Choose a loop count and an ending. Volume and A–B practice points only affect listening. **Inspect** opens the original sound controls. Listening and exporting do not replace game audio.
 
-#### Music player
+<details>
+<summary><strong>Music player</strong></summary>
 
-![The persistent music player with previous, play, next, waveform, A–B, shuffle, repeat and volume controls](docs/screenshots/music-player.png)
+<a name="music-player"></a>
 
-The player stays at the bottom of Arkive when you switch workspaces. Click the track title to return to its entry. The vertical line in the waveform marks the start of the next segment or loop. Hover over a marker to see its exact time.
+![The persistent music player with track artwork, favourite, transport, waveform, A–B, shuffle, repeat and volume controls](docs/screenshots/music-player.png)
 
-#### Raid music and gate order
+The player stays at the bottom of Arkive when you switch workspaces. Click the track title to return to its entry. The player’s star always acts on the version you’re hearing, even if you’re comparing another recording in the library. The vertical line in the waveform marks the start of the next segment or loop. Hover over a marker to see its exact time.
+
+</details>
+
+<details>
+<summary><strong>Raid music and gate order</strong></summary>
+
+<a name="raid-music-and-gate-order"></a>
 
 In **Explore → Music**, choose **Raids** or **Abyssal Dungeons** and pick an activity. The **Gates** selector appears beside the activity for encounters with multiple checkpoints. You can filter by stage or search for a boss, event name or source ID.
 
-##### One recording, multiple uses
+<details>
+<summary><strong>One recording, multiple uses</strong></summary>
+
+<a name="one-recording-multiple-uses"></a>
 
 A row represents one playback arrangement. **Game events** in the details panel lists where that recording is used. Selecting an event updates its purpose, original name, versions and inspection target. Search, stage and activity filters match the individual uses. When several match, Arkive favours ordinary battle and ready cues over skips and setup events. Saved queues and favourites retain the original event and version keys.
 
@@ -293,14 +372,24 @@ For example, **Stairs of Worship · Skip** starts playlist 28611325 after a cuts
 
 The comparison checks source identity, order, trims, segment boundaries, repetition counts and the loop start. Where different IDs have matching timing, size and audio formats, Arkive checks the full WEM data with SHA-256 before grouping. If a read fails, the sources stay separate. Different mixes, cuts and intro arrangements can share a song title and still have their own rows.
 
-##### Activity guide
+</details>
+
+<details>
+<summary><strong>Activity guide</strong></summary>
+
+<a name="activity-guide"></a>
 
 * **Abyss Raid · Argos** has three phases in the Temple of Reconstructed Memory. Gate 3 puts the introduction before the main phase, despite its higher event number. Choose a weather cue manually for an alternative. The default queue avoids playing every weather change.
 * **Epic Raid · Behemoth** uses Neglected Ancient Ruin and Behemoth's Hideout. Their loading events are `DesertedAR` and `BeheN` in the mode bank.
 * **Legion Raid · Thaemine** has four gates. Valtan and Vykas have two current gates. Kakul-Saydon and Akkan have three. Brelshaza has four. The older Vykas and Brelshaza encounters are accessible separately.
 * **Abyssal Dungeons** includes Kayangel, Ivory Tower of Chaos, Horizon Cathedral and the earlier dungeons. Dungeons with their own entrance and no internal checkpoints are listed separately. The retired Firehorn fight is in the Ivory Tower legacy album.
 
-##### Where the titles come from
+</details>
+
+<details>
+<summary><strong>Where the titles come from</strong></summary>
+
+<a name="where-the-titles-come-from"></a>
 
 The Jukebox links its own events to English titles through `TownMusic.PlayMusic` and `TownMusic.MusicName`. Choose **Other → Music Box of Memories** for an additional set of directly named recordings. Arkive matches the sound bank and event in `CumulativePointMusic.AkEvent`, checks the prop ID and classification in `Prop`, then reads `CommonActionDesc` in `GameMsg_English`. Only explicit playback prompts supply a title. For example, interaction 680000 identifies `BGM_Memories_MBProp_AnotherSalvation` as **Second Salvation**. If the lookup fails, the original event name is still available.
 
@@ -315,7 +404,12 @@ The December 2026 review covered 994 table databases, 255 Jukebox entries and 3,
 
 The opening of Thaemine Gate 4 event `bgm_valhatrond_ed_04_m06_prop_startfinalkamen` and **Thaemine, Conqueror of Stars** (#5027) have the same length and very similar musical content. Their WEM data and decoded samples differ. No direct title link was found, so Arkive keeps the encounter label. Audio similarity, event numbering, timing and names alone cannot establish a soundtrack title.
 
-##### Play a gate in order
+</details>
+
+<details>
+<summary><strong>Play a gate in order</strong></summary>
+
+<a name="play-a-gate-in-order"></a>
 
 1. Choose the encounter and gate. For **Kazeros Raid · Denouement · Final Day**, choose **Gate 2** for the normal ending or **Gate 2 + hidden** for the alternate route.
 2. Select a cue and choose **+ Queue gate** or **+ Queue hidden route**. This appends the gate to your existing queue, turns off shuffle and single-track repeat, and applies **Loop plays** to looping recordings. The gate uses the album and route, even when search, stage or favourites filters hide some of the music.
@@ -325,11 +419,21 @@ With **Join queued cues** enabled, Arkive prepares the next raid or dungeon reco
 
 Gate queues estimate a listening order. They omit setup events, skips, known alternatives and consecutive duplicates. Where a transition already includes the next phase's loop, it plays once as a single arrangement. **+ Queue visible** adds each visible recording once in list order.
 
-##### Read the waveform
+</details>
+
+<details>
+<summary><strong>Read the waveform</strong></summary>
+
+<a name="read-the-waveform"></a>
 
 Hover over a line to see its timestamp and meaning. A segment boundary can be inside a single loop pass. The intro marker separates the one-time opening from the repeating section. Later loop markers count whole passes. A and B enclose your repeat selection. A scheduled switch has its own destination marker. The moving line shows the current position. Hover over **Track**, **Intro**, **Loop**, **Outro** or the A–B readout below the waveform for details.
 
-##### Switch phase during playback
+</details>
+
+<details>
+<summary><strong>Switch phase during playback</strong></summary>
+
+<a name="switch-phase-during-playback"></a>
 
 1. Play a raid or dungeon recording, then single-click another encounter entry or select another clip. Double-clicking still starts fresh playback.
 2. In **Raid phase**, choose **At next exit** for a switch at the next segment exit after the destination is ready. A plain clip offers **At track end**. You can also right-click a raid track, queue item or related recording to schedule this switch.
@@ -341,23 +445,41 @@ When you return to a timed playlist you left earlier in this listening session, 
 
 The destination is decoded before the switch and rendered at the current device rate. The player mixes the incoming lead-in and outgoing tail where the cue markers provide them. When a recording has an exposed edge, a four-millisecond taper reduces clicks without changing the cue time. When a lead-in or tail would overload the output, the player reduces gain equally on both channels and smoothly restores it. The last recording can ring out after the exit marker. Exports save the selected recording individually. You can listen with the game closed.
 
-##### Try Thaemine, Gate 4
+</details>
+
+<details>
+<summary><strong>Try Thaemine, Gate 4</strong></summary>
+
+<a name="try-thaemine-gate-4"></a>
 
 * Search for `bgm_valhatrond_ed_04_m02_ready`. The event resumes playlist 525582070. One pass plays source 75526553 five times, 902093467 once, then 75526553 five times. **Loop plays** repeats the whole cycle.
 * The battle event `bgm_valhatrond_ed_04_m04_battle_kamen` resumes 26609474 and prepares 525582070 in a paused state. Its first version plays the resumed intro and loop. The other playlist is still available in the version list.
 * Search for `valhatrond_ed_04` and select **Multi-playlist** to see the event that prepares four playlists. Right-click a related recording to open it or add it to the queue.
 
-##### Where the timing comes from
+</details>
+
+<details>
+<summary><strong>Where the timing comes from</strong></summary>
+
+<a name="where-the-timing-comes-from"></a>
 
 For a continuous playlist, Arkive follows the bank's segment order, repeat counts, entry and exit cues, trim and clip positions. An indefinitely repeating final segment leaves the intro outside the loop. When a repeating parent contains only finite segments, the cycle includes all of them. The player, seeking, waveform, WAV and FLAC export use the same sample timeline.
 
 A **cue timing only** preview preserves the sequence but can omit a custom fade or overlap. Random choices, ambiguous layers, unsupported jumps and bridges stay available as clips. For events involving several playlists, Arkive links other events by the exact playlist ID. A shared source or similar audio alone cannot establish a phase change.
 
-##### What the local banks establish
+</details>
+
+<details>
+<summary><strong>What the local banks establish</strong></summary>
+
+<a name="what-the-local-banks-establish"></a>
 
 Arkive follows play, pause, stop, resume and mute actions when they identify a single audible playlist with supported timing. These are listening previews. A resume action alone cannot identify a particular clip for replacement. Counts and mappings may change after a game update.
 
-###### Kazeros and the Death maps
+<details>
+<summary><strong>Kazeros and the Death maps</strong></summary>
+
+<a name="kazeros-and-the-death-maps"></a>
 
 The local level minimaps name zones 37541–37546 `LV_KUR_DEATH_ED_01_PS` through `06_PS`. The order in `ZoneBase`, checkpoints in `ZoneEpicGate`, boss names in `ZoneEpicGateCheckPointRewardDisplay` and English `GameMsg` text give the following grouping.
 
@@ -372,11 +494,21 @@ The local level minimaps name zones 37541–37546 `LV_KUR_DEATH_ED_01_PS` throug
 
 Cue numbers restart on each map. Arkive sorts by gate and map before the cue number. The normal and hidden exits use separate `04_m11` and `04_m12` events. Both listening routes end with `06_m01_scene_fallingcastle`. The field music after that scene remains available separately. The last Denouement replay record, 3755113 in zone 37546, is **Diaspero Collapses**. Arkive infers the event match from the map, replay order and name. Scene descriptions and phase names are listening labels. They do not establish official soundtrack titles or the exact time a game mechanic triggers music.
 
-###### Other shared maps
+</details>
+
+<details>
+<summary><strong>Other shared maps</strong></summary>
+
+<a name="other-shared-maps"></a>
 
 Akkan gates 2 and 3 share zone 37072. Brelshaza gates 2 and 3 share zone 37092. Arkive uses the named approach and ready events to estimate the boundaries. The old Brelshaza gate 2 and 5 cues have a separate **Legacy** album to keep them out of the current four-gate order. Other gate numbers may come from the event name alone.
 
-###### Final Act locations
+</details>
+
+<details>
+<summary><strong>Final Act locations</strong></summary>
+
+<a name="final-act-locations"></a>
 
 The `LoadingSound` field in `ZoneBase` links events to maps. English area names and the order of the available scene replays give the browsing order. Where the replay list has no title, the label describes the music event.
 
@@ -396,11 +528,27 @@ The `LoadingSound` field in `ZoneBase` links events to maps. English area names 
 
 Quest 4500433 starts at the Allied Forces Site of Triumph and its English objectives concern the war memorials. Velyonar has the events `gloriousending` and `newbeginning`. These support an ending sequence. The local tables checked do not identify an exact quest trigger for those two events, so their position after the memorial is an estimate.
 
-###### Cradle of Order
+</details>
+
+<details>
+<summary><strong>Cradle of Order</strong></summary>
+
+<a name="cradle-of-order"></a>
 
 In the local English GameMsg table, the keys `tip.name.floor_lv_kur_cradleodr_1end_d_ps_1` and `tip.name.floor_lv_kur_cradleodr_1end_d_ps_-3` match the Cradle of Order zone and End of the Abyss area in entries `tip.name.zonebase_12049` and `tip.name.area_12049_04`. You can search for either name. These labels identify the level. They do not prove which quest or floor triggers every cue, so the matching events remain under their Final Act sound bank.
 
-### Sounds
+</details>
+
+</details>
+
+</details>
+
+</details>
+
+<details>
+<summary><strong>Sounds</strong></summary>
+
+<a name="sounds"></a>
 
 ![Sounds in Explore showing Kazeros search results, lengths, clip counts and the Listen and replace and Export Set controls](docs/screenshots/sounds.png)
 
@@ -408,17 +556,32 @@ Open **Explore → Sounds** (**Customise → Sounds** in 0.9.0) to play the game
 
 **Listen and replace** (or a double-click) opens the sound's clips with playback controls. **Replace with audio file** takes a .wav, .mp3, .ogg, .flac, .m4a or .wma file and writes it into the game's audio files (close Lost Ark first). For music, **Fit sound bank to new length** (on by default) changes the song's timing in the sound bank so a longer or shorter file plays through and loops; without it, a longer file is cut with a fade and a shorter one ends in silence. **Restore original** and **Restore all sounds** put the game's audio back byte for byte. Arkive checks each loose-file backup against the current original before writing. If the backup differs, Arkive preserves it and stops. Fitting updates every eligible placement of the clip, including linked intros. The confirmation lists shared uses.
 
-### Login Screen
+</details>
+
+<details>
+<summary><strong>Login Screen</strong></summary>
+
+<a name="login-screen"></a>
 
 **Customise → Login screen** brings back the screen of an earlier update (Eclipse, Kazeros, Kurzan, Vern, Voldis, Elgacia, Papunika and more) behind the login and server select menus, with its own music and ambience. Pick a tile and **Use this screen**: Arkive writes that video over the current screen's file and points the screen's music at the chosen one's. **Back to the game's own** puts everything back byte for byte. It shows the next time Lost Ark starts, and a game update replaces it. Faton's video is in a format Arkive cannot read yet.
 
 ![Login screen gallery with Eclipse selected and Act 1 ending still in use](docs/screenshots/login-screen.png)
 
-### Language
+</details>
+
+<details>
+<summary><strong>Language</strong></summary>
+
+<a name="language"></a>
 
 **Customise → Language** shows the game's text in Spanish, French or German, which `data2.lpk` still holds even where the game removed them. Arkive writes the chosen language's lines over the English ones; untranslated lines stay in English, and French and German stopped getting new translations when they were removed. Each tile shows how much is translated. Arkive keeps a copy of every translation, so a language the game later drops can still be used. Voices are not changed. **Back to English** puts `data2.lpk` back byte for byte.
 
-### Tweaks
+</details>
+
+<details>
+<summary><strong>Tweaks</strong></summary>
+
+<a name="tweaks"></a>
 
 **Customise → Tweaks** (Early Preview) changes the game's own interface code to add information, buttons and shortcuts. **Install All Tweaks** builds them into the game's interface files from clean copies and installs them like a mod; **Remove All Tweaks** puts those files back. **Faster Launch**, which skips the publisher logos and seizure warning, is installed on its own. Close Lost Ark before installing or removing.
 
@@ -431,7 +594,12 @@ In game, press Esc and choose **Arkive Tweaks** at the bottom of the menu: tick 
 
 Tweaks are newer and less tested than other mods: some read English text and only work on an English client, and a game update can stop one working until Arkive is updated. See [Limitations and known issues](#limitations-and-known-issues).
 
-### 3D viewers and Direct3D 11
+</details>
+
+<details>
+<summary><strong>3D viewers and Direct3D 11</strong></summary>
+
+<a name="3d-viewers-and-direct3d-11"></a>
 
 Arkive uses **D3D11** by default when available in the Asset Viewer, skill previews, Boss Attacks, the particle and proportion editors, Outfit Swap and the 3D map. The Windows desktop app still uses WebView2 for controls, scene setup, poses and displaying frames.
 
@@ -445,7 +613,12 @@ The first preview can take longer while Arkive indexes shaders and uploads textu
 
 Model screenshots with transparency and colour, surface and lit texture exports also use Direct3D when available. In the particle editor, moving a slider updates the working preview, then rebuilds the native preview when you stop dragging. This does not save or apply your edit.
 
-### Boss Attacks
+</details>
+
+<details>
+<summary><strong>Boss Attacks</strong></summary>
+
+<a name="boss-attacks"></a>
 
 **Explore → Boss attacks** (Early Preview) shows a boss's attacks from the game's own data. Pick a boss (search by name or action file), then one of its attacks. The **2D map** draws, from above and to scale on a 1 m grid, where each hit lands around the boss (circles, rings, fans and rectangles), the ground warnings it shows first, the projectiles it places and the way its missiles fly; the timeline and list below say what happens when and where. **Play** runs the attack in time; click a row or a mark on the timeline to see that moment. A warning fills up until its hit lands, and the boss glows blue while it can be countered and yellow while a Just Guard warning shows, as a preview cue. Attacks that split (on a new target, whether a hit lands, at random, towards where most players stand...) say so above the map: pick the way to follow at each split, including staying in a stage where the game allows it. Drag the bars between the lists, the view and the timeline to resize them.
 
@@ -458,6 +631,12 @@ To export the catalogue as a tab-separated file, run `arkive boss-attacks "<Pack
 **Projectile angles.** Each missile uses its own launch offset and the turn recorded in the action. For shots with a random-angle setting, the path bar offers **Base angles** and three repeatable **Example spread** previews. The examples treat the setting as a uniform arc centred on the base heading. They illustrate possible variation, not a recording of the server's roll. The event list shows the angle setting and flags target or server placement. Changing the example keeps the current time and updates the 2D map, 3D effects and moving hit areas together.
 
 The 3D preview follows the model’s animation sets, equipment switches and timed part visibility where the action data provides them. Scrub across a switch to see the change.
+
+**Audio** lists timed sound events for the selected 3D path, including the local time within each stage and the actor that triggered it. Click a timestamp to jump there or choose a source and select **Audition**. **Play single-source cues with attack** is off by default. Wait for the ready count, then play from the beginning. Only events with one playable source and no known missing clips sync automatically. If an event has alternatives or missing clips, you can still audition the available sources. The preview follows playback speed and skips earlier cues when you seek. It does not reproduce the game's mix or play projectile sounds whose trigger time is unknown.
+
+For example, Belgardin’s **No. 2** has eight cues on this path. Four are ready to play automatically. The other four are **manual**: choose a clip to audition. **Unresolved** means there is no playable source for that event in the current catalogue.
+
+**Inspect VFX → Screen effects** enables supported blur, noise and distortion materials for this session. They can flash and are off by default. The inspector distinguishes effects with the same short name and flags missing emitter sources. **Unavailable** lists the effect path and attack step when Arkive cannot load a system, including effects on spawned actors. Hover a loaded effect path for the action file, skill and steps that use it.
 
 Changing attacks on the same boss keeps your camera angle and zoom. Select **Fit attack** to frame the new attack, including known summon locations. In **Arena**, warnings and supported ground effects follow the visible floor instead of competing with the platform surface. With Arena off, the preview keeps the flat studio grid.
 
@@ -493,7 +672,10 @@ Arkive sorts translucent sections back to front and particle emitters by their l
 
 For a second view of a problem frame, choose **Inspect VFX → D3D11 snapshot**. This pauses playback and draws only the active effect layer. The boss and floor supply depth but are not drawn in the snapshot. You can isolate an emitter before capturing. Close the snapshot and press Play to resume.
 
-#### Rendering details and diagnostics
+<details>
+<summary><strong>Rendering details and diagnostics</strong></summary>
+
+<a name="rendering-details-and-diagnostics"></a>
 
 **Sim** measures C# particle simulation and packing, **draw** measures rendering work, and **readback** measures copying the result back for display. These timings exclude WebView work.
 
@@ -507,11 +689,23 @@ For a read-only inventory of the game's packages, run `arkive rendering-inventor
 
 Add `--particles` to `rendering-inventory` to audit Lost Ark's custom particle modules in `fx_*` packages. Run it on the installed Packages folder so Arkive can read class defaults from the adjacent Engine and EFGame script packages. The report separates class definitions, exported instances, selected inherited fields and unreadable or unresolved data. Zero read errors do not imply a visual match: motion, ground placement and lighting are reconstructed, and the arena uses sampled scenery heights rather than the game's collision system.
 
-### Game tables
+</details>
+
+</details>
+
+<details>
+<summary><strong>Game tables</strong></summary>
+
+<a name="game-tables"></a>
 
 **Mods → Game tables…** makes a Game Data mod: changes to cells of the game's own tables in `data2.lpk`, such as which model an item shows, which NPCs show a name tag, or camera blur and zoom. Pick a table, find rows by any value and double-click a cell to change it. **Import .sql patch…** reads a LostArkPatcher-style patch of `UPDATE` statements and refuses anything else. Game Data mods follow priorities, Apply, **Restore mod changes** and the game-update check like other mods, and share one write of `data2.lpk` with the Language tab. **More actions → Edit table changes…** adds table changes to any mod.
 
-### Import, priorities and deployment
+</details>
+
+<details>
+<summary><strong>Import, priorities and deployment</strong></summary>
+
+<a name="import-priorities-and-deployment"></a>
 
 Use **Mods → Import**, drag `.arkive` files onto Arkive, or open one with Arkive. Arkive asks before importing, and new mods are turned on, but nothing reaches the game until you apply. Review, set priority, preview the plan, then confirm **Apply changes**.
 
@@ -523,7 +717,10 @@ Use **Mods → Import**, drag `.arkive` files onto Arkive, or open one with Arki
 - Enable and priority changes take effect in the game only when you apply.
 - Updating a mod also schedules packages it no longer uses for restoration on the next Apply. If an update would replace unsaved working files, Arkive stops the import or skips the file during a scan. Save or discard your edits before trying again.
 
-#### Restoring the original game files
+<details>
+<summary><strong>Restoring the original game files</strong></summary>
+
+<a name="restoring-the-original-game-files"></a>
 
 There is no separate restore button for a mod: the **On** ticks say which mods should be in the game, and **Apply changes** makes the game match them.
 
@@ -533,7 +730,12 @@ There is no separate restore button for a mod: the **On** ticks say which mods s
 - **Delete mod** (a Mods button, or on right-click) deletes the chosen mods from the library. It refuses mods whose files are still in the game and names them: disable them, choose **Apply changes**, then delete.
 - **Game file changed outside Arkive** in the Status column means a file your mods target was changed by something else: another Arkive data folder, another tool or a game patch. Apply is held back so the changed bytes are never built on. If an older Arkive installed mods, choose **More actions → Restore from another Arkive folder…** and pick its data folder (the one holding its `backups` folder); each original is checked by its SHA-256, the replaced file is kept under `backups\replaced-outside-arkive`, and Lost Ark must be closed. Otherwise use Steam's Verify integrity of game files, or after a game patch see [Game updates and recovery](#game-updates-and-recovery).
 
-#### Starting up and disk space
+</details>
+
+<details>
+<summary><strong>Starting up and disk space</strong></summary>
+
+<a name="starting-up-and-disk-space"></a>
 
 - Arkive opens on the Mods list as it last verified it, then checks your mods' files again. You can look through the list at once; changing it is possible when the check has finished, and a note above the list says so meanwhile. The first start after an Arkive update takes longer, once.
 - The other pages read their data when first opened, and the in-game names load the first time a page needs them.
@@ -543,7 +745,16 @@ There is no separate restore button for a mod: the **On** ticks say which mods s
 
 **Tools → Package projects** keeps per-package rebuild, inspection, bulk install and restore, and cleanup. Prefer the named-mod workflow for normal use.
 
-## Game names and metadata
+</details>
+
+</details>
+
+</details>
+
+<details>
+<summary><strong>Game names and metadata</strong></summary>
+
+<a name="game-names-and-metadata"></a>
 
 No game database is distributed. Both the installed GUI and CLI build the in-game-name mapping directly from your client's `EFGame\data2.lpk`, together with what each look draws from `EFGame\data4.lpk`. The GUI does this by itself: the first time a page needs in-game names, and again after a game update, it reads them from the game (a few seconds, shown on the wait card). The names are always the game's own, even while a language or Game Data mod is in the game. To build in another language, choose it in **Explore → Library setup** and **Build game DB**. Progress shows archive decoding and mapping stages; **Cancel DB build** stops the operation. The resulting mapping loads automatically and is remembered for the next launch.
 
@@ -564,7 +775,12 @@ The default output is `staging\lpk\data2-fixed\arkive-asset-metadata.json` under
 
 The builder reads the supported tables read-only; decrypted tables are temporary and only the mapping is kept, and a failed or cancelled build leaves the previous mapping in place. Unsupported protection or schema changes are refused. All outputs stay local; do not redistribute game databases or generated mappings.
 
-## CLI workflow
+</details>
+
+<details>
+<summary><strong>CLI workflow</strong></summary>
+
+<a name="cli-workflow"></a>
 
 The installer includes `Arkive.Cli.exe`. For source builds replace `& $cli` with `dotnet run --project src/Arkive.Cli -c Release --`. `--help` lists all native commands; `--version` prints the version. Most commands accept `--json`. Paths/object names below are examples, not real required asset identities.
 
@@ -587,7 +803,10 @@ Exports read the game's files only. `export-zone` gathers a whole zone; `export-
 
 Use the exact physical package/object identity from your own index. Do not rename client packages. Initialize the data root/game configuration in the GUI before library deployment commands.
 
-### Shared mods
+<details>
+<summary><strong>Shared mods</strong></summary>
+
+<a name="shared-mods"></a>
 
 ```powershell
 & $cli arkive-inspect 'E:\Downloads\Example.arkive' --json
@@ -620,7 +839,12 @@ Game Data mods can be made from a `.sql` patch, and `game-data-mod` without `--s
 & $cli game-data-mod $data
 ```
 
-### Lower-level authoring
+</details>
+
+<details>
+<summary><strong>Lower-level authoring</strong></summary>
+
+<a name="lower-level-authoring"></a>
 
 The CLI exposes native project stages rather than the GUI's interactive named draft. Each stage reports a manifest consumed by the next; use actual reported paths.
 
@@ -648,19 +872,37 @@ The advanced CLI exposes each texture reconstruction stage, skeletal topology co
 
 Normal exit codes: `0` success, `1` failed/refused or a blocking audit finding, `2` invalid invocation. Read reports/diagnostics even when a command succeeds. Do not casually mix legacy deployment and named-mod deployment; reconcile their exact receipts and conflicts.
 
-## How it works
+</details>
 
-### Packages and protection
+</details>
+
+<details>
+<summary><strong>How it works</strong></summary>
+
+<a name="how-it-works"></a>
+
+<details>
+<summary><strong>Packages and protection</strong></summary>
+
+<a name="packages-and-protection"></a>
 
 The verified profile uses UE3-derived UPK `FileVersion 868`, `LicenseeVersion 16`, Lost Ark flags `0x44`, extended tables, AES-256-ECB-protected chunk prefixes and LZ4. Arkive reads a logical image, preserves unrelated serialized data, rewrites supported exports/offsets and reconstructs physical chunks/protection. No-op/decode-back and unrelated-export proofs bind outputs to clean source bytes.
 
 The built-in Western/global protection profile is `western-global-steam-v1`. It does not imply support for other regions or future protection layouts. LPK/database archives use a separate protection profile.
 
-### Textures and materials
+</details>
+
+<details>
+<summary><strong>Textures and materials</strong></summary>
+
+<a name="textures-and-materials"></a>
 
 Verified paths cover BC1/DXT1, BC3/DXT5, BC5/ATI2, supported Unity-Crunch and UE3 bulk mips. Native manifests retain format/dimension/mip contracts and alpha policy. An edited image keeps the original size, or is exactly 2× or 4× it on both sides (up to 4096×4096): Arkive then adds the larger mip levels above the original ones and updates the texture's size properties. Other sizes are refused. Arkive rebuilds required mip payloads and validates decoded results. Preserve normal-map semantics; colour changes do not permit arbitrary compression/layout changes.
 
-#### Texture maps for artists
+<details>
+<summary><strong>Texture maps for artists</strong></summary>
+
+<a name="texture-maps-for-artists"></a>
 
 What each kind of game texture holds, so you know what to paint. A material instance names its textures by parameter (shown in the Asset Viewer's material panel), and file names usually end in a matching suffix. Rows marked *inferred* come from Arkive's colour recipes and have not been checked against the game's compiled shaders yet; treat them as a strong hint, not a rule.
 
@@ -684,7 +926,14 @@ What each kind of game texture holds, so you know what to paint. A material inst
 
 Supported `MaterialInstanceConstant` edits cover proven scalar/vector parameters, compatible texture references and supported parent/reference fields. Arkive is not a shader compiler or arbitrary material graph importer. An emissive recolour may also need a material-tint edit. Particle effects and animation events are separate.
 
-### Meshes, skeletons, cloth and morphs
+</details>
+
+</details>
+
+<details>
+<summary><strong>Meshes, skeletons, cloth and morphs</strong></summary>
+
+<a name="meshes-skeletons-cloth-and-morphs"></a>
 
 GLB exports retain supported position/normal/tangent/UV/colour buffers, material sections, joints/weights, reference skeleton and stable vertex identifiers. Topology-preserving edits retain native structure. Topology-capable replacements compile changed LOD0 within bone/section limits and duplicate it into source LOD slots; independently authored LODs are not supplied by this route. Zero-area triangles already present in the game mesh are kept; new ones are refused with their location in Blender coordinates. Some meshes use one material in several slots (pc_sp_av_236b_dress_sk uses its base-body material twice); Blender imports the repeats as `name.001`, `name.002`, and Arkive maps each of those names back to its own slot.
 
@@ -692,7 +941,12 @@ Skeleton comparison checks names, hierarchy/bind transforms. Retarget workspaces
 
 Supported StaticMesh render buffers can be replaced while retaining original BodySetup/collision and non-editable data. Collision is not regenerated. Extensive geometry changes still need sensible target weights, supported UV/colour contracts, material correspondence and attachment expectations. Entirely new skeletons/classes are not automatically accepted.
 
-### Asset Viewer and game shaders
+</details>
+
+<details>
+<summary><strong>Asset Viewer and game shaders</strong></summary>
+
+<a name="asset-viewer-and-game-shaders"></a>
 
 Arkive decodes skeletal and static meshes and uses UModel’s glTF export when it cannot verify the native layout. It reads materials, textures and properties from UModel’s export and dump of the same object, and records which packages supplied the scene so it can rebuild the preview when one changes. WebView2 hosts the controls and three.js scene. The native renderer can draw a complete scene, including particle depth, without a WebGL context.
 
@@ -704,19 +958,36 @@ Direct3D 11 runs supported compiled model pixel shaders and particle vertex and 
 
 **Game shader** identifies the selected material variant. The preview uses the game's compiled shaders where supported, but reconstructs their inputs and lighting. On older gear with a specular map and no varying roughness output, Arkive uses gloss from the texture's alpha channel for shading and surface exports. Newer materials keep the shader's roughness and metalness. Cloth and hair follow the model animation without a game physics simulation.
 
-### Sounds
+</details>
+
+<details>
+<summary><strong>Sounds</strong></summary>
+
+<a name="sounds-1"></a>
 
 The game's audio is Wwise (2019.1, bank version 134) in `ReleasePC\WwiseAudioPackage`: `.pck` packages holding the sound banks and most clips, and loose `.wem` files holding most music, with per-language packages for voices. Every file there is scrambled with a 4-byte marker and a repeating key, and loose files are named by a scramble of their Wwise source id; Arkive reads both. A sound's name (the `AkEvent` objects in the game's packages) hashes to the Wwise event id; the event's play actions lead through the bank's object tree to its clips, and each clip's length comes from its own header.
 
 A replacement is written as uncompressed PCM, which Wwise always decodes. Fitting music to a new length also rewrites the bank's music segments that play the clip (their length, exit cue and the clip's timing), recorded and restored the same way. A clip in a package is replaced by appending the new audio to the end of the package and pointing its one table entry at it, and every bank entry that describes the clip gets the PCM codec and the new size; nothing else moves. A loose music file is replaced whole, with a copy of the original kept under `backups\sounds`. `sounds\replacements.json` records every original value before anything is written, so restoring writes them back (only where the game still holds Arkive's values) and, once no replacement uses a package, cuts it back to its original length; the result is byte-identical to the original. Previews are decoded by vgmstream (`tools\external\vgmstream`) and kept in `cache\sounds\preview`.
 
-### .arkive files, composition and deployment
+</details>
+
+<details>
+<summary><strong>.arkive files, composition and deployment</strong></summary>
+
+<a name="arkive-files-composition-and-deployment"></a>
 
 An `.arkive` is a versioned ZIP-based container with manifest, edited payloads and target/source contract metadata, not a prebuilt game UPK. Local priority/enable state, absolute working paths, install receipts and backups stay in the user's library. Import validates paths, duplicates, counts/sizes, schema, kind/class correspondence, required entries and SHA-256. Unknown/newer schemas, unsafe paths, tampering and extra payloads are refused. New archive writes are re-read/verified before replacing their destination. A target whose name is shared by another object of the same class in its package also records its path inside the package (`tex.name`); every other target is written exactly as before. Arkive 0.2.3 and earlier install a mod with one such asset correctly while the game's object is unchanged, and refuse a mod that edits two same-named objects.
 
 Enabled winners targeting one UPK are composed from a verified clean package, validated and backed up before controlled replacement. Receipts bind exact paths/hashes; unknown current bytes, altered approval evidence and unresolved identity block unsafe operations. A tied mod is never silently chosen. Portable mods contain data, not install scripts, but malformed inputs can still target parser bugs; only import files you trust.
 
-## Game updates and recovery
+</details>
+
+</details>
+
+<details>
+<summary><strong>Game updates and recovery</strong></summary>
+
+<a name="game-updates-and-recovery"></a>
 
 1. **Before updating/reinstalling Lost Ark**, choose **Restore mod changes** in the Mods tab while backups and receipts match. Your enabled mods stay ticked. Restore changes made in the other tabs separately.
 2. Update the client, close its processes and choose **Check after game update** in the Mods tab. When Arkive starts after Steam has updated Lost Ark it offers this check itself, and names any fonts, language or login screen the update put back. The check changes no game file: it shows in the Apply Plan which mods are ready, and checks that Arkive can still read and change the updated game files.
@@ -727,19 +998,37 @@ Steam reinstall changes game bytes but does not clear Arkive's library. If a mod
 
 **Mods → Restore mod changes** restores mod packages, item looks and table edits (see [Restoring the original game files](#restoring-the-original-game-files)); **Restore all active** in **Tools → Package projects** only restores packages. Deleting a library archive is not restoring the game.
 
-## Reporting a problem
+</details>
+
+<details>
+<summary><strong>Reporting a problem</strong></summary>
+
+<a name="reporting-a-problem"></a>
 
 If something goes wrong unexpectedly, Arkive shows what happened instead of closing, and offers to create a problem report. **Report a problem** (top bar, or **Open session logs**' menu in Asset library) packs what's needed to find a problem into one zip: a summary (Arkive and Windows versions, data and game folders, whether the game is running, the last messages shown), the three most recent session logs, the mod list with each mod's state, and the checks of the meshes in the mod being edited. It copies the zip so it can be pasted straight into Discord, an email or a GitHub issue, and shows it in Explorer (it is kept in the data folder's `reports`). It holds file paths on your PC but no game files and no settings.
 
-## Application updates
+</details>
+
+<details>
+<summary><strong>Application updates</strong></summary>
+
+<a name="application-updates"></a>
 
 When enabled in Settings, Arkive checks GitHub's latest stable release when it starts and, before anything loads, asks whether to install a newer version. Installing saves your draft and settings, verifies the installer's exact size and SHA-256, runs it and reopens Arkive on the same data folder; mods and backups are never touched. If a check, download or install fails, Arkive says what failed and what to do, and the current version stays in place. Source and portable builds are not overwritten.
 
 Releases are checked **without a GitHub token**; **Settings → Forget token** removes one saved by an earlier version. A token (fine-grained, **Contents: read-only**, kept in Windows Credential Manager) is only needed to update from a private fork. Untrusted hosts, wrong hashes, oversized files and downgrades are refused, but a compromised repository could still publish a malicious installer, so release review and code signing remain recommended.
 
-## Build and release
+</details>
 
-### Developer requirements
+<details>
+<summary><strong>Build and release</strong></summary>
+
+<a name="build-and-release"></a>
+
+<details>
+<summary><strong>Developer requirements</strong></summary>
+
+<a name="developer-requirements"></a>
 
 Git, PowerShell, .NET **10 SDK**, Visual Studio/Build Tools with **Desktop development with C++**, x64 MSVC/Windows SDK, and [Inno Setup 6.7+ or 7](https://jrsoftware.org/isdl.php) for installer builds. Native toolset defaults to `v145`; VS2022 can use `v143`. NuGet restores pinned BouncyCastle.Cryptography, Microsoft.Data.Sqlite/SQLitePCLRaw and self-contained Microsoft runtime packs. Their notices are included in installer builds.
 
@@ -770,9 +1059,14 @@ This verifies dependencies, runs both test suites, publishes self-contained win-
 
 On a clean Windows test account with no Arkive installed, `eng/Test-Installer.ps1 -Installer PATH` exercises installation, CLI/tool discovery, GUI launch, the staged updater/restart and uninstall against an isolated workspace. It refuses to overwrite an existing installation and retains test logs. It creates/removes the per-user test installation registration; do not run it while doing other Arkive work.
 
-The verification baseline contains about **200 domain smoke cases** and an isolated WPF UI suite: archive/asset pipelines, import validation, composition/priority, restore/source contracts, discovery, selection/layout/theme and update validation. Set `ARKIVE_TEST_PACKAGE_DIR` for optional real-client tests. Synthetic tests cannot certify all live assets. Builds use nullable checks, warnings-as-errors, deterministic settings, neutral source path mapping and no managed Release PDBs; these do not prevent decompilation.
+The verification baseline contains over 370 domain smoke tests and an isolated WPF UI suite: archive/asset pipelines, import validation, composition/priority, restore/source contracts, discovery, selection/layout/theme and update validation. Set `ARKIVE_TEST_PACKAGE_DIR` for optional real-client tests. Synthetic tests cannot certify all live assets. Builds use nullable checks, warnings-as-errors, deterministic settings, neutral source path mapping and no managed Release PDBs; these do not prevent decompilation.
 
-### Maintainers
+</details>
+
+<details>
+<summary><strong>Maintainers</strong></summary>
+
+<a name="maintainers"></a>
 
 `Directory.Build.props` is the only place the release version is set; the installer build, the release workflow and the application's update check all read it. To release, update `<Version>` there, review/test, then push `main` and a matching tag:
 
@@ -782,13 +1076,20 @@ git push origin main
 git push origin vX.Y.Z
 ```
 
-The tag-triggered Windows workflow refuses a tag that disagrees with `Directory.Build.props`, retrieves the pinned tool pack from `v0.1.0`, runs both test suites, builds the installer and its `.sha256` file and creates a **draft** release. Replace the draft notes, review the assets, then publish: publishing offers the update to every installed copy, while drafts/prereleases are ignored by the updater. The `v0.1.0` baseline was seeded manually; its tool pack is the bootstrap dependency for later release tags.
+The tag-triggered Windows workflow refuses a tag that disagrees with `Directory.Build.props`, retrieves the pinned tool pack from `v0.1.0`, runs both test suites, builds the installer and its `.sha256` file and creates a **draft** release. The workflow uses `eng/release-notes/X.Y.Z.txt` for the draft notes. Review the notes and assets before publishing: publishing offers the update to every installed copy, while drafts/prereleases are ignored by the updater. The `v0.1.0` baseline was seeded manually; its tool pack is the bootstrap dependency for later release tags.
 
 Run release jobs on reviewed repository-owned tags, not untrusted PR code with write credentials. Published installers and source are available from the Releases page.
 
 `eng/Export-Source.ps1 -Destination NEW_FOLDER` creates an allowlisted fresh snapshot without history, generated binaries, user data or extra Markdown documents. It is an initial-publication aid, not the normal push process. Audit new dependency/artwork additions.
 
-## Limitations and known issues
+</details>
+
+</details>
+
+<details>
+<summary><strong>Limitations and known issues</strong></summary>
+
+<a name="limitations-and-known-issues"></a>
 
 - Support is limited to verified Western/global Steam layouts; client updates can alter protection/serialization/contracts.
 - Arbitrary new exports/imports/classes, renamed native asset identities, unlimited new skeletons and generic UE3/UE4/UE5 import are not implemented.
@@ -812,7 +1113,12 @@ Run release jobs on reviewed repository-owned tags, not untrusted PR code with w
 - The installer/updater is an unsigned preview; uninstall preserves data and does not restore the game.
 - Not every bug is known. Report it on [GitHub Issues](https://github.com/AN-SOTP/Arkive/issues) with version, operation, asset identity, failure code and a sanitized diagnostic excerpt. Review paths/names before sharing logs; never submit credentials or whole game packages casually.
 
-## Privacy, security and licensing
+</details>
+
+<details>
+<summary><strong>Privacy, security and licensing</strong></summary>
+
+<a name="privacy-security-and-licensing"></a>
 
 No telemetry or credential upload is implemented. Asset operations run locally. Optional update checks contact GitHub with normal request metadata such as IP/user-agent. Local settings/logs contain local paths and asset identities; sanitize them before sharing.
 
@@ -825,3 +1131,5 @@ Arkive's original code, tests, build scripts and documentation are licensed **AG
 Anyone receiving an installer must also have access to its exact corresponding source and build instructions. Third-party components retain their licences; Lost Ark artwork/trademarks and user/game assets are not relicensed as Arkive code. This project is not affiliated with Smilegate, Amazon Games or UE Viewer.
 
 Primary references: [Lost Ark UModel fork](https://www.gildor.org/smf/index.php?topic=3055.0), [UE Viewer source/license](https://github.com/gildor2/UEViewer), [pinned Crunch source](https://github.com/Unity-Technologies/crunch/tree/8708900eca8ec609d279270e72936258f81ddfb7), [GitHub release API](https://docs.github.com/en/rest/releases/releases), [Inno Setup](https://jrsoftware.org/isdl.php).
+
+</details>

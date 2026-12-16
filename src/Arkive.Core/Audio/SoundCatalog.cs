@@ -56,6 +56,8 @@ public sealed record SoundClip(
 /// <summary>A named game sound (a Wwise event) and the clips it can play.</summary>
 public sealed record SoundEvent(string Name, string Set, uint EventId, IReadOnlyList<uint> SourceIds);
 
+public readonly record struct SoundEventSources(IReadOnlyList<uint> Available, int Missing, bool HasPlayTarget);
+
 public sealed record SoundCatalogProgress(int Completed, int Total, string Stage);
 
 /// <summary>
@@ -146,23 +148,31 @@ public sealed class SoundCatalog
     }
 
     /// <summary>The clips an event can play: every sound and music track under its play actions' targets.</summary>
-    public IReadOnlyList<uint> SourcesFor(uint eventId)
+    public IReadOnlyList<uint> SourcesFor(uint eventId) => ResolveSources(eventId).Available;
+
+    public SoundEventSources ResolveSources(uint eventId)
     {
-        if (!_eventTargets.TryGetValue(eventId, out var targets)) return [];
+        if (!_eventTargets.TryGetValue(eventId, out var targets) || targets.Count == 0) return new([], 0, false);
         var sources = new List<uint>();
+        HashSet<uint>? missing = null;
+        void AddSource(uint source)
+        {
+            if (_clips.ContainsKey(source)) sources.Add(source);
+            else (missing ??= []).Add(source);
+        }
         var seen = new HashSet<uint>();
         var pending = new Stack<uint>(targets);
         while (pending.Count > 0)
         {
             var node = pending.Pop();
             if (!seen.Add(node)) continue;
-            if (_soundSources.TryGetValue(node, out var source) && _clips.ContainsKey(source)) sources.Add(source);
+            if (_soundSources.TryGetValue(node, out var source)) AddSource(source);
             if (_trackSources.TryGetValue(node, out var trackSources))
-                sources.AddRange(trackSources.Where(_clips.ContainsKey));
+                foreach (var trackSource in trackSources) AddSource(trackSource);
             if (_children.TryGetValue(node, out var children))
                 foreach (var child in children) pending.Push(child);
         }
-        return sources.Distinct().ToArray();
+        return new(sources.Distinct().ToArray(), missing?.Count ?? 0, true);
     }
 
     /// <summary>The clip's current audio as the game would load it (after any replacement), up to <paramref name="maxBytes"/>.</summary>

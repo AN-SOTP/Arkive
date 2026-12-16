@@ -623,7 +623,8 @@ class Emitter {
       /distort|(^|[_-])dist([_-]|$)/i.test(model.name ?? '');
     if (this.isLight || this.isDistortion || !model.material || /^(null|none)$/i.test(model.material)) this.visible = false;
     // Wait for a verified scene-colour binding before drawing a screen material.
-    if (POST_MATERIAL.test(model.material ?? '')) { this.isDistortion = true; this.visible = false; }
+    this.screenEffect = effect.model?.packageAlias?.toLowerCase() === 'fx_post';
+    if (this.screenEffect || POST_MATERIAL.test(model.material ?? '')) { this.isDistortion = true; this.visible = false; }
     this.alignMode = this.isDecal ? 2 : alignment === 'psa_velocity' ? 1 : 0;
     // Axis locks: a locked plane (epal_x/y/z, its two in-plane axes as lockU and lockV in the viewer's axes) or an axis
     // the sprite turns about (epal_rotate_*).
@@ -1691,7 +1692,7 @@ class Emitter {
     const found = assets.textures[this.materialName ?? ''];
     if (!found) return;
     const master = found.shader?.materialMap ?? '';
-    const post = POST_MATERIAL.test(this.materialName) || POST_MATERIAL.test(master);
+    const post = this.screenEffect || POST_MATERIAL.test(this.materialName) || POST_MATERIAL.test(master);
     if (post || /distort/i.test(master)) this.isDistortion = true;
     const offset = this.isDistortion && this.pickShader(true);
     if (post && !offset && Object.values(this.pickShader(false, true)?.shader.samplers ?? {}).includes('scene:colour')) {
@@ -1958,7 +1959,7 @@ export class ParticleEffect {
 
   write(solo = null) {
     for (const emitter of this.emitters) {
-      const show = !solo || (solo.system === this.model.system && solo.index === emitter.model.index);
+      const show = !solo || (solo.system === (this.systemKey ?? this.model.system) && solo.index === emitter.model.index);
       emitter.write(show);
       if (emitter.parts) for (const part of emitter.parts) {
         part.particles = emitter.particles;

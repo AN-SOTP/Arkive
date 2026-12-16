@@ -31,15 +31,16 @@ public sealed partial class CascadeEmitter
         }
     }
 
+    private Vector3 SourcePoint(CascadeEmitter source, Vector3 position) =>
+        _plan.Local == source._plan.Local ? position : Vector3.Transform(position, _plan.Local ? _inverse : _anchor);
+
     private bool Follow(ref Particle p)
     {
         var source = _source!;
         if (!FindParticle(source, ref p)) return false;
-        var position = source._particles[p.SourceIndex].Position;
-        var delta = position - p.SourcePosition;
+        var position = SourcePoint(source, source._particles[p.SourceIndex].Position);
+        p.Position += position - p.SourcePosition;
         p.SourcePosition = position;
-        p.Position += _plan.Local == source._plan.Local ? delta :
-            Vector3.TransformNormal(delta, _plan.Local ? _inverse : _anchor);
         return true;
     }
 

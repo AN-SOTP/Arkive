@@ -25,6 +25,7 @@ public sealed record SkillActionNotify(
     IReadOnlyList<SkillEffectParameter> Parameters)
 {
     public string? TrailTrack { get; init; }
+    public string? ParticlePath { get; init; }
     public IReadOnlyList<int> MeshParts { get; init; } = [];
     public bool HideParts { get; init; }
     public bool HideActor { get; init; }
@@ -249,7 +250,7 @@ public static class SkillActionReader
         var duration = projectile ? 0 : Finite(Float(data, head.End + 24));
         var name = start + 1 < end && tokens[start + 1].Offset == head.End + 40 ? tokens[start + 1].Value : null;
         var group = name is not null && start + 2 < end && tokens[start + 2].Offset == tokens[start + 1].End ? tokens[start + 2].Value : null;
-        string? asset = null, socket = null, track = null;
+        string? asset = null, socket = null, track = null, particlePath = null;
         bool? attach = null;
         var transformStart = -1;
         var parameters = new List<SkillEffectParameter>();
@@ -264,7 +265,8 @@ public static class SkillActionReader
             if (token.Value.StartsWith(ParticlePrefix, StringComparison.Ordinal) && token.Value.EndsWith('\''))
             {
                 if (asset is not null) continue;
-                asset = PackageAndObject(token.Value[ParticlePrefix.Length..^1]);
+                particlePath = token.Value[ParticlePrefix.Length..^1];
+                asset = PackageAndObject(particlePath);
                 if (kind == "Trails") continue;
                 // The effect's flags follow its path as 4-byte booleans; the third says whether it follows its socket.
                 if (token.End + 12 <= data.Length && BinaryPrimitives.ReadInt32LittleEndian(data[(token.End + 8)..]) is var flag and (0 or 1))
@@ -295,7 +297,8 @@ public static class SkillActionReader
                 asset ??= token.Value[8..^1];
             }
         }
-        var notify = new SkillActionNotify(kind, startTime, duration, name, asset, socket, parameters) { Group = group, Attach = attach };
+        var notify = new SkillActionNotify(kind, startTime, duration, name, asset, socket, parameters)
+            { Group = group, Attach = attach, ParticlePath = particlePath };
         if (kind == "Trails") return notify with { TrailTrack = track, Attach = true };
         if (kind == "HidePawn")
         {

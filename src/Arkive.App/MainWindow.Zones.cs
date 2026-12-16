@@ -261,6 +261,7 @@ public partial class MainWindow
             var file = new FileInfo(files[alias]);
             return $"{alias}:{file.Length}:{file.LastWriteTimeUtc.Ticks}";
         }));
+        if (bossArena) stamp = "arena4|" + stamp;
         var stampPath = Path.Combine(directory, "levels.txt");
         if (File.Exists(stampPath) && await File.ReadAllTextAsync(stampPath, cancellationToken) == stamp &&
             await Task.Run(() => ZoneMapScene.TryLoad(directory, map.Key), cancellationToken) is { } saved)

@@ -591,6 +591,24 @@ internal static class CascadeSmokeTests
             Near(data[0], (tick == 12 ? 12 : 11) / 60f);
             Near(data[1], .1f);
         }
+        var poses = Enumerable.Range(0, 5).Select(i => Anchor * Matrix4x4.CreateTranslation(i, 0, 0)).ToArray();
+        var local = Module("particlemodulerequired", ("buselocalspace", true), ("emitterloops", 1));
+        foreach (bool localParent in new[] { true, false })
+        {
+            var parent = Model(1) with { Name = "spark", Index = 2 };
+            var follower = Model(1, child.Modules[3]);
+            if (localParent) parent = parent with { Modules = [local, .. parent.Modules.Skip(1)] };
+            else follower = follower with { Modules = [local, .. follower.Modules.Skip(1)] };
+            var follow = new CascadeEmitter(CascadeProgram.CompileSystem(new("mixed", "test", [parent, follower]))[3], 88);
+            foreach (int tick in new[] { 4, 1, 4 })
+            {
+                follow.Advance(tick, int.MaxValue, poses[tick], 0, poses: poses.AsSpan(0, tick + 1));
+                var point = follow.Write(data, 1);
+                if (!localParent) point = Vector3.Transform(point, poses[tick]);
+                Near(point.X, localParent ? tick : 1);
+                Near(point.Y, .1f);
+            }
+        }
     }
 
     private static void Disabled()

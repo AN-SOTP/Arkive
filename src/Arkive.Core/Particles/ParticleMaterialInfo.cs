@@ -41,6 +41,24 @@ public sealed record ParticleMaterialInfo(string? TexturePath, bool Additive, fl
     public static bool IsEditorLabel(string? texture) =>
         Path.GetFileNameWithoutExtension(texture) is { } name && EditorLabels.Contains(name);
 
+    internal static string? ResolveTrailingTexture(int index, int count, IReadOnlyList<string>? referenced,
+        IReadOnlyDictionary<string, string> parameters)
+    {
+        if (referenced is not { Count: > 0 } || index != referenced.Count || count != index + 1 ||
+            referenced.Any(string.IsNullOrEmpty)) return null;
+        var remaining = parameters.Values.Except(referenced, StringComparer.OrdinalIgnoreCase).ToArray();
+        return remaining is [var name] && !IsEditorLabel(name) ? name : null;
+    }
+
+    internal static string? ResolveAtlas(string? parameter, IReadOnlyList<string>? referenced, IEnumerable<string> bound)
+    {
+        if (referenced is not { Count: > 1 } ||
+            parameter?.ToLowerInvariant() is not ("subuv_texture" or "texturesubuv")) return null;
+        var unused = referenced.Except(bound, StringComparer.OrdinalIgnoreCase).ToArray();
+        return unused is [var atlas] && Regex.IsMatch(atlas, @"(?:^|_)sq[1-9]\d?x[1-9]\d?(?:_|$)", RegexOptions.IgnoreCase)
+            ? atlas : null;
+    }
+
     internal static string? ResolveLabel(string? name, IReadOnlyDictionary<string, string> textures)
     {
         if (!IsEditorLabel(name)) return name;

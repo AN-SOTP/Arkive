@@ -618,10 +618,15 @@ function socketOffset(socket) {
     : new THREE.Vector3(l[0], l[2], l[1]).multiplyScalar(0.01);
 }
 
+function activeMaterials(scene, lod) {
+  if (!lod?.sections.length) return scene.materials;
+  return [...new Set(lod.sections.filter(s => s.triangles > 0).map(s => s.materialSlot))].map(i => scene.materials[i]);
+}
+
 function hudText() {
   const scene = state.scene;
   const lod = scene.lods.find((l) => l.index === state.lod);
-  const recipes = scene.materials.map((m) => m.recipe.status);
+  const active = activeMaterials(scene, lod);
   const lines = [
     `${scene.object.className}  ${scene.object.packageAlias}.${scene.object.objectName}`,
     lod ? `LOD     : ${state.lod + 1}/${scene.lods.length}` : 'LOD     : n/a',
@@ -633,8 +638,8 @@ function hudText() {
     scene.sockets.length ? `Sockets : ${scene.sockets.length}` : '',
     lod ? `Sections: ${lod.sections.length}` : '',
     `Colours : ${$('shadingSelect').selectedOptions[0].text}` +
-      (state.shading === 'recipe' ? ` (${recipes.filter((s) => s !== 'fallback').length}/${recipes.length} recipes)` : '') +
-      (state.shading === 'game' ? ` (${scene.materials.filter((m) => m.gameShader).length}/${recipes.length} game shaders)` : ''),
+      (state.shading === 'recipe' ? ` (${active.filter(m => m && m.recipe.status !== 'fallback').length}/${active.length} recipes)` : '') +
+      (state.shading === 'game' ? ` (${active.filter(m => m?.gameShader && !m.gameShaderBroken).length}/${active.length} active game shaders)` : ''),
   ];
   return lines.filter(Boolean).join('\n');
 }

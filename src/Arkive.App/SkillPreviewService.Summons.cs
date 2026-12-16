@@ -9,7 +9,8 @@ public sealed partial class SkillPreviewService
 {
     public Func<long, CancellationToken, Task<BossActor?>>? BossActorLookup { get; init; }
 
-    private sealed record SummonStage(string? Animation, float Duration, float Rate, SkillActionNotify[] Effects, SkillActionNotify[] Hidden);
+    private sealed record SummonStage(string? Animation, float Duration, float Rate, SkillActionNotify[] Effects,
+        SkillActionNotify[] Hidden, BossAttackStage Timeline, SkillActionNotify[] Sounds);
     private sealed record SummonModel(float Scale, List<ModelViewerSceneResult> Pieces, object[] Animations, List<SummonStage> Stages);
     public sealed record RelatedAction(string File, string Model, int Skill, string Match);
     private sealed record SummonInstance(int Stage, float Anchor, BossSpawn? Spawn, SummonModel Actor)
@@ -70,8 +71,10 @@ public sealed partial class SkillPreviewService
         if (catalog?.Find(actor.ActionFile, actor.Skill)?.Action is not { } action ||
             action.Name.Contains("투명 스폰", StringComparison.Ordinal) ||
             match != null && !action.Name.Replace('_', ' ').Contains(match, StringComparison.Ordinal)) return null;
-        var attack = BossAttackReader.Read([action], _ => null, _ => null, _ => null).FirstOrDefault();
-        if (attack == null) return null;
+        var attack = BossAttacks == null ? null : await BossAttacks(actor.ActionFile, actor.Skill, token);
+        if (attack?.Stages.Count != action.Stages.Count)
+            attack = BossAttackReader.Read([action], _ => null, _ => null, _ => null).FirstOrDefault();
+        if (attack == null || attack.Stages.Count != action.Stages.Count) return null;
         var stages = new List<SummonStage>();
         for (var i = 0; i < attack.Stages.Count;)
         {
@@ -79,8 +82,11 @@ public sealed partial class SkillPreviewService
             if (stage.End > 0)
                 stages.Add(new(stage.Anim, stage.End, action.Stages[i].Rate,
                     action.Stages[i].Notifies.Where(n => n.IsParticle && !n.IsCamera && n.Asset != null && n.Start <= stage.End).ToArray(),
-                    action.Stages[i].Notifies.Where(n => n.HideActor || n.Kind == "MaintainHidePawn").ToArray()));
-            if (stage.Exit is not { Condition: "Next", Stages: [var next] } || next <= i) break;
+                    action.Stages[i].Notifies.Where(n => n.HideActor || n.Kind == "MaintainHidePawn").ToArray(), stage,
+                    action.Stages[i].Notifies.Where(n => n.Kind == "AKEvent" && n.Asset != null && n.Start <= stage.End).ToArray()));
+            if (stage.Exit is not { Stages: { Count: > 0 } choices } exit) break;
+            var next = choices[0];
+            if (next <= i || (exit.Condition != "Next" && (choices.Count < 2 || choices.Any(c => c != next)))) break;
             i = next;
         }
         var clips = stages.Select(s => s.Animation).OfType<string>().Distinct(StringComparer.OrdinalIgnoreCase).ToArray();

@@ -12,9 +12,28 @@ namespace Arkive.App;
 internal sealed class MusicRow(MusicEntry entry, string star, double duration) : System.ComponentModel.INotifyPropertyChanged
 {
     public MusicEntry Entry => entry;
-    public string Star => star;
+    public string Star
+    {
+        get;
+        internal set
+        {
+            if (field == value) return;
+            field = value;
+            PropertyChanged?.Invoke(this, new(nameof(Star)));
+        }
+    } = star;
     public double Duration => duration;
     public event System.ComponentModel.PropertyChangedEventHandler? PropertyChanged;
+    public System.Windows.Media.Brush? Cover
+    {
+        get;
+        internal set
+        {
+            if (field == value) return;
+            field = value;
+            PropertyChanged?.Invoke(this, new(nameof(Cover)));
+        }
+    }
     public string Activity
     {
         get;
@@ -54,7 +73,8 @@ public partial class MainWindow
     private CancellationTokenSource? _comparison;
     private readonly Dictionary<uint, HashSet<uint>> _musicMatches = [];
     private MusicEntry? SelectedMusic => (MusicUses.SelectedItem as MusicUse)?.Entry ?? (MusicGrid.SelectedItem as MusicRow)?.Entry;
-    private bool ActivityCollection => MusicSection.SelectedItem as string is "Raids" or "Abyssal Dungeons";
+    private string? _activityGroup;
+    private bool ActivityCollection => _activityGroup != null;
     private MusicVersion? SelectedVersion => MusicVersions.SelectedItem as MusicVersion;
     private MusicPick? SelectedPick => SelectedMusic is { } entry && SelectedVersion is { } v
         ? new(entry, v, v.Loops && MusicPlays.SelectedItem is int times ? times : 1) : null;
@@ -74,6 +94,7 @@ public partial class MainWindow
         _comparison?.Cancel();
         _musicExport?.Cancel();
         StopMusic();
+        ResetMusicArt();
         _musicMatches.Clear();
         _music = null;
         _musicCatalog = null;
@@ -163,6 +184,10 @@ public partial class MainWindow
 
     internal void ShowMusic(MusicLibrary library, SoundCatalog catalog)
     {
+        ResetMusicArt();
+        if (!string.IsNullOrWhiteSpace(_libraryRootPath))
+            _artReader = new MusicArtworkReader(_libraryRootPath, _catalogReader, _textureReconnaissanceService,
+                _nativeTextureExportService, Log);
         _music = library;
         _musicCatalog = catalog;
         RestoreMusicQueue(library);
@@ -196,7 +221,6 @@ public partial class MainWindow
         _musicUpdating = true;
         MusicAlbum.ItemsSource = SectionEntries().Select(x => x.Album).Distinct().OrderBy(MusicLibrary.AlbumOrder).ThenBy(a => a).Prepend("All albums & areas").ToArray();
         MusicAlbum.SelectedIndex = 0;
-        MusicStage.Visibility = ActivityCollection ? Visibility.Visible : Visibility.Collapsed;
         MusicStage.SelectedIndex = 0;
         ResetGateFilter();
         _musicUpdating = false;
@@ -234,12 +258,20 @@ public partial class MainWindow
         }
         // Filter event uses before grouping, then show the best matching use of each recording.
         // The original events remain available for gate routes and saved queue keys.
-        var rows = entries.GroupBy(_music.Recording).Select(g =>
+        // The unfiltered library is already grouped in this order on the background worker.
+        var all = MusicSection.SelectedIndex == 0 && album == null && MusicSearch.Text.Length == 0;
+        IEnumerable<MusicEntry> representatives = all
+            ? _music.Recordings.Select(recording => recording.Events[0])
+            : entries.GroupBy(_music.Recording).Select(group => group.MinBy(MusicRecording.Preference)!);
+        bool starsOnly = MusicStars.IsChecked == true;
+        bool hasStars = _musicStars.Count != 0 || FavouriteSounds.Count != 0;
+        var rows = new List<MusicRow>(all ? _music.Recordings.Count : 0);
+        foreach (var row in representatives)
         {
-            var favourite = g.Key.Events.FirstOrDefault(x => x.Versions.Any(Starred));
-            var row = g.MinBy(MusicRecording.Preference)!;
-            return new MusicRow(row, favourite == null ? "" : "★", _music.DurationMs(row.Versions[0]));
-        }).Where(r => MusicStars.IsChecked != true || r.Star.Length > 0).ToArray();
+            bool starred = hasStars && _music.Recording(row).Events.Any(x => x.Versions.Any(Starred));
+            if (!starsOnly || starred)
+                rows.Add(new MusicRow(row, starred ? "★" : "", _music.DurationMs(row.Versions[0])));
+        }
         // A filter can keep the same selected row. Re-resolve the version even if WPF raises no selection event.
         _musicUpdating = true;
         try
@@ -248,18 +280,19 @@ public partial class MainWindow
             MusicGrid.SelectedItem = (key == null ? null : rows.FirstOrDefault(r => _music.Recording(r.Entry).Events.Any(e => e.Key == key))) ?? rows.FirstOrDefault();
         }
         finally { _musicUpdating = false; }
+        RefreshMusicArt();
         SelectMusicVersion(wanted);
         _refreshMusicStars = false;
         UpdatePlayingRow();
-        if (MusicGrid.SelectedItem != null) MusicGrid.ScrollIntoView(MusicGrid.SelectedItem);
+        ScrollMusicSelection();
         var hint = ActivityCollection ? "Gate queues use estimated cue order. Select another cue during playback to switch phase." :
             "Search titles, albums, bosses or IDs. Double-click to play.";
         if (MusicStars.IsChecked == true)
-            hint = rows.Length == 0 ? "No favourites match. Change filters or right-click a recording to favourite it." :
+            hint = rows.Count == 0 ? "No favourites match. Change filters or right-click a recording to favourite it." :
                 "Favourites only. Turn off the star filter to see all matching recordings.";
-        MusicQueueResults.IsEnabled = rows.Length != 0;
+        MusicQueueResults.IsEnabled = rows.Count != 0;
         MusicQueueResults.Content = ActivityCollection ? "+ Queue visible" : "+ Queue results";
-        MusicCount.Text = $"{rows.Length:N0} of {_music.Recordings.Count:N0} recordings  ·  {_music.JukeboxCount} Jukebox tracks  ·  {_music.Warning ?? hint}";
+        MusicCount.Text = $"{rows.Count:N0} of {_music.Recordings.Count:N0} recordings  ·  {_music.JukeboxCount} Jukebox tracks  ·  {_music.Warning ?? hint}";
     }
 
     private void MusicGrid_SizeChanged(object sender, SizeChangedEventArgs e)
@@ -307,6 +340,7 @@ public partial class MainWindow
 
     private void ShowMusicUse(MusicEntry? item, string? preferred)
     {
+        ShowCover(item);
         MusicTitle.Text = item?.Title ?? "No track selected";
         MusicSubtitle.Text = item == null ? "" : $"{item.Album}  ·  {(item.Stage.Length > 0 ? item.Stage : item.Form)}";
         _musicUpdating = true;
@@ -381,17 +415,31 @@ public partial class MainWindow
     private void ToggleMusicStar(MusicPick pick)
     {
         var version = pick.Version;
+        bool removedSound = false;
         if (Starred(version))
         {
             _musicStars.Remove(version.Key);
-            if (FavouriteSounds.Remove(version.Sound.Name) && SoundResultsGrid.ItemsSource is IReadOnlyList<SoundRow> rows)
+            removedSound = FavouriteSounds.Remove(version.Sound.Name);
+            if (removedSound && SoundResultsGrid.ItemsSource is IReadOnlyList<SoundRow> rows)
                 ShowSoundRows(rows.Where(r => !SoundFavouritesOnly || r.Name != version.Sound.Name)
                     .Select(r => r.Name == version.Sound.Name ? r with { IsFavourite = false } : r).ToArray(),
                     SelectedSoundKind(), SoundFavouritesOnly);
         }
         else _musicStars.Add(version.Key);
         TrySaveSettings("music favourites");
-        FilterMusic(SelectedMusic?.Key);
+        UpdatePlayingFavourite();
+        if (_music == null) return;
+        // The filter changes membership and a sound can span multiple recordings.
+        // Otherwise preserve the listener's selection, scrolling and comparison.
+        if (MusicStars.IsChecked == true || removedSound)
+        {
+            FilterMusic(SelectedMusic?.Key);
+            return;
+        }
+        var row = MusicGrid.Items.OfType<MusicRow>().FirstOrDefault(r => SameRecording(r.Entry, pick.Entry));
+        if (row != null)
+            row.Star = _music.Recording(row.Entry).Events.Any(e => e.Versions.Any(Starred)) ? "★" : "";
+        MusicFavourite.Content = SelectedVersion is { } selected && Starred(selected) ? "★ Favourited" : "☆ Favourite";
     }
 
     private void MusicInspect_Click(object sender, RoutedEventArgs e)

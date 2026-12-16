@@ -130,7 +130,7 @@ public partial class MainWindow
     private void MusicPlay_Click(object sender, RoutedEventArgs e) => PlaySelectedMusic();
     private void MusicGrid_DoubleClick(object sender, MouseButtonEventArgs e)
     {
-        if (e.ChangedButton == MouseButton.Left && e.OriginalSource is DependencyObject el && ItemsControl.ContainerFromElement(MusicGrid, el) is DataGridRow)
+        if (e.ChangedButton == MouseButton.Left && e.OriginalSource is DependencyObject el && ItemsControl.ContainerFromElement((ItemsControl)sender, el) is DataGridRow or ListBoxItem)
             PlaySelectedMusic();
     }
     private void MusicSearch_KeyDown(object sender, KeyEventArgs e)
@@ -176,7 +176,7 @@ public partial class MainWindow
             int current = row == null ? (delta < 0 ? 0 : -1) : MusicGrid.Items.IndexOf(row);
             int n = MusicGrid.Items.Count;
             MusicGrid.SelectedIndex = (current + n + delta) % n;
-            MusicGrid.ScrollIntoView(MusicGrid.SelectedItem);
+            ScrollMusicSelection();
             PlaySelectedMusic();
         }
     }

@@ -257,7 +257,7 @@ export function createNativePlayback(button, status, post, ready, viewerWindow, 
         }
       }
       if (frame.omitted || frame.groups.length > 1024) {
-        stop('Unsupported emitter or frame limit');
+        stop(frame.omission ?? 'Emitter group limit');
         return false;
       }
       if (!scene && !frame.groups.length) {

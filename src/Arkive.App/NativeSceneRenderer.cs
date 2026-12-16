@@ -156,11 +156,16 @@ public sealed partial class NativeParticleRenderer
                 }
                 return light;
             }
+            struct MapLight { float4 position, colour, axis, cone; };
+            cbuffer MapLights : register(b3) { float4 lightCount; MapLight lamps[32]; };
             float3 probe(Texture2D atlas, float3 dir, float r) {
                 float mip = r >= .8 ? 3-5*r : r >= .4 ? 5-7.5*r :
                             r >= .21 ? 2+(.4-r)/.095 : min(8,-2*log2(max(.001,1.16*r)));
                 float level = floor(mip);
-                return lerp(radiance(atlas,dir,level),radiance(atlas,dir,min(8,level+1)),frac(mip));
+                float3 reflected = lerp(radiance(atlas,dir,level),radiance(atlas,dir,min(8,level+1)),frac(mip));
+                if (lightCount.z && !any(sunColour.rgb))
+                    reflected = max(reflected, zoneAmbient.rgb*3.14159*(.725+.275*dir.y));
+                return reflected;
             }
             float3 decode(float2 oct) {
                 float2 xy = oct * 2 - 1;
@@ -208,8 +213,6 @@ public sealed partial class NativeParticleRenderer
                 }
                 return sum;
             }
-            struct MapLight { float4 position, colour, axis, cone; };
-            cbuffer MapLights : register(b3) { float4 lightCount; MapLight lamps[32]; };
             float3 mapLighting(float3 pos, float3 base, float r, float metal, float3 n, float3 v, uint channels, float specular = .5) {
                 float3 sum = 0;
                 [loop] for (int i=0; i<(int)lightCount.x; i++) {

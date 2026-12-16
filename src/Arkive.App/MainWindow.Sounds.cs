@@ -216,6 +216,7 @@ public partial class MainWindow
     {
         var favourite = SoundFavourites.Toggle(FavouriteSounds, row.Name);
         _refreshMusicStars = true;
+        UpdatePlayingFavourite();
         TrySaveSettings(favourite ? "sound favourite added" : "sound favourite removed");
         Log($"Sound favourite {(favourite ? "added" : "removed")}: {row.Name}.");
         var favouritesOnly = SoundFavouritesOnly;

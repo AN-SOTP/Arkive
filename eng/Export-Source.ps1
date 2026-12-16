@@ -12,11 +12,12 @@ $files = @('.editorconfig', '.gitignore', '.gitattributes', 'Arkive.slnx', 'Dire
     'tools/lpk_dump_encrypted_databases.bms')
 $files += @('src/Arkive.App/Viewer/vendor/three/LICENSE', 'src/Arkive.Core/Tweaks/arkive-tweaks.swf',
     'docs/screenshots/asset-library.png', 'docs/screenshots/boss-attacks-3d.png',
-    'docs/screenshots/boss-guard.png',
+    'docs/screenshots/boss-guard.png', 'docs/screenshots/boss-audio.png',
     'docs/screenshots/boss-attacks-map.png', 'docs/screenshots/custom-outfit-mod-in-game.png',
     'docs/screenshots/custom-outfit-mod-preview.png', 'docs/screenshots/edit-mods.png',
     'docs/screenshots/login-screen.png', 'docs/screenshots/mod-library.png',
     'docs/screenshots/music.png', 'docs/screenshots/music-player.png', 'docs/screenshots/sounds.png',
+    'docs/screenshots/music-list.png', 'docs/screenshots/music-covers.png',
     'docs/screenshots/model-viewer-edits.png', 'docs/screenshots/model-viewer-kazeros.png',
     'docs/screenshots/model-viewer-thaemine.png', 'docs/screenshots/outfit-options.png',
     'docs/screenshots/recolour.png', 'docs/screenshots/skill-echidna.gif',

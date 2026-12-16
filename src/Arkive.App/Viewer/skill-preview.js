@@ -2,7 +2,7 @@
 // describes it. Each stage plays its animation; each effect the skill starts appears at its time, follows its socket
 // (or bone) and takes the colour, size and other values the skill hands it.
 import * as THREE from 'three';
-import { projectileFrame, sampleProjectile, tracePath } from './boss-projectiles.js';
+import { groundFan, projectileFrame, sampleProjectile, tracePath } from './boss-projectiles.js';
 import { ParticleEffect, EffectAssets, ueRotator as rotator } from './particle-sim.js';
 
 const escapeHtml = (text) => String(text ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
@@ -30,7 +30,10 @@ export function createSkillPreview(context) {
   assets.listeners.add(() => { settled = null; });
 
   // Whether the chosen effect set plays a notify.
-  function plays(notify) { return !isOptional(notify.group) || notify.group.toLowerCase() === ui.effectSet; }
+  function plays(notify) {
+    if (notify.post && !external.post) return false;
+    return !isOptional(notify.group) || notify.group.toLowerCase() === ui.effectSet;
+  }
   // Another page (Boss Attacks, which shows the viewer in a frame) can drive the skill instead of the viewer's own
   // clock: it sets the time to show, forwards or back, and the areas to draw on the ground with how each looks at a time.
   const external = {
@@ -38,6 +41,13 @@ export function createSkillPreview(context) {
     on: document.documentElement.classList.contains('embedded'),
     time: 0,
     solo: null,
+    setPost(enabled) {
+      if (!!external.post === enabled) return;
+      external.post = enabled;
+      settled = null;
+      if (player.playing) restart();
+      requestRender();
+    },
     setSimulation(programs) {
       if (external.programs === programs || (!external.programs && !programs)) return;
       external.programs = programs;
@@ -343,12 +353,16 @@ export function createSkillPreview(context) {
       for (const stage of summon.stages) {
         for (const effect of stage.effects ?? [])
           spawned[summon.stage].push({ ...effect, actor, start: start + effect.start });
+        for (const effect of stage.projectiles ?? [])
+          spawned[summon.stage].push({ ...effect, actor, start: start + effect.start,
+            projectile: { ...effect.projectile, anchor: start + effect.projectile.anchor } });
         start += stage.duration;
       }
     }
     data = { ...data, stages: data.stages.map((stage, index) => {
       const notifies = [...(stage.notifies ?? []), ...(stage.projectiles ?? []), ...spawned[index]].map(notify => ({
         ...notify, system: names.get(notify.system?.toLowerCase()) ?? notify.system,
+        post: /^FX_Post\./i.test(notify.system),
         projectile: notify.projectile ? { ...notify.projectile } : undefined,
       }));
       return { ...stage, notifies, projectiles: [] };
@@ -432,11 +446,13 @@ export function createSkillPreview(context) {
       player.actors.push(actor);
     }
     const launchFrames = new Map();
-    for (const stage of player.stages) for (const { projectile } of stage.notifies) {
+    for (const stage of player.stages) for (const { projectile, actor } of stage.notifies) {
       if (!projectile) continue;
       const time = stage.begins + (projectile.anchor ?? 0);
-      if (!launchFrames.has(time)) launchFrames.set(time, bossFrame(time));
-      projectile.frame = launchFrames.get(time);
+      const key = actor == null ? time : actor + ':' + time;
+      if (!launchFrames.has(key))
+        launchFrames.set(key, actor == null ? bossFrame(time) : player.actors[actor]?.frame(time));
+      projectile.frame = launchFrames.get(key);
     }
     // The areas stand where the monster is when each appears, which is known now that its animations are.
     if (external.on ? player.groundSource : true) buildGround(external.on ? player.groundSource : undefined);
@@ -761,7 +777,7 @@ export function createSkillPreview(context) {
     placeModel(null);
     root.matrix.makeScale(summon.scale, summon.scale, summon.scale);
     root.matrixWorldNeedsUpdate = true;
-    const { motion } = sequenceMotion(summon.stages, clips);
+    const { motion, origin } = sequenceMotion(summon.stages, clips);
     let end = parent.begins + summon.start;
     const stages = summon.stages.map((stage, index) => {
       const begins = end;
@@ -775,7 +791,19 @@ export function createSkillPreview(context) {
       const bone = bones.get((socket?.bone ?? name).toLowerCase());
       return bone ? { bone, socket } : null;
     }
-    return { root, stages, npc: summon.npc, socket };
+    function frame(time) {
+      const stage = stages.findLast(s => time >= s.begins);
+      const bone = rootOf(stage?.clip);
+      if (!bone || !origin) return at;
+      animation.posePart(stage.clip, clipTime(stage, stage.clip, time - stage.begins));
+      root.updateWorldMatrix(true, false);
+      bone.updateWorldMatrix(false, false);
+      const now = flat(stage.world.clone().multiply(root.matrixWorld.clone().invert()).multiply(bone.matrixWorld));
+      const began = flat(base.clone().multiply(origin));
+      return { x: at.x + (now.position.x - began.position.x) * 100,
+        y: at.y + (now.position.z - began.position.z) * 100, angle: at.angle - (now.yaw - began.yaw) * 180 / Math.PI };
+    }
+    return { root, stages, npc: summon.npc, socket, frame };
   }
 
   function poseActors(time) {
@@ -888,6 +916,10 @@ export function createSkillPreview(context) {
         const effect = new ParticleEffect({ model, root: world, parent: anchor, assets, seed: 1 + s * 65537 + n,
           parameters: notify.parameters, ground: ground?.() ?? 0, surface: context.surface });
         const speed = notify.projectile?.speed;
+        effect.systemKey = notify.system;
+        if (notify.actor == null && notify.projectile?.fixedId && effect.emitters.some(e =>
+          e.model.enabled && /eraseparticle/i.test(e.materialName)))
+          effect.groundFan = groundFan(player.ground?.items, notify.projectile, player.stages[s].begins + notify.projectile.anchor);
         const moving = notify.projectile ? !!speed : (notify.attach ?? notify.duration > 0);
         effect.useSimulation(external.programs?.[notify.system], moving, player.revision);
         // Look attachments are already running when the attack starts, even on a paused first frame.

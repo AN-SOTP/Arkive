@@ -12,6 +12,22 @@ registerHooks({
 });
 
 const THREE = await import('three');
+const { crossingCues } = await import(new URL('boss-audio.js', viewer));
+{
+  const events = [
+    { time: 0, sources: [1] }, { time: .001, sources: [2] },
+    { time: .01, sources: [] }, { time: .02, sources: [3, 4] },
+    { time: 4.101, sources: [400362066] },
+    { time: 8.23, actor: 485802, sources: [50489523] }, { time: 8.23, actor: 485803, sources: [50489523] },
+  ];
+  assert.deepEqual(crossingCues(events, -1, .05), events.slice(0, 2));
+  assert.deepEqual(crossingCues(events, .05, .05), []);
+  assert.deepEqual(crossingCues(events, 4, 4.101), [events[4]]);
+  assert.deepEqual(crossingCues(events, 4.101, 8.24), events.slice(-2));
+  assert.deepEqual(crossingCues(events, null, 8.24), []);
+  assert.deepEqual(crossingCues(events, 9, 0), [events[0]]);
+  assert.deepEqual(crossingCues([{ time: 1, sources: [1], missing: 1 }], 0, 1), []);
+}
 const { animateUniforms, applyPreviewLighting } = await import(new URL('uniform-animation.js', viewer));
 {
   const values = [5, 5, 1.6, 0, .5];
@@ -63,6 +79,19 @@ const shader = { constantBuffers: { ark_cb1: Array(16).fill(0) }, declarations: 
 assets.textures.spark = { shader: { factories: { fparticlevertexfactory: 'normal', fparticleoffsetcentervertexfactory: 'shifted' },
   shaders: { normal: shader, shifted: shader } } };
 const fx = new ParticleEffect({ model, root, parent, assets });
+{
+  const item = fx.emitters[0];
+  const write = item.write;
+  let shown;
+  item.write = value => { shown = value; };
+  fx.systemKey = 'FX.GroupA.spark';
+  fx.write({ system: 'FX.GroupB.spark', index: item.model.index });
+  assert.equal(shown, false);
+  fx.write({ system: fx.systemKey, index: item.model.index });
+  assert.equal(shown, true);
+  delete fx.systemKey;
+  item.write = write;
+}
 {
   const offset = fx.emitters[0];
   const previous = offset.hasDynamic;
@@ -341,6 +370,11 @@ overlap.dispose();
     { time: .1, effects: [{ effect: detailed }] }, true, {});
   const large = captureMirror();
   assert.equal(large.omitted, 0);
+  detailed.systemKey = 'test.mirror';
+  detailed.emitters[0].geometry.setIndex(new THREE.BufferAttribute(new Uint32Array(120003), 1));
+  const overflow = captureMirror();
+  assert.equal(overflow.omitted, 1);
+  assert.equal(overflow.omission, 'Mesh limit · test.mirror · slab12');
   assert.ok(large.meshes[0].vertices.length > 600000);
   assert.ok(writeFrame(new ArrayBuffer(5 * 1024 * 1024), { ...packet, meshes: large.meshes, groups: large.groups }) > 2400000);
   detailed.dispose();
@@ -1100,7 +1134,34 @@ const { createSkillPreview, distributeSockets, resolvePartVisibility } = await i
   assert.deepEqual(stages[0].initialHidden, [3]);
   assert.deepEqual(stages.filter(s => s.parkedParts?.includes(3)).map(s => s.anim), ['Att_Zero', 'Att_Parked']);
 }
-const { exampleTurn, sampleProjectile, tracePath, projectileFrame } = await import(new URL('boss-projectiles.js', viewer));
+const { alignFixedWarnings, groundFan, exampleTurn, sampleProjectile, tracePath, projectileFrame } = await import(new URL('boss-projectiles.js', viewer));
+{
+  const step = {}, hit = { id: 430630203, area: { origin: 0, shape: 'fan', angle: 300 } };
+  const warn = { step, hit, kind: 'warn', time: 2.243, duration: 2, frame: { x: 300 } };
+  const fixed = { step, hit, kind: 'other', time: 4.193, anchor: 2.543, frame: { x: 150 },
+    parent: { id: 430630204, kind: 'FixArea', certain: true }, event: { launch: { x: -150 }, hit } };
+  for (const other of [[fixed, fixed], [{ ...fixed, step: {} }], [{ ...fixed, time: 6 }],
+    [{ ...fixed, parent: { kind: 'Missile', certain: true } }], [{ ...fixed, event: {} }]]) {
+    alignFixedWarnings([warn, ...other]);
+    assert.equal(warn.anchor, undefined);
+  }
+  for (const other of [{ shape: 'circle' }, { angle: 360 }, { angle: 90 }, { origin: 1 }, { inner: 5 }]) {
+    const different = { ...warn, hit: { ...hit, area: { ...hit.area, ...other } } };
+    alignFixedWarnings([different, fixed]);
+    assert.equal(different.anchor, undefined);
+  }
+  alignFixedWarnings([warn, fixed]);
+  assert.equal(warn.anchor, fixed.anchor);
+  assert.equal(warn.frame, fixed.frame);
+  const area = { item: fixed, time: fixed.anchor, shape: 'fan', width: 300,
+    group: { position: { x: -3.09, z: 1 }, rotation: { y: -Math.PI / 2 } } };
+  const projectile = { fixedId: fixed.parent.id };
+  assert.deepEqual(groundFan([area], projectile, 2.5433), [-3.09, 1, Math.PI / 2, 300 * Math.PI / 360]);
+  assert.equal(groundFan([area, area], projectile, fixed.anchor), null);
+  assert.equal(groundFan([area], projectile, 3), null);
+  assert.equal(groundFan([area], { fixedId: 1 }, fixed.anchor), null);
+  assert.equal(groundFan([{ ...area, width: 360 }], projectile, fixed.anchor), null);
+}
 {
   const origin = { x: 0, y: 0, angle: 0 };
   const flight = { lifetime: 4, speed: 600, angle: 0 };

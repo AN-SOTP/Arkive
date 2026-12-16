@@ -78,6 +78,7 @@ internal static class MusicChecks
             window.ShowMusic(library, catalog);
             window.UpdateLayout();
             Check(window.MusicGrid.Items.Count == 351, "Music was truncated");
+            Check(window.MusicHeader.Score.IsVisible, "All music lost its musical staff");
             window.MusicSearch.Text = "Apocalypse Poem";
             Check(window.MusicGrid.Items.Count == 2, "Duplicate titles were combined");
             window.MusicSearch.Text = "Phantom";
@@ -117,11 +118,33 @@ internal static class MusicChecks
             window.MusicSection.SelectedItem = "Jukebox";
             window.MusicAlbum.SelectedItem = "Legion Raid";
             Check(window.MusicGrid.Items.Count == 8, "Wrong album results");
+            Check(window.MusicLayouts.IsVisible && !window.MusicHeader.IsVisible && !window.MusicHero.IsVisible,
+                "The Jukebox displayed a collection banner or an empty cover when artwork was unavailable");
+            window.MusicCoverView.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
+            window.UpdateLayout();
+            Check(window.MusicGallery.IsVisible && window.MusicGallery.Items.Count == 8 && !window.MusicGrid.IsVisible &&
+                window.MusicGallery.ContextMenu == window.MusicGrid.ContextMenu, "Cover view lost the list actions or album filter");
+            window.MusicGallery.SelectedIndex = 2;
+            Check(window.MusicGrid.SelectedIndex == 2 && window.MusicTitle.Text == entries[2].Title,
+                "Cover selection did not reach the player");
+            window.MusicListView.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
+            Check(window.MusicGrid.IsVisible && window.MusicGrid.SelectedIndex == 2 && window.MusicGallery.ItemsSource == null,
+                "List view reset the selection or kept building hidden covers");
+            window.MusicGrid.SelectedIndex = 0;
             Invoke("MusicAddAll_Click", button, new RoutedEventArgs());
             window.MusicQueue.SelectedIndex = 1;
             Invoke("MoveMusic", -1);
             Check(window.MusicQueue.Items.Count == 8 && ((MusicPick)window.MusicQueue.Items[0]).Entry == entries[1], "Queue order failed");
             window.MusicAlbum.SelectedIndex = 0;
+            window.MusicCoverView.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
+            window.UpdateLayout();
+            window.MusicGallery.SelectedIndex = 349;
+            window.MusicGallery.ScrollIntoView(window.MusicGallery.SelectedItem);
+            await UntilAsync(() => window.MusicGallery.ItemContainerGenerator.ContainerFromIndex(349) != null);
+            Check(window.MusicGallery.ItemContainerGenerator.ContainerFromIndex(0) == null &&
+                window.MusicGrid.SelectedIndex == 349, "Cover grid generated off-screen rows or lost the final track");
+            window.MusicGallery.SelectedIndex = 0;
+            window.MusicListView.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
             Set("_playing", new MusicPick(entries[0], entries[0].Versions[2], 1));
             window.MusicToggle.IsEnabled = true;
             Invoke("SetMusicActivity", "Playing");
@@ -133,6 +156,15 @@ internal static class MusicChecks
             Invoke("MusicGrid_RightClick", window.MusicGrid, rightClick);
             Invoke("MusicGrid_DoubleClick", window.MusicGrid, rightClick);
             Check(window.MusicGrid.SelectedIndex == 1 && active.Activity == "Playing", "Right-click played or targeted the wrong recording");
+            void TogglePlayerStar() => window.PlayingFavourite.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
+            Check(window.PlayingFavourite.IsChecked == true && window.PlayingFavourite.IsEnabled, "Player missed the favourite version");
+            TogglePlayerStar();
+            Check(window.PlayingFavourite.IsChecked == false && active.Star == "" && window.MusicGrid.SelectedIndex == 1 &&
+                window.MusicGrid.SelectedItem is MusicRow { Star: "" } && ReferenceEquals(active, window.MusicGrid.Items[0]),
+                "Player star changed the browsed recording or rebuilt the library");
+            TogglePlayerStar();
+            Check(window.PlayingFavourite.IsChecked == true && active.Star == "★" && window.MusicFavourite.Content as string == "☆ Favourite",
+                "Playing and selected favourites were confused");
             var queue = window.MusicQueue;
             queue.ContextMenu.PlacementTarget = queue;
             queue.SelectedIndex = 0;
@@ -159,11 +191,24 @@ internal static class MusicChecks
                 "Tab return rebuilt rows or lost the current recording");
             window.MusicSearch.Text = "Nightmare";
             Check(window.MusicReveal.Visibility == Visibility.Visible && active.Activity == "", "No way back from a filtered list");
+            TogglePlayerStar();
+            Check(window.PlayingFavourite.IsChecked == false && window.MusicSearch.Text == "Nightmare" &&
+                window.MusicGrid.Items.Count == 2, "Starring a hidden track cleared the filter");
+            TogglePlayerStar();
             window.MusicReveal.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
             Check(window.MusicReveal.Visibility == Visibility.Collapsed && window.MusicVersions.SelectedIndex == 2 &&
                 window.MusicGrid.SelectedItem is MusicRow { Activity: "Playing" }, "Current song not restored");
             Invoke("SetMusicActivity", "Paused");
             Check(window.MusicGrid.SelectedItem is MusicRow { Activity: "Paused" } && window.MusicToggle.ToolTip as string == "Play", "Pause state missing");
+            window.MusicStars.IsChecked = true;
+            window.MusicStars.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
+            TogglePlayerStar();
+            Check(window.MusicGrid.Items.Count == 0 && window.PlayingFavourite.IsChecked == false, "Unstar left a stale favourite");
+            TogglePlayerStar();
+            Check(window.MusicGrid.Items.Count == 1 && window.MusicVersions.SelectedIndex == 2 &&
+                window.MusicGrid.SelectedItem is MusicRow { Activity: "Paused", Star: "★" }, "Paused player did not restore the exact favourite");
+            window.MusicStars.IsChecked = false;
+            window.MusicStars.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
             Invoke("SetMusicActivity", "Playing");
             Check(window.MusicToggle.ToolTip as string == "Pause", "Playing state missing");
             window.MusicSection.SelectedItem = "Jukebox";
@@ -211,6 +256,9 @@ internal static class MusicChecks
             window.MainTabControl.SelectedItem = window.SoundsTab;
             window.UpdateLayout();
             Check(window.MusicBar.IsVisible, "Leaving Music hid playback");
+            TogglePlayerStar();
+            Check(window.PlayingFavourite.IsChecked == false && window.SoundsTab.IsSelected, "Player star switched tabs");
+            TogglePlayerStar();
             // Keep the simulated click offline. StepMusic still changes the selection before loading audio.
             Set("_musicCatalog", null);
             Invoke("SetMusicActivity", "");
@@ -222,6 +270,7 @@ internal static class MusicChecks
             Set("_musicCatalog", catalog);
             Invoke("StopMusic");
             Check(window.MusicGrid.Items.OfType<MusicRow>().All(r => r.Activity == ""), "Stopped recording still marked");
+            Check(!window.PlayingFavourite.IsEnabled && window.PlayingFavourite.IsChecked == false, "Stopped player retained its star");
             window.Width = 1440;
             window.Height = 900;
             window.MainTabControl.SelectedItem = window.MusicTab;
@@ -274,6 +323,8 @@ internal static class MusicChecks
                     marker.ToolTip.ToString()!.Contains("loop begins")) && window.MusicPosition.ToolTip?.ToString()?.Contains("Intro") == true,
                 "Intro marker and position label were missing their explanations");
             if (shots != null) Capture(window, shots, "music-phase-controls.png");
+            window.MusicFavourite.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            Check(window.PlayingFavourite.IsChecked == false, "Queued phase changed the current player's star");
             var targetPick = new MusicPick(raid, phase, 1);
             Invoke("ArmPhase", output, targetPick, next, peaks, 0, false);
             window.UpdateLayout();
@@ -287,6 +338,8 @@ internal static class MusicChecks
             Invoke("UpdateMusicClock");
             Check(output.Music == next && !window.PhaseStrip.IsVisible && window.PlayingTitle.Text == raid.Title &&
                 window.MusicGrid.SelectedItem is MusicRow { Activity: "Playing" }, "Transition did not update the player or marker");
+            Check(window.PlayingFavourite.IsChecked == true, "Player star did not follow the new phase");
+            TogglePlayerStar();
             window.MusicGrid.SelectedItem = window.MusicGrid.Items.OfType<MusicRow>().First(r => r.Entry == openingCue);
             Check(window.PhaseResume.IsVisible && window.PhaseResume.Content.ToString()!.Contains("2:02"), "Playlist position was lost");
             Invoke("MusicA_Click", button, new RoutedEventArgs());
@@ -366,6 +419,13 @@ internal static class MusicChecks
             scenes.AddRange([skip, prepare]);
             var combined = (MusicLibrary)Activator.CreateInstance(typeof(MusicLibrary), Private, null, [scenes, formats, null], null)!;
             window.ShowMusic(combined, catalog);
+            window.MusicAlbum.SelectedItem = album;
+            Check(window.MusicSection.SelectedIndex == 0 && window.MusicGate.Items.Count == 4,
+                "All music did not offer both gates and the hidden ending");
+            window.MusicGate.SelectedIndex = 3;
+            Check(window.MusicGrid.Items.OfType<MusicRow>().Select(r => r.Entry)
+                .SequenceEqual([entry, meet, change, hidden, extra, ending]),
+                "All music lost hidden-route filtering or cue order");
             window.MusicSection.SelectedItem = "Raids";
             window.MusicAlbum.SelectedItem = album;
             window.MusicGate.SelectedIndex = 1;
@@ -394,27 +454,84 @@ internal static class MusicChecks
                 return new MusicEntry($"Thaemine · Gate {gate}", "Legion Raid · Thaemine", "Raids", $"Gate {gate} · Ready",
                     [new("Timed loop", evt, [new((uint)(10000 + gate))], true)]);
             }).ToList();
+            void AddCue(string group, string name, string id, uint source)
+            {
+                var evt = new SoundEvent("bgm_" + id, "s_bgm", source, [source]);
+                activities.Add(new(id, name, group, "Battle", [new("Timed cue", evt, [new(source)])]));
+            }
+            AddCue("Raids", "Legion Raid · Akkan", "pandemcl_ed_01_m05_battle_maurg", 10007);
+            AddCue("Raids", "Legion Raid · Akkan", "pandemcl_ed_02_m05_battle_illiakan1stphase", 10008);
+            AddCue("Raids", "Legion Raid · Akkan", "pandemcl_ed_02_m10_battle_illiakan2ndphase", 10009);
+            AddCue("Abyssal Dungeons", "Kayangel", "hgnellasia_ed_m06_battle_tien", 10010);
+            AddCue("Abyssal Dungeons", "Kayangel", "cradleel_ed_m04_battle_priuna_in", 10011);
+            AddCue("Abyssal Dungeons", "Kayangel", "cradleel_ed_m07_battle_lauriel_1stphase", 10012);
             activities.Add(new("Arrival", "Sea of Indolence", "Abyssal Dungeons", "Entrance",
                 [new("Cue", new("bgm_gatepara_c_01_m00_mscene_start", "s_bgm_ocean2", 55, [10006]), [new(10006)])]));
             window.ShowMusic((MusicLibrary)Activator.CreateInstance(typeof(MusicLibrary), Private, null,
                 [activities, formats, null], null)!, catalog);
+            Check(window.MusicGate.Visibility == Visibility.Collapsed && window.MusicStage.Visibility == Visibility.Collapsed,
+                "All music should start without activity filters");
+            foreach (var name in new[] { "Legion Raid · Akkan", "Kayangel" })
+            {
+                window.MusicAlbum.SelectedItem = name;
+                window.UpdateLayout();
+                Check(window.MusicGate.IsVisible && window.MusicGate.Items.Count == 4 && window.MusicGate.SelectedIndex == 0 &&
+                    window.MusicStage.IsVisible && window.MusicHeader.Subtitle.Text == "All gates", $"Missing gates in All music for {name}");
+                window.MusicGate.SelectedIndex = 3;
+                Check(window.MusicGrid.Items.Count == 1 && window.MusicGrid.SelectedItem is MusicRow { Entry.Raid.Gate: 3 } &&
+                    window.MusicHeader.Category.Text.EndsWith("GATE 3") && window.MusicQueueGate.IsVisible,
+                    $"All music did not activate the selected gate for {name}");
+                window.MusicSearch.Text = "no matching cue";
+                Check(window.MusicGrid.Items.Count == 0 && window.MusicGate.Items.Count == 4 && window.MusicGate.SelectedIndex == 3,
+                    "Search reset the selected gate");
+                window.MusicSearch.Clear();
+            }
+            window.MusicStage.SelectedIndex = 1;
+            window.MusicAlbum.SelectedIndex = 0;
+            Check(window.MusicGate.Visibility == Visibility.Collapsed && window.MusicStage.Visibility == Visibility.Collapsed &&
+                window.MusicStage.SelectedIndex == 0 && window.MusicGrid.Items.Count == activities.Count, "All music kept stale activity filters");
+            foreach (var name in new[] { "Kayangel", "Ivory Tower of Chaos" })
+            {
+                var overview = MusicArtwork.For("All music", name);
+                Check(overview.Portrait == null && Enumerable.Range(1, 3).All(g =>
+                    MusicArtwork.For("Abyssal Dungeons", name, g) is { Portrait: not null } gate &&
+                    (overview.Panorama ?? overview.Scene) != (gate.Panorama ?? gate.Scene)),
+                    $"The {name} overview should have a distinct landscape with bosses reserved for gates");
+            }
             window.MusicSection.SelectedItem = "Raids";
             Check(window.MusicGate.Visibility == Visibility.Collapsed, "Mixed activities displayed one shared gate list");
             window.MusicAlbum.SelectedItem = "Legion Raid · Thaemine";
             Check(window.MusicGate.Items.Count == 5 && window.MusicGate.Visibility == Visibility.Visible,
                 "Thaemine should offer four gates and All gates");
+            window.UpdateLayout();
+            Check(!window.MusicHeader.Score.IsVisible, "The library score leaked onto raid artwork");
+            Check(window.MusicHeader.IsVisible && window.MusicHeader.Subtitle.Text == "All gates" &&
+                MusicArtwork.For("Raids", "Legion Raid · Thaemine").Panorama == "thaemine-darkness-unleashed",
+                "The full raid needs the wide illustration");
+            window.MusicGate.SelectedIndex = 3;
+            Check(window.MusicHeader.Subtitle.Text == "Thaemine the Lightqueller", "Missing Gate 3 appearance");
             window.MusicGate.SelectedIndex = 4;
+            Check(window.MusicHeader.Subtitle.Text == "Darkness Legion Commander Thaemine" &&
+                MusicArtwork.For("Raids", "Legion Raid · Thaemine", 4).Portrait == "bossmon_img_31",
+                "Gate change left the previous portrait");
+            Check(MusicArtwork.For("Raids", album, 1).Portrait != MusicArtwork.For("Raids", album, 2).Portrait &&
+                MusicArtwork.For("Raids", album, 2).Caption == "Archdemon Kazeros", "Denouement lost the second form");
             Check(window.MusicGrid.Items.Count == 1 && window.MusicEvent.Text.Contains("_04_"), "Gate 4 returned the wrong music");
             window.MusicSection.SelectedItem = "Abyssal Dungeons";
             window.MusicAlbum.SelectedItem = "Sea of Indolence";
             Check(window.MusicGate.Visibility == Visibility.Collapsed && window.MusicGrid.Items.Count == 1 &&
                 window.MusicQueueGate.Visibility == Visibility.Collapsed, "A single-stage dungeon inherited a gate or route");
+            Check(window.MusicHeader.Title.Text == "Sea of Indolence" && window.MusicHeader.Portrait.Source == null &&
+                MusicArtwork.For("Abyssal Dungeons", "Sea of Indolence").Portrait == null, "A location inherited a boss");
+            Check(MusicArtwork.For("Areas", "Elgacia").Caption == "Ereonnor" &&
+                MusicArtwork.For("Areas", "New album").Scene.Length != 0, "Missing area or shared banner");
+            Console.WriteLine("PASS: Jukebox layouts, missing art, gate portraits and location fallback");
             Set("_savedQueue", savedQueue);
             window.ShowMusic(library, catalog);
             Invoke("SaveMusicQueue");
             Console.WriteLine("PASS: volume rail endpoints, marker help, gate queue, cancellation and player handoff");
             Console.WriteLine("PASS: raid playlists, linked cues, full cycles and sequence filters");
-            Console.WriteLine("PASS: no package load, row highlights, hidden track reveal, tab return, context favourites and clipped waveform");
+            Console.WriteLine("PASS: no package load, row highlights, hidden track reveal, tab return, player and context favourites and clipped waveform");
             Console.WriteLine("PASS: music library, favourites, variants, filtering, queue, transport, seeking, repeats and A–B");
         }
         finally { window.Close(); }

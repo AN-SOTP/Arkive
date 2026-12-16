@@ -43,7 +43,8 @@ internal ref struct NativeFrameReader(ReadOnlySpan<byte> data)
         bool extraUvs = (version & 128) != 0;
         bool sockets = (version & 256) != 0;
         bool resolve2x = (version & 512) != 0;
-        version &= ~(16 | 32 | 64 | 128 | 256 | 512);
+        bool fans = (version & 1024) != 0;
+        version &= ~(16 | 32 | 64 | 128 | 256 | 512 | 1024);
         if (version is not (1 or 3 or 5 or 7 or 13 or 15)) throw new InvalidDataException("Unknown particle frame version.");
         if (export && (version & 2) == 0) throw new InvalidDataException("Export requires a native scene.");
         var output = export ? (NativeOutput)Count(6) : NativeOutput.Live;
@@ -85,6 +86,13 @@ internal ref struct NativeFrameReader(ReadOnlySpan<byte> data)
         {
             groups[i] = new(Name(), Name(), Floats(16), Int(), Floats(Count(NativeParticleGroup.MaxBeamWords)), Floats(Count(16384)),
                 Int(), Floats(3), Floats(3), Float(), Floats(2), [Int(), Int()], Int() != 0);
+            if (fans && Count(1) == 1)
+            {
+                var fan = new Vector4(Float(), Float(), Float(), Float());
+                if ((version & 2) == 0 || !float.IsFinite(fan.X + fan.Y + fan.Z) ||
+                    !(fan.W > MathF.PI / 2 && fan.W < MathF.PI)) throw new InvalidDataException("Invalid ground effect fan.");
+                groups[i].Fan = fan;
+            }
             if ((version & 4) == 0) continue;
             groups[i].Depth = Float();
             int id = Count(int.MaxValue);

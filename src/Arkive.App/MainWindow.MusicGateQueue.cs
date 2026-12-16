@@ -17,16 +17,23 @@ public partial class MainWindow
         try
         {
             var options = new List<GateFilter> { new(0) };
-            if (_music != null && ActivityCollection && MusicAlbum.SelectedIndex > 0)
+            var section = MusicSection.SelectedItem as string;
+            _activityGroup = section is "Raids" or "Abyssal Dungeons" ? section : null;
+            // Resolve the activity once when changing albums. Search, stage and favourite
+            // filters must not remove gates or alter the order of an encounter.
+            if (_music != null && (ActivityCollection || section == "All music") &&
+                MusicAlbum.SelectedIndex > 0 && MusicAlbum.SelectedItem is string album)
             {
-                var raids = SectionEntries().Where(e => e.Raid.Gate > 0 &&
-                    (MusicAlbum.SelectedIndex <= 0 || e.Album == MusicAlbum.SelectedItem as string));
-                foreach (var gate in raids.GroupBy(e => e.Raid.Gate).OrderBy(g => g.Key))
+                var activity = SectionEntries().Where(e => e.Album == album && e.IsActivity).ToArray();
+                _activityGroup ??= activity.FirstOrDefault()?.Group;
+                foreach (var gate in activity.Where(e => e.Raid.Gate > 0).GroupBy(e => e.Raid.Gate).OrderBy(g => g.Key))
                 {
                     options.Add(new(gate.Key));
                     if (gate.Any(e => e.Raid is { Denouement: true, Section: 5 })) options.Add(new(gate.Key, true));
                 }
             }
+            if (!ActivityCollection) MusicStage.SelectedIndex = 0;
+            MusicStage.Visibility = ActivityCollection ? Visibility.Visible : Visibility.Collapsed;
             MusicGate.ItemsSource = options;
             MusicGate.SelectedIndex = 0;
             MusicGate.Visibility = options.Count > 2 ? Visibility.Visible : Visibility.Collapsed;

@@ -26,6 +26,8 @@ public partial class MainWindow
 
     private void UpdatePlayingRow()
     {
+        UpdatePlayerCover();
+        UpdatePlayingFavourite();
         var next = _playing == null || _musicActivity == "" ? null :
             MusicGrid.Items.OfType<MusicRow>().FirstOrDefault(r => SameRecording(r.Entry, _playing.Entry));
         if (_activeMusicRow != null && _activeMusicRow != next) _activeMusicRow.Activity = "";
@@ -33,6 +35,19 @@ public partial class MainWindow
         if (next != null) next.Activity = _musicActivity;
         MusicReveal.Visibility = next == null && _playing != null && _musicActivity != ""
             ? Visibility.Visible : Visibility.Collapsed;
+    }
+
+    private void UpdatePlayingFavourite()
+    {
+        PlayingFavourite.IsEnabled = _playing != null;
+        PlayingFavourite.IsChecked = _playing != null && Starred(_playing.Version);
+        PlayingFavourite.ToolTip = PlayingFavourite.IsChecked == true
+            ? "Remove playing track from favourites" : "Add playing track to favourites";
+    }
+
+    private void PlayingFavourite_Click(object sender, RoutedEventArgs e)
+    {
+        if (_playing is { } pick) ToggleMusicStar(pick);
     }
 
     private void MusicReturn_Click(object sender, MouseButtonEventArgs e)
@@ -62,7 +77,7 @@ public partial class MainWindow
         if (SelectedMusic != pick.Entry) SelectMusicVersion(pick.Version.Key);
         MusicVersions.SelectedItem = pick.Version;
         if (pick.Version.Loops) MusicPlays.SelectedItem = pick.Plays;
-        MusicGrid.ScrollIntoView(row);
+        ScrollMusicSelection();
     }
 
     private void MusicGrid_RightClick(object sender, MouseButtonEventArgs e)
@@ -75,7 +90,7 @@ public partial class MainWindow
     private void MusicGrid_ContextMenuOpening(object sender, ContextMenuEventArgs e)
     {
         if (SelectedPick is not { } pick || (e.CursorLeft >= 0 && (e.OriginalSource is not DependencyObject origin ||
-                ItemsControl.ContainerFromElement(MusicGrid, origin) is not DataGridRow)))
+                ItemsControl.ContainerFromElement((ItemsControl)sender, origin) is not (DataGridRow or ListBoxItem))))
         {
             e.Handled = true;
             return;

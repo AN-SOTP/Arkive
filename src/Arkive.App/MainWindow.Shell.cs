@@ -63,6 +63,7 @@ public partial class MainWindow : Window
         if (MainTabControl.SelectedItem is TabItem shown && UsesGameDatabase(shown)) _ = ShowGameDatabaseForTabAsync(shown);
         if (_indexHealthStale && MainTabControl.SelectedItem == IndexStatusTab) _ = RefreshIndexHealthAsync();
         if (MainTabControl.SelectedItem == BossAttacksTab) _ = StartBossAttacksAsync();
+        else if (e.RemovedItems.Contains(BossAttacksTab)) PostBossAttacks(new { type = "pauseAttack" });
         if (MainTabControl.SelectedItem == MusicTab && IsLoaded) _ = OpenMusicAsync();
     }
 
@@ -516,6 +517,7 @@ public partial class MainWindow : Window
 
     protected override void OnClosed(EventArgs e)
     {
+        ResetAttackAudio();
         CloseMusic();
         StopBossPlayback();
         _bossScene?.Dispose();

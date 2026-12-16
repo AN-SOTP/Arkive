@@ -9,6 +9,8 @@ namespace Arkive.Core.Audio;
 
 public sealed record JukeboxSong(long Id, string Title, string Album, string Set, string EventBase, double ListedMs)
 {
+    public int? CoverIndex { get; init; }
+
     public static async Task<List<JukeboxSong>> ReadAsync(GameDataArchive archive, CancellationToken token)
     {
         var town = await archive.GameDatabaseAsync("EFTable_TownMusic.db", token).ConfigureAwait(false);
@@ -42,8 +44,11 @@ public sealed record JukeboxSong(long Id, string Title, string Album, string Set
 
         using var db = Open(town);
         using var songs = db.CreateCommand();
-        songs.CommandText = """
-            SELECT [PrimaryKey], MusicName, AlbumName, PlayMusic, MusicLength
+        // Older music tables can still provide titles even if the artwork fields are unavailable.
+        songs.CommandText = "SELECT count(*) FROM pragma_table_info('TownMusic') WHERE name IN ('Icon', 'IconIndex')";
+        var icon = (long)songs.ExecuteScalar()! == 2 ? "CASE WHEN Icon = 'TownMusic' COLLATE NOCASE THEN IconIndex END" : "NULL";
+        songs.CommandText = $"""
+            SELECT [PrimaryKey], MusicName, AlbumName, PlayMusic, MusicLength, {icon}
             FROM TownMusic ORDER BY MusicSortIndex, [PrimaryKey]
             """;
         using var rows = songs.ExecuteReader();
@@ -55,7 +60,8 @@ public sealed record JukeboxSong(long Id, string Title, string Album, string Set
             var title = text.GetValueOrDefault(rows.GetValue(1).ToString() ?? "");
             var album = text.GetValueOrDefault(rows.GetValue(2).ToString() ?? "");
             list.Add(new(rows.GetInt64(0), string.IsNullOrWhiteSpace(title) ? name : title,
-                string.IsNullOrWhiteSpace(album) ? "Jukebox" : album, set, name, rows.IsDBNull(4) ? 0 : rows.GetDouble(4)));
+                string.IsNullOrWhiteSpace(album) ? "Jukebox" : album, set, name, rows.IsDBNull(4) ? 0 : rows.GetDouble(4))
+                { CoverIndex = rows.GetValue(5) is long value and >= 0 and <= int.MaxValue ? (int)value : null });
         }
         return list;
     }
@@ -84,6 +90,7 @@ public sealed record MusicVersion(string Label, SoundEvent Sound, MusicPart[] Pa
 public sealed record MusicEntry(string Title, string Album, string Group, string Stage, MusicVersion[] Versions,
     long? SongId = null, double ListedMs = 0)
 {
+    public int? CoverIndex { get; init; }
     public bool IsActivity => Group is "Raids" or MusicActivities.Dungeons;
     public RaidPosition Raid { get; } = Group is "Raids" or MusicActivities.Dungeons ? RaidMusic.Position(Versions[0].Sound.Name) : NoRaid;
     public uint? PlayingPlaylist => Versions[0].PlaylistId ?? (RaidPlaylists is [var id] ? id : null);
@@ -200,7 +207,8 @@ public sealed class MusicLibrary
                 used.Add(sound.EventId);
             }
             if (versions.Count > 0)
-                entries.Add(new(song.Title, song.Album, "Jukebox", $"#{song.Id}", [.. versions], song.Id, song.ListedMs));
+                entries.Add(new(song.Title, song.Album, "Jukebox", $"#{song.Id}", [.. versions], song.Id, song.ListedMs)
+                    { CoverIndex = song.CoverIndex });
         }
         progress?.Report("Reading playlist order and cue markers…");
         var remaining = events.Where(e => !used.Contains(e.EventId)).ToArray();

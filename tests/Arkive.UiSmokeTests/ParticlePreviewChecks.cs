@@ -52,8 +52,10 @@ internal static class ParticlePreviewChecks
         data[NativeParticleGroup.Stride + 1] = 10;
         Program.Check(sprite.GroundPlane() == null && decal.GroundPlane() is > .104f and < .106f,
             "An elevated sprite is not a floor decal.");
+        var masked = sprite with { Fan = new Vector4(3, -2, 0, 5 * MathF.PI / 6) };
+        Program.Check(masked.GroundPlane() is > .099f and < .101f, "A masked wave missed its authored ground offset.");
         matrix[13] = 3;
-        Program.Check(decal.GroundPlane() == null, "Elevated effects must not project onto the arena.");
+        Program.Check(decal.GroundPlane() == null && masked.GroundPlane() == null, "Elevated effects must not project onto the arena.");
     }
 
     private static void CheckArenaWarnings(string root)
@@ -463,14 +465,18 @@ internal static class ParticlePreviewChecks
                 (() => {
                   const skills = document.querySelector('#view3d iframe').contentWindow.arkiveSkills;
                   skills.external.programs = { 'fx.test': { 0: { missingSources: ['origin'] } } };
+                  skills.player.data = { stages: [{}, {missingSystems:['fx.notFound']}],
+                    summons:[{npc:42,stage:0,stages:[{missingSystems:['fx.child']}]}] };
                   skills.player.warm = { effects: [{systemKey:'fx.test',model:{system:'test'}, emitters:[
                     {model:{index:0,name:'flash'},visible:true,materialName:'spark',renderPath:'Game shader'}]}] };
                   document.getElementById('vfxButton').click();
                   document.querySelector('#vfxList button').click();
                 })()
                 """);
-            await Expect("document.querySelector('#view3d iframe').contentWindow.arkiveSkills.external.solo?.system === 'test'");
+            await Expect("document.querySelector('#view3d iframe').contentWindow.arkiveSkills.external.solo?.system === 'fx.test'");
             await Expect("document.querySelector('#vfxList button').textContent.includes('Missing source: origin')");
+            await Expect("document.getElementById('vfxList').textContent.includes('Unavailable · step 2 · fx.notFound')");
+            await Expect("document.getElementById('vfxList').textContent.includes('Spawn 42 at step 1 · step 1 · fx.child')");
             await page.ExecuteScriptAsync("document.querySelector('#view3d iframe').contentWindow.arkiveSkills.external.programs = null");
             await page.ExecuteScriptAsync("document.getElementById('nativeVfx').click()");
             await Expect("document.getElementById('nativeDialog').open && !document.getElementById('nativeVfx').disabled");

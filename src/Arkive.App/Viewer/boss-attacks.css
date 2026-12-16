@@ -103,13 +103,18 @@ main { display: grid; grid-template-rows: auto auto minmax(120px, 1fr) 5px var(-
 #nativeLive.active[data-fallback] { background: var(--sel); color: var(--sel-text); }
 .segmented button.active:hover { background: var(--accent-hover); border-color: var(--accent-hover); }
 .segmented button.active:active { background: var(--accent-pressed); border-color: var(--accent-pressed); }
-#vfxPanel { position: absolute; top: 42px; bottom: 8px; right: 8px; width: min(380px, 60%); overflow: auto; background: var(--panel); border: 1px solid var(--line); padding: 8px; z-index: 1; }
-#vfxPanel .muted { margin: 6px 0; }
+#vfxPanel, #audioPanel { position: absolute; top: 42px; bottom: 8px; right: 8px; width: min(380px, 60%); overflow: auto; background: var(--panel); border: 1px solid var(--line); padding: 8px; z-index: 1; }
+#vfxPanel .muted, #audioPanel .muted { margin: 6px 0; }
+#audioPanel label { display: flex; gap: 6px; align-items: center; }
+#audioList > div { padding: 6px; border-top: 1px solid var(--line); overflow-wrap: anywhere; }
+#audioList .current { background: var(--sel); }
+#audioList button, #audioList select { margin-right: 6px; }
 #nativeDialog { max-width: 90vw; color: var(--text); background: var(--panel); border: 1px solid var(--line); }
 #nativeDialog::backdrop { background: #000a; }
 #nativeImage { display: block; max-width: 85vw; max-height: 70vh; margin: 8px auto; }
 #nativeSummary { max-width: 80vw; }
-#vfxList strong { display: block; overflow-wrap: anywhere; margin: 12px 0 4px; }
+#vfxList { overflow-wrap: anywhere; }
+#vfxList strong { display: block; margin: 12px 0 4px; }
 #vfxList button { display: block; width: 100%; text-align: left; white-space: normal; overflow-wrap: anywhere; margin-bottom: 2px; }
 #vfxList button[aria-pressed="true"] { border-color: var(--accent); background: var(--sel); color: var(--sel-text); }
 #view3d { position: absolute; inset: 0; }

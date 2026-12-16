@@ -20,7 +20,7 @@ public sealed partial class NativeParticleRenderer
         private const string ProjectionSource = SceneShader + """
             Texture2D<float> floorDepth : register(t10);
             Texture2D groundEffects : register(t11);
-            cbuffer Plane : register(b6) { float sourceY; };
+            cbuffer Plane : register(b6) { float sourceY, terrain; float4 fan; };
             float3 floorPoint(float4 screen) {
                 float z = floorDepth.Load(int3(screen.xy,0));
                 clip(z>0 ? 1 : -1);
@@ -29,7 +29,22 @@ public sealed partial class NativeParticleRenderer
                 return world.xyz/world.w;
             }
             float4 ProjectFx(float4 screen : SV_Position) : SV_Target {
-                float3 world = floorPoint(screen);
+                float3 world;
+                if (terrain) world = floorPoint(screen);
+                else {
+                    float2 ndc = screen.xy*viewport.xy*float2(2,-2)+float2(-1,1);
+                    float4 nearPos = mul(float4(ndc,.5,1),inverseVP);
+                    float3 ray = nearPos.xyz-eye.xyz*nearPos.w;
+                    clip(abs(ray.y)-.000001);
+                    float t = (sourceY-eye.y)/ray.y;
+                    clip(t);
+                    world = eye.xyz+ray*t;
+                }
+                if (fan.w>0) {
+                    float2 d = world.xz-fan.xy;
+                    clip(dot(d,float2(cos(fan.z),sin(fan.z)))-length(d)*cos(fan.w));
+                }
+                if (!terrain) return groundEffects.Load(int3(screen.xy,0));
                 world.y = sourceY;
                 float4 p = mul(float4(world,1),viewProjection);
                 clip(p.w-.0001);
@@ -78,7 +93,7 @@ public sealed partial class NativeParticleRenderer
             }
             """;
 
-        private void BeginGroundEffects()
+        private void BeginGroundEffects(bool terrain)
         {
             if (_groundFxView == null)
             {
@@ -88,10 +103,10 @@ public sealed partial class NativeParticleRenderer
                 _sceneTargets.Add(_groundFxInput = device.CreateShaderResourceView(layer));
             }
             context.ClearRenderTargetView(_groundFxView, default);
-            context.OMSetRenderTargets(_groundFxView, null);
+            context.OMSetRenderTargets(_groundFxView, terrain ? null : _depthView);
         }
 
-        private void ProjectGroundEffects(float height, ParticleBindings bindings)
+        private void ProjectGroundEffects(float height, Vector4? fan, bool terrain, ParticleBindings bindings)
         {
             _groundFxPixel ??= Keep(device.CreatePixelShader(NativeShaders.Compile(ProjectionSource, "ProjectFx")));
             context.OMSetRenderTargets(_view!, null);
@@ -101,8 +116,8 @@ public sealed partial class NativeParticleRenderer
             context.VSSetShader(_quad);
             context.PSSetShader(_groundFxPixel);
             context.PSSetConstantBuffer(1, _sceneLighting!);
-            context.PSSetConstantBuffer(6, Buffer(new Vector4[] { new(height, 0, 0, 0) }, BindFlags.ConstantBuffer, 43));
-            context.PSSetShaderResource(10, _floorDepth!);
+            context.PSSetConstantBuffer(6, Buffer(new Vector4[] { new(height, terrain ? 1 : 0, 0, 0), fan ?? default }, BindFlags.ConstantBuffer, 43));
+            if (terrain) context.PSSetShaderResource(10, _floorDepth!);
             context.PSSetShaderResource(11, _groundFxInput!);
             context.PSSetSampler(0, _filtered!);
             context.Draw(3, 0);

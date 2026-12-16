@@ -85,6 +85,7 @@ public sealed record NativeParticleGroup(string Material, string Factory, float[
     internal const int MaxBeamWords = CascadeProgram.MaxBeamPoints * Stride;
     internal NativeEmitterRequest? Simulation { get; set; }
     internal float Depth { get; set; }
+    internal Vector4? Fan { get; set; }
     internal int? SimulatedCount { get; init; }
     internal int Sheets { get; init; } = 1;
     internal Vector2[]? UvSizes { get; init; }
@@ -139,7 +140,7 @@ public sealed record NativeParticleGroup(string Material, string Factory, float[
         if (!(MathF.Abs(normal.Y) > .99999f)) return null;
         var lift = Lift == 0 ? 0 : Lift * .01f * Vector3.Normalize(Vector3.TransformNormal(Vector3.UnitY, transform)).Y;
         var y = Vector3.Transform(Point(Instances, 0), transform).Y;
-        if (!float.IsFinite(y + lift) || Math.Min(MathF.Abs(y), MathF.Abs(y - platform)) > (Decal || Lift > 0 ? .20f : .025f)) return null;
+        if (!float.IsFinite(y + lift) || Math.Min(MathF.Abs(y), MathF.Abs(y - platform)) > (Decal || Lift > 0 || Fan != null ? .20f : .025f)) return null;
         for (int i = 0; i < Count * Stride; i += Stride)
         {
             if (!Decal && Instances[i + 15] != 0) return null;

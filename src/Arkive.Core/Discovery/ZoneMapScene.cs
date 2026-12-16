@@ -64,9 +64,13 @@ public sealed record ZoneSurface(int Orm, int DetailNormal, float DetailTiling, 
     public float[] MetalTint { get; init; } = [1, 1, 1];
     public float MetalRoughness { get; init; } = 1;
     public float MetalRoughnessPower { get; init; } = 1;
+    public float DiffuseBrightness { get; init; } = 1;
     public float Reflection { get; init; } = 1;
+    public float[] ReflectionTint { get; init; } = [1, 1, 1];
+    public float ReflectionContrast { get; init; } = 1;
 
-    public static ZoneSurface From(int orm, int detail, IReadOnlyDictionary<string, float> scalars, Vector3? metalTint = null)
+    public static ZoneSurface From(int orm, int detail, IReadOnlyDictionary<string, float> scalars, Vector3? metalTint = null,
+        Vector3? reflectionTint = null)
     {
         float Read(string name, float fallback = 1, float min = 0, float max = 16) =>
             scalars.TryGetValue(name, out var value) && float.IsFinite(value) ? Math.Clamp(value, min, max) : fallback;
@@ -78,7 +82,11 @@ public sealed record ZoneSurface(int Orm, int DetailNormal, float DetailTiling, 
             MetalTint = metalTint is { } tint ? [tint.X, tint.Y, tint.Z] : [1, 1, 1],
             MetalRoughness = Read("metalarea_roughness_intensity"),
             MetalRoughnessPower = Read("metalarea_roughness_power", 1, .001f),
-            Reflection = Read("reflection_intensity")
+            DiffuseBrightness = Read("diffuse_brightness"),
+            Reflection = Read("reflection_intensity"),
+            ReflectionTint = reflectionTint is { } rgb && float.IsFinite(rgb.LengthSquared())
+                ? [Math.Max(0, rgb.X), Math.Max(0, rgb.Y), Math.Max(0, rgb.Z)] : [1, 1, 1],
+            ReflectionContrast = Read("reflection_contrast", 1, 0, 8)
         };
     }
 }
@@ -216,7 +224,7 @@ public sealed record ZoneMapScene(
     public IReadOnlyList<ZoneSceneLight> Lights { get; init; } = [];
     public IReadOnlyList<ZoneAttractor> Attractors { get; init; } = [];
 
-    public const int CurrentVersion = 17;
+    public const int CurrentVersion = 18;
     public const string FileName = "scene.json";
     public const string DataFileName = "scene.bin";
 
@@ -465,11 +473,15 @@ public sealed partial class ZoneMapSceneBuilder(
             var bytes = Bytes(logical, asset);
             var properties = LevelProperties.Read(bytes, catalog.Names, out var end);
             if (properties is null) continue;
-            if (Reference(catalog, properties.Object("staticmesh"), alias) is not { } mesh || IsHelper(mesh)) continue;
+            if (Reference(catalog, properties.Object("staticmesh"), alias) is not { } mesh) continue;
+            var helper = IsHelper(mesh);
+            if (helper && (!includeArenaFloors || cutscene || properties.Bool("hiddengame") ||
+                !mesh.StartsWith("lv_navimesh.", StringComparison.OrdinalIgnoreCase))) continue;
             var hidden = properties.Bool("hiddengame");
             if (hidden && (!includeArenaFloors || cutscene || type != "staticmeshcomponent" ||
                 !mesh.Contains("_floor", StringComparison.OrdinalIgnoreCase))) continue;
             var overrides = properties.Objects("materials").Select(reference => Reference(catalog, reference, alias)).ToArray();
+            if (helper && !HasSurfaceOverride(overrides)) continue;
             var local = ComponentTransform(properties);
             var tail = bytes[end..];
             var baked = Lightmap(tail, reference => byIndex.TryGetValue(reference, out var texture) &&
@@ -498,6 +510,9 @@ public sealed partial class ZoneMapSceneBuilder(
     }
 
     // Editor and gameplay helpers the game never draws: culling boxes, navigation and engine shapes.
+    internal static bool HasSurfaceOverride(string?[] overrides) =>
+        overrides is [string material] && !IsHelper(material) && Layer("", [material]) == "solid";
+
     private static bool IsHelper(string mesh) =>
         mesh.StartsWith("enginemeshes.", StringComparison.OrdinalIgnoreCase) || mesh.StartsWith("lv_navimesh.", StringComparison.OrdinalIgnoreCase) ||
         mesh.Contains("_cul_", StringComparison.OrdinalIgnoreCase) || mesh.Contains("collision", StringComparison.OrdinalIgnoreCase) ||
@@ -950,7 +965,7 @@ public sealed partial class ZoneMapSceneBuilder(
         const float cell = 250, reach = 400, apart = 600;
         var boxes = meshes.ToDictionary(pair => pair.Key, pair => (Minimum: pair.Value.Positions.Aggregate(new Vector3(float.MaxValue), Vector3.Min),
             Maximum: pair.Value.Positions.Aggregate(new Vector3(float.MinValue), Vector3.Max)), StringComparer.OrdinalIgnoreCase);
-        var solid = _placements.Where(placement => !placement.Cutscene && meshes.ContainsKey(placement.Mesh) &&
+        var solid = _placements.Where(placement => !placement.Cutscene && !IsHelper(placement.Mesh) && meshes.ContainsKey(placement.Mesh) &&
                                                    Layer(placement.Mesh, placement.Materials.OfType<string>().ToArray()) == "solid").ToArray();
         var points = new List<(Vector3 Point, float Weight)>();
         foreach (var placement in solid)
@@ -1219,7 +1234,6 @@ public sealed partial class ZoneMapSceneBuilder(
         var diffuse = diffuseKey is null ? -1 : await TextureAsync(diffuseKey, directory, TextureSize, cancellationToken).ConfigureAwait(false);
         var colour = values.Vectors.FirstOrDefault(pair => DiffuseColour().IsMatch(pair.Key)).Value;
         var tint = colour == default ? Vector3.One : new Vector3(colour.X, colour.Y, colour.Z);
-        tint *= values.Scalars.Where(pair => DiffuseBrightness().IsMatch(pair.Key)).Select(pair => pair.Value).FirstOrDefault(1);
         var glowKey = values.Textures.Where(pair => GlowParameter().IsMatch(pair.Key)).Select(pair => pair.Value).FirstOrDefault();
         var glow = glowKey is null ? -1 : await TextureAsync(glowKey, directory, GlowTextureSize, cancellationToken).ConfigureAwait(false);
         var glowColour = values.Vectors.FirstOrDefault(pair => GlowColour().IsMatch(pair.Key)).Value;
@@ -1245,11 +1259,16 @@ public sealed partial class ZoneMapSceneBuilder(
             ? await TextureAsync(packed, directory, TextureSize, cancellationToken).ConfigureAwait(false) : -1;
         var detail = includeArenaFloors && values.Textures.TryGetValue("texture_detail_normal", out var fine)
             ? await TextureAsync(fine, directory, NormalTextureSize, cancellationToken).ConfigureAwait(false) : -1;
+        var hasSurface = orm >= 0 || detail >= 0;
+        if (!hasSurface || !values.Scalars.ContainsKey("diffuse_brightness"))
+            tint *= values.Scalars.Where(pair => DiffuseBrightness().IsMatch(pair.Key)).Select(pair => pair.Value).FirstOrDefault(1);
         return new ZoneSceneMaterial(key, diffuse, Array(tint), glow, Array(emissive), tiling, masked, fallback)
         {
-            Surface = orm >= 0 || detail >= 0 ? ZoneSurface.From(orm, detail, values.Scalars,
+            Surface = hasSurface ? ZoneSurface.From(orm, detail, values.Scalars,
                 values.Vectors.TryGetValue("metallicmask_diffuse_color", out var tintMask)
-                    ? new Vector3(tintMask.X, tintMask.Y, tintMask.Z) : null) : null,
+                    ? new Vector3(tintMask.X, tintMask.Y, tintMask.Z) : null,
+                values.Vectors.TryGetValue("reflection_color", out var reflection)
+                    ? new Vector3(reflection.X, reflection.Y, reflection.Z) : null) : null,
             Saturation = Math.Clamp(values.Scalars.GetValueOrDefault("diffuse_saturation", 1), 0, 4),
             Translucent = values.Chain.Any(parent => parent.EndsWith("_trn'", StringComparison.OrdinalIgnoreCase)),
             Opacity = Math.Clamp(values.Scalars.GetValueOrDefault("opacity_intensity", values.Scalars.GetValueOrDefault("opacity", 1)), 0, 64),
@@ -1292,7 +1311,24 @@ public sealed partial class ZoneMapSceneBuilder(
         return result;
     }
 
-    /// <summary>A texture a material names (by object name only): in the material's own package, else any package.</summary>
+    internal static void RecoverSurfaceMaps(List<ZoneSceneMaterial> materials)
+    {
+        var packed = new Dictionary<(int Diffuse, int Normal), int>();
+        foreach (var m in materials)
+        {
+            if (m is not { Diffuse: >= 0, Normal: >= 0, Translucent: false, Surface.Orm: >= 0 }) continue;
+            var key = (m.Diffuse, m.Normal);
+            if (!packed.TryAdd(key, m.Surface.Orm) && packed[key] != m.Surface.Orm) packed[key] = -1;
+        }
+        for (var i = 0; i < materials.Count; i++)
+        {
+            var m = materials[i];
+            if (!m.Translucent && m.Surface is { Orm: -1 } surface &&
+                packed.TryGetValue((m.Diffuse, m.Normal), out var orm) && orm >= 0)
+                materials[i] = m with { Surface = surface with { Orm = orm } };
+        }
+    }
+
     internal static string? PairedDiffuse(string normal)
     {
         var suffix = normal.LastIndexOf("_n_", StringComparison.OrdinalIgnoreCase);
@@ -1649,7 +1685,7 @@ public sealed partial class ZoneMapSceneBuilder(
     private (Vector3 Centre, float Size) Focus(IReadOnlyDictionary<string, DecodedMesh> meshes, IReadOnlyList<Vector3> environments)
     {
         const float reach = 450;
-        var solid = _placements.Where(placement => !placement.Cutscene && meshes.ContainsKey(placement.Mesh) &&
+        var solid = _placements.Where(placement => !placement.Cutscene && !IsHelper(placement.Mesh) && meshes.ContainsKey(placement.Mesh) &&
                                                    Layer(placement.Mesh, placement.Materials.OfType<string>().ToArray()) == "solid")
             .Select(placement => new Vector3(placement.World.M41, placement.World.M42, placement.World.M43))
             .Where(point => float.IsFinite(point.X) && float.IsFinite(point.Y) && float.IsFinite(point.Z)).ToArray();
@@ -1686,6 +1722,7 @@ public sealed partial class ZoneMapSceneBuilder(
         (Vector3 Centre, float Size) focus)
     {
         var materialList = materials.Values.OrderBy(material => material.Key, StringComparer.OrdinalIgnoreCase).ToList();
+        if (includeArenaFloors) RecoverSurfaceMaps(materialList);
         var materialIndex = materialList.Select((material, index) => (material.Key, index))
             .ToDictionary(item => item.Key, item => item.index, StringComparer.OrdinalIgnoreCase);
         var meshList = new List<ZoneSceneMesh>();
@@ -1740,7 +1777,7 @@ public sealed partial class ZoneMapSceneBuilder(
             }
             var layer = Layer(first.Mesh, Slots(first).OfType<string>().ToArray());
             batches.Add(new ZoneSceneBatch(meshIndex[first.Mesh], slots, new ZoneSceneRange(offset, count),
-                first.HiddenFloor ? "platform" : first.Cutscene && layer == "solid" ? "cutscene" : layer)
+                IsHelper(first.Mesh) ? "support" : first.HiddenFloor ? "platform" : first.Cutscene && layer == "solid" ? "cutscene" : layer)
                 { Lightmap = lightmap, LightmapPlaces = places, LightingChannels = first.LightingChannels });
         }
         foreach (var tile in _tiles)

@@ -22,7 +22,7 @@ public sealed record LocatedObject(string PackagePath, AssetCatalog Catalog, Ass
 /// </summary>
 public sealed class ParticleShaderCache(UpkPackageReader packageReader, IChunkProtectionProvider provider, UmodelBridge umodel)
 {
-    internal const string RecordName = "shader12.json";
+    internal const string RecordName = "shader16.json";
     private const int MaximumParents = 8;
 
     /// <summary>

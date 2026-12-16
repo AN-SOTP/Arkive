@@ -58,6 +58,7 @@ public partial class MainWindow
 
     private void ResetBossModels()
     {
+        ResetAttackAudio();
         ClearBossArena();
         StopBossPlayback();
         _bossViewLoading?.Cancel();
@@ -155,6 +156,7 @@ public partial class MainWindow
             switch (type)
             {
                 case "ready":
+                    ResetAttackAudio();
                     ClearBossArena();
                     _bossAttacksReady = true;
                     // A page that has just loaded has no 3D view yet: whatever an earlier one showed is gone.
@@ -265,7 +267,11 @@ public partial class MainWindow
                     }
                     finally { _drawingNativeFrame = false; }
                     break;
+                case "attackAudio":
+                    await AttackAudioAsync(root);
+                    break;
                 case "view3d":
+                    ResetAttackAudio();
                     request = root.GetProperty("request").GetInt32();
                     var steps = root.GetProperty("steps").EnumerateArray().ToArray();
                     await ShowBossAttackIn3DAsync(request, root.GetProperty("actionFile").GetString() ?? string.Empty,
@@ -376,7 +382,9 @@ public partial class MainWindow
         token.ThrowIfCancellationRequested();
         _bossParticleAssets = playback.Assets;
         PostBossViewer(message);
-        PostBossAttacks(new { type = "view3dReady", request });
+        _attackAudioRequest = request;
+        _attackSounds = playback.Sounds;
+        PostBossAttacks(new { type = "view3dReady", request, sounds = playback.Sounds });
         // How long each part took and what Arkive holds in memory, so a slow or heavy session can be read from the log.
         using var process = System.Diagnostics.Process.GetCurrentProcess();
         Log($"Boss Attacks: 3D view shows {actionFile} skill {skill} on {viewerRequest.PackageAlias}.{viewerRequest.ObjectName}, stages {string.Join(",", stages)}; " +

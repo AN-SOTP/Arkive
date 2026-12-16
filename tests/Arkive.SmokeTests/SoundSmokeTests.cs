@@ -11,6 +11,7 @@ internal static class SoundSmokeTests
         new("writes PCM .wem files the format reader understands, and fits music length", TestPcmWem),
         new("names sounds, replaces a packaged clip and a loose music file, and restores both byte for byte", TestReplaceAndRestore),
         new("fits music segments and their intro to a replacement's length and restores the bank byte for byte", TestFitMusicLength),
+        new("reads Jukebox music artwork without requiring newer game tables", TestMusicCovers),
         new("groups music only for equivalent playback and preserves all event uses", TestMusicRecordings),
         new("maps raid and dungeon checkpoints, story areas and verified music titles", TestMusicActivities),
         new("orders raid gates by map, separates endings and resolves resumed playlists", TestRaidGates),
@@ -18,6 +19,39 @@ internal static class SoundSmokeTests
         new("renders music markers, repeats, cross-segment tails and tagged exports", TestMusicTimeline),
         new("keeps favourite sounds by name and finds them with or without a search", TestFavourites),
     ];
+
+    private static void TestMusicCovers()
+    {
+        var file = Path.Combine(fixtureDirectory, "music-covers.db");
+        using var db = new Microsoft.Data.Sqlite.SqliteConnection(new Microsoft.Data.Sqlite.SqliteConnectionStringBuilder
+            { DataSource = file, Pooling = false }.ToString());
+        db.Open();
+        using var command = db.CreateCommand();
+        command.CommandText = """
+            CREATE TABLE GameMsg_English (key TEXT, msg TEXT);
+            INSERT INTO GameMsg_English VALUES ('tip.name.jukebox_music_1', 'Test song');
+            CREATE TABLE TownMusic (PrimaryKey INTEGER, MusicName TEXT, AlbumName TEXT, PlayMusic TEXT,
+                MusicLength INTEGER, MusicSortIndex INTEGER);
+            INSERT INTO TownMusic VALUES (1000, 'tip.name.jukebox_music_1', '', 'set.track', 3000, 1);
+            """;
+        command.ExecuteNonQuery();
+        var old = JukeboxSong.Read(file, file, default).Single();
+        Assert(old.Title == "Test song" && old.CoverIndex == null, "A missing cover column lost the song");
+        command.CommandText = """
+            ALTER TABLE TownMusic ADD COLUMN Icon TEXT;
+            ALTER TABLE TownMusic ADD COLUMN IconIndex INTEGER;
+            UPDATE TownMusic SET Icon = 'TownMusic', IconIndex = 0;
+            INSERT INTO TownMusic VALUES (1001, '', '', 'set.other', 4000, 2, 'Other', 24);
+            """;
+        command.ExecuteNonQuery();
+        var songs = JukeboxSong.Read(file, file, default);
+        Assert(songs.Count == 2 && songs[0].CoverIndex == 0 && songs[1].CoverIndex == null,
+            "Index zero was lost or another atlas was mistaken for a Jukebox cover");
+        foreach (var alias in new[] { "efui_iconatlas_t", "commanderraid_11", "kazerothraid_37532" })
+            Assert(Arkive.Core.Discovery.LostArkPackageName.TryDecodeFileName(
+                Arkive.Core.Discovery.LostArkPackageName.EncodedStem(alias), out var actual) && actual == alias,
+                "Artwork alias did not round trip");
+    }
 
     private static void TestMusicRecordings()
     {
@@ -295,6 +329,13 @@ internal static class SoundSmokeTests
         var packagePath = Path.Combine(root, "TESTPACKAGE.pck");
         var loosePath = Path.Combine(root, LostArkAudioFileNames.ForSource(MusicSourceId));
         File.WriteAllBytes(packagePath, WwiseAudioFile.Scramble(BuildPackage()));
+        var incomplete = SoundCatalog.Build(root, []);
+        Assert(incomplete.ResolveSources(WwiseId("not_in_banks")) is { HasPlayTarget: false, Missing: 0 },
+            "absent event looks like a missing file");
+        Assert(incomplete.ResolveSources(WwiseId("test_music")) is { HasPlayTarget: true, Available.Count: 0, Missing: 1 },
+            "missing loose track was not identified");
+        Assert(incomplete.ResolveSources(WwiseId("test_partial")) is { Available.Count: 1, Missing: 1 },
+            "partly available event looks like a single-source cue");
         File.WriteAllBytes(loosePath, WwiseAudioFile.Scramble(VorbisWem(44100, 2)));
         var originalPackage = File.ReadAllBytes(packagePath);
         var originalLoose = File.ReadAllBytes(loosePath);
@@ -534,6 +575,7 @@ internal static class SoundSmokeTests
             ]),
             HircObject(3, MusicActionId, [.. BitConverter.GetBytes((ushort)0x0403), .. BitConverter.GetBytes(TrackId), 0]),
             HircObject(4, WwiseId("test_music"), [1, .. BitConverter.GetBytes(MusicActionId)]),
+            HircObject(4, WwiseId("test_partial"), [2, .. BitConverter.GetBytes(ActionId), .. BitConverter.GetBytes(MusicActionId)]),
             MusicTrack(1210, 1310, LoopSourceId, -50, 50, 2000),
             MusicSegment(1310, 0, [1210], 2000, 1800),
             MusicTrack(LoopTrackId, LoopSegmentId, LoopSourceId, 0, 0, 2000),

@@ -48,6 +48,22 @@ internal static class ZoneSmokeTests
 
     private static void TestZoneSurface()
     {
+        Assert(ZoneMapSceneBuilder.HasSurfaceOverride(["level.bg_rock_mi"]) &&
+            !ZoneMapSceneBuilder.HasSurfaceOverride(["lv_navimesh.lv_common_mesh_trans_mi"]) &&
+            !ZoneMapSceneBuilder.HasSurfaceOverride(["fx_01.light_tr"]) &&
+            !ZoneMapSceneBuilder.HasSurfaceOverride([null]) && !ZoneMapSceneBuilder.HasSurfaceOverride([]),
+            "collision helpers and surfaced platforms were not distinguished");
+        var tile = new ZoneSceneMaterial("tile", 3, [], -1, [], 1, false, [])
+            { Normal = 8, Surface = ZoneSurface.From(-1, 4, new Dictionary<string, float>()) };
+        var known = tile with { Surface = tile.Surface with { Orm = 15, Reflection = .3f } };
+        var tiles = new List<ZoneSceneMaterial> { tile, known, tile with { Normal = 2 }, tile with { Translucent = true } };
+        ZoneMapSceneBuilder.RecoverSurfaceMaps(tiles);
+        Assert(tiles[0].Surface is { Orm: 15, Reflection: 1 } && tiles[2].Surface?.Orm == -1 &&
+               tiles[3].Surface?.Orm == -1, "surface recovery crossed material inputs or replaced scalar settings");
+        tiles.Add(tile);
+        tiles.Add(known with { Surface = known.Surface with { Orm = 16 } });
+        ZoneMapSceneBuilder.RecoverSurfaceMaps(tiles);
+        Assert(tiles[^2].Surface?.Orm == -1, "ambiguous packed surface map was guessed");
         Assert(ZoneMapSceneBuilder.PairedDiffuse("a.tile_n_ksr") == "a.tile_d_ksr" &&
                ZoneMapSceneBuilder.PairedDiffuse("a.tile_n") == "a.tile_d" &&
                ZoneMapSceneBuilder.PairedDiffuse("a_n_b.tile_normal") == null, "wrong normal map sibling");
@@ -62,7 +78,10 @@ internal static class ZoneSmokeTests
         {
             ["metallic_brightness"] = 2, ["metallicmask_diffuse_brightness"] = .125f,
             ["metalarea_roughness_intensity"] = .35f, ["reflection_intensity"] = float.PositiveInfinity,
-        }, new System.Numerics.Vector3(.2f, 1, .8f));
+            ["reflection_contrast"] = .6f, ["diffuse_brightness"] = .035f
+        }, new System.Numerics.Vector3(.2f, 1, .8f), new System.Numerics.Vector3(.6f, .8f, 1));
+        Assert(masked is { ReflectionTint: [.6f, .8f, 1], ReflectionContrast: .6f, DiffuseBrightness: .035f } &&
+            surface is { ReflectionTint: [1, 1, 1], ReflectionContrast: 1 }, "lost arena reflection controls");
         Assert(masked is { MetalTint: [.2f, 1, .8f], MetalBrightness: .25f, MetalRoughness: .35f, Reflection: 1 }
             && surface.MetalTint is [1, 1, 1], "metallic masks changed the base surface or discarded the authored tint");
     }

@@ -139,6 +139,23 @@ public static class ParticleEffects
             Convert.ToHexString(SHA256.HashData(Read(logical, system))), members.Count, tables);
     }
 
+    public static string? ResolvePlaybackPath(AssetCatalog catalog, string asset)
+    {
+        int separator = asset.IndexOf('.');
+        if (separator < 1) return null;
+        var relative = asset[separator..];
+        string? match = null;
+        foreach (var entry in catalog.Assets)
+        {
+            if (!entry.ClassName.Equals("ParticleSystem", StringComparison.OrdinalIgnoreCase)) continue;
+            int start = entry.ObjectPath.IndexOf('.');
+            if (start < 0 || !entry.ObjectPath.AsSpan(start).Equals(relative, StringComparison.OrdinalIgnoreCase)) continue;
+            if (match != null) return null;
+            match = entry.ObjectPath;
+        }
+        return match;
+    }
+
     internal static AssetCatalogEntry FindSystem(AssetCatalog catalog, string packagePath, string systemObjectName, string? systemObjectPath)
     {
         var systems = catalog.Assets.Where(asset => asset.ClassName.Equals("particlesystem", StringComparison.OrdinalIgnoreCase) &&

@@ -376,7 +376,7 @@ public sealed partial class CascadeEmitter
                         p.Following = true;
                         p.SourceSerial = from.Serial;
                         p.SourceIndex = index;
-                        p.SourcePosition = from.Position;
+                        p.SourcePosition = SourcePoint(source, from.Position);
                     }
                     var point = source._plan.Local ? from.Position : Vector3.Transform(from.Position, _inverse);
                     location += Axes(point) + op.Origin;

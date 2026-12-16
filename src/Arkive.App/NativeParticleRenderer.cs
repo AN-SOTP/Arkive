@@ -341,27 +341,30 @@ public sealed partial class NativeParticleRenderer : IDisposable
             if (frame.Omitted > 0) skipped["unsupported or over budget"] = frame.Omitted;
             var bindings = new ParticleBindings();
             float? plane = null;
+            Vector4? fan = null;
+            var terrain = _floorDepth != null && _floorFound;
             int projections = 0;
             foreach (var group in frame.Groups)
             {
                 if (solids.Contains(group)) continue;
                 token.ThrowIfCancellationRequested();
-                if (_floorDepth != null && _floorFound)
+                if (terrain || group.Fan != null || plane != null)
                 {
                     // Keep the original blend order; only adjacent coplanar draws can share a projection.
-                    var next = !group.Factory.StartsWith("distort:", StringComparison.Ordinal)
+                    var next = (terrain || group.Fan != null) && !group.Factory.StartsWith("distort:", StringComparison.Ordinal)
                         && group.GroundPlane(_platformHeight) is float ground &&
                         assets.Textures.GetValueOrDefault(group.Material)?.Shader?.BlendMode.ToLowerInvariant()
                             is "blend_translucent" or "blend_additive" or "blend_alphacomposite"
                         ? ground : (float?)null;
-                    if (plane is float y && (next == null || Math.Abs(next.Value - y) > .005f))
+                    if (plane is float y && (next == null || Math.Abs(next.Value - y) > .005f || group.Fan != fan))
                     {
-                        ProjectGroundEffects(y, bindings);
+                        ProjectGroundEffects(y, fan, terrain, bindings);
                         plane = null;
                     }
                     if (plane == null && next != null && projections < 16)
                     {
-                        BeginGroundEffects();
+                        BeginGroundEffects(terrain);
+                        fan = group.Fan;
                         plane = next;
                         projections++;
                     }
@@ -388,7 +391,7 @@ public sealed partial class NativeParticleRenderer : IDisposable
                 if (reason == null) drawn++;
                 else skipped[reason] = skipped.GetValueOrDefault(reason) + 1;
             }
-            if (plane is float pending) ProjectGroundEffects(pending, bindings);
+            if (plane is float pending) ProjectGroundEffects(pending, fan, terrain, bindings);
             var summary = $"{frame.Time:0.00}s · {driver} · {drawn} emitter draws";
             if (projections != 0) summary += $" · ground layers: {projections}";
             if (frame.Scene is { } scene) summary += $" · native scene · {scene.Lights.Length / 8} lights";

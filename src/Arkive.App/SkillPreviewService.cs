@@ -1,6 +1,7 @@
 using System.IO;
 using Arkive.Core.Archives;
 using Arkive.Core.Assets;
+using Arkive.Core.BossAttacks;
 using Arkive.Core.Discovery;
 using Arkive.Core.Packages;
 using Arkive.Core.Particles;
@@ -23,7 +24,10 @@ public sealed record SkillPreviewSkill(int Id, string Name, IReadOnlyList<string
 public sealed record SkillPlayback(string? SceneJson, object Message)
 {
     public ParticleEditorAssets? Assets { get; init; }
+    internal IReadOnlyList<AttackSoundCue> Sounds { get; init; } = [];
 }
+
+internal sealed record AttackSoundCue(float Time, string Actor, int Step, string? Animation, float Offset, string Event);
 
 /// <summary>
 /// The model viewer's skill preview: a player character plays one of its class's skills from the game's own action
@@ -282,25 +286,27 @@ public sealed partial class SkillPreviewService(
         }
         Mark("animations");
 
-        // Each effect's particle model, by "Package.Object", read side by side from the packages the skill names.
+        // Search uses short names, but playback must distinguish group-qualified exports.
         progress("Reading the skill's effects…", 0.25);
         var notifies = branch.Stages.SelectMany(stage => stage.Notifies)
             .Concat(summons.SelectMany(s => s.Actor.Stages).SelectMany(s => s.Effects))
             .Where(notify => notify.IsParticle && !notify.IsCamera && notify.Asset is not null &&
-                             // FX_Post effects are screen effects (blur, colour noise) drawn over the whole view.
-                             !notify.Asset.StartsWith("FX_Post.", StringComparison.OrdinalIgnoreCase)).ToArray();
+                             (path is { Length: > 0 } || !notify.Asset.StartsWith("FX_Post.", StringComparison.OrdinalIgnoreCase))).ToArray();
         var systems = new System.Collections.Concurrent.ConcurrentDictionary<string, ParticleEffectModel>(StringComparer.OrdinalIgnoreCase);
         // Effects share modules with effects in other packages, found by their package's alias.
         var packageFiles = await assets.PackageFilesAsync(cancellationToken);
+        static string AssetKey(SkillActionNotify notify) => notify.ParticlePath ?? notify.Asset!;
         static string SystemKey(SkillActionNotify notify) => notify.TrailTrack is { } track
-            ? $"{track}:{notify.Asset}" : notify.Asset!;
+            ? $"{track}:{AssetKey(notify)}" : AssetKey(notify);
         float Duration(int i) => path is { Length: > 0 } && stageSeconds is not null && i < stageSeconds.Count ? stageSeconds[i]
             : path is { Length: > 0 } && bossStages?[i] is { } cut ? cut.End : branch.Stages[i].Duration;
-        var launches = branch.Stages.Select((_, i) => (bossStages?[i]?.Events ?? [])
-            .Where(item => Duration(i) <= 0 || item.Start <= Duration(i) + 0.0001f)
+        var timelines = branch.Stages.Select((_, i) => (Stage: bossStages?[i], End: Duration(i)))
+            .Concat(summons.SelectMany(s => s.Actor.Stages.Select(a => (Stage: (BossAttackStage?)a.Timeline, End: a.Duration))));
+        var launches = timelines.Distinct().ToDictionary(t => t, t => (t.Stage?.Events ?? [])
+            .Where(item => t.End <= 0 || item.Start <= t.End + .0001f)
             .SelectMany(item => item.Effects.Select(fx => new
             {
-                start = item.Start + fx.Delay, duration = fx.Duration, system = fx.Particle.Asset!,
+                start = item.Start + fx.Delay, duration = fx.Duration, system = AssetKey(fx.Particle),
                 offset = fx.Particle.Offset, lift = fx.Particle.Lift, scale = fx.Particle.Scale, rotation = fx.Particle.Rotation,
                 parameters = fx.Particle.Parameters,
                 projectile = new
@@ -308,16 +314,18 @@ public sealed partial class SkillPreviewService(
                     anchor = item.Start, x = fx.X, y = fx.Y, angle = fx.Angle, speed = fx.Speed,
                     spread = item.Projectile?.Kind is "Missile" or "Trace" ? item.Hit?.OffsetAngleRandom ?? 0 : 0,
                     launch = item.Launch, traceAge = fx.TraceAge,
+                    fixedId = item.Projectile?.Kind == "FixArea" ? item.ProjectileId : null,
                 },
-            })).ToArray()).ToArray();
-        var effectNames = notifies.Select(notify => notify.Asset!).Concat(launches.SelectMany(list => list.Select(fx => fx.system)))
+            })).ToArray());
+        var effectNames = notifies.Select(AssetKey).Concat(launches.Values.SelectMany(list => list.Select(fx => fx.system)))
             .Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
         var read = 0;
         await Parallel.ForEachAsync(effectNames, new ParallelOptions { MaxDegreeOfParallelism = 4, CancellationToken = cancellationToken },
             async (asset, token) =>
             {
                 var separator = asset.IndexOf('.');
-                var (alias, name) = (asset[..separator], asset[(separator + 1)..]);
+                if (separator <= 0 || asset.EndsWith('.')) return;
+                var (alias, name) = (asset[..separator], asset[(asset.LastIndexOf('.') + 1)..]);
                 var found = await assets.FindObjectAsync(name, "particlesystem", alias, token);
                 if (found is null)
                 {
@@ -327,7 +335,8 @@ public sealed partial class SkillPreviewService(
                 {
                     try
                     {
-                        systems[asset] = await Task.Run(() => ParticleEffectModels.Build(found.PackagePath, alias, found.Entry.ObjectName, null,
+                        var objectPath = ParticleEffects.ResolvePlaybackPath(found.Catalog, asset);
+                        systems[asset] = await Task.Run(() => ParticleEffectModels.Build(found.PackagePath, alias, found.Entry.ObjectName, objectPath,
                             protectionProvider, other => packageFiles?.GetValueOrDefault(other), assets.Catalogs.Read), token);
                     }
                     catch (Exception exception) when (exception is IOException or InvalidDataException)
@@ -349,7 +358,7 @@ public sealed partial class SkillPreviewService(
                     cancellationToken.ThrowIfCancellationRequested();
                     var track = notify.TrailTrack!;
                     int separator = track.IndexOf('.');
-                    if (!systems.TryGetValue(notify.Asset!, out var system)) continue;
+                    if (!systems.TryGetValue(AssetKey(notify), out var system)) continue;
                     if (separator < 1 || !packageFiles.TryGetValue(track[..separator], out var file))
                     {
                         log($"Skill preview: missing trail package for {track}.");
@@ -370,7 +379,7 @@ public sealed partial class SkillPreviewService(
                     }
                 }
             }, cancellationToken);
-            var used = notifies.Select(SystemKey).Concat(launches.SelectMany(list => list.Select(fx => fx.system)))
+            var used = notifies.Select(SystemKey).Concat(launches.Values.SelectMany(list => list.Select(fx => fx.system)))
                 .ToHashSet(StringComparer.OrdinalIgnoreCase);
             foreach (var asset in effectNames)
                 if (!used.Contains(asset)) systems.TryRemove(asset, out _);
@@ -385,11 +394,16 @@ public sealed partial class SkillPreviewService(
         found = await WithTextureEditsAsync(found, edits, cancellationToken);
         Mark("assets");
         var inputs = notifies.Select(n => (System: SystemKey(n), n.Parameters))
-            .Concat(launches.SelectMany(list => list.Select(fx => (System: fx.system, Parameters: fx.parameters))))
+            .Concat(launches.Values.SelectMany(list => list.Select(fx => (System: fx.system, Parameters: fx.parameters))))
             .Where(n => n.Parameters.Count > 0)
             .GroupBy(n => n.System, StringComparer.OrdinalIgnoreCase)
             .ToDictionary(g => g.Key, g => g.Select(n => n.Parameters).ToArray(), StringComparer.OrdinalIgnoreCase);
         progress("Starting the skill…", 0.95);
+        string[] MissingSystems(IEnumerable<SkillActionNotify> effects, BossAttackStage? stage, float duration) =>
+            effects.Where(n => n.IsParticle && !n.IsCamera && n.Asset is not null && n.Start <= duration + .0001f)
+                .Select(SystemKey).Concat(launches[(stage, duration)].Select(fx => fx.system))
+                .Where(key => !systems.ContainsKey(key)).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+
         log($"Skill preview ready: class={classFile}, skill={skill.Id} {skill.Name}, branch={branch.Name}, stages={branch.Stages.Count}, " +
             $"effects={systems.Count}, trail bindings={tracks.Length}, animset={string.Join("+", sets.Select(set => set.AnimSetName))}, " +
             $"times: {string.Join(", ", timings)}.");
@@ -406,6 +420,8 @@ public sealed partial class SkillPreviewService(
                 stages = s.Actor.Stages.Select(a => new
                 {
                     anim = a.Animation, duration = a.Duration, rate = a.Rate,
+                    missingSystems = MissingSystems(a.Effects, a.Timeline, a.Duration),
+                    projectiles = launches[(a.Timeline, a.Duration)].Where(fx => systems.ContainsKey(fx.system)),
                     hidden = a.Hidden.Select(n => new { start = n.Start, end = n.Kind == "MaintainHidePawn" ? a.Duration : n.Start + n.Duration }),
                     effects = a.Effects.Where(n => systems.ContainsKey(SystemKey(n))).Select(n => new
                     {
@@ -431,7 +447,8 @@ public sealed partial class SkillPreviewService(
             {
                 name = stage.Name,
                 duration = Duration(index),
-                projectiles = launches[index].Where(fx => systems.ContainsKey(fx.system)),
+                missingSystems = path is { Length: > 0 } ? MissingSystems(stage.Notifies, bossStages?[index], Duration(index)) : null,
+                projectiles = launches[(bossStages?[index], Duration(index))].Where(fx => systems.ContainsKey(fx.system)),
                 timed = path is { Length: > 0 },
                 ground = bossStages?[index] is { } boss ? Ground(boss) : null,
                 rate = stage.Rate,
@@ -439,6 +456,7 @@ public sealed partial class SkillPreviewService(
                 visibility = stage.Notifies.Where(n => npc && n.MeshParts.Count > 0).OrderBy(n => n.Start)
                     .Select(n => new { start = n.Start, duration = n.Duration, hide = n.HideParts, parts = n.MeshParts }),
                 notifies = stage.Notifies.Where(notify => notify.IsParticle && !notify.IsCamera && notify.Asset is not null &&
+                                                          (path is not { Length: > 0 } || notify.Start <= Duration(index) + .0001f) &&
                                                           systems.ContainsKey(SystemKey(notify)))
                     .Select(notify => new
                     {
@@ -454,7 +472,43 @@ public sealed partial class SkillPreviewService(
             }),
             systems,
             assets = ParticleEditorWindow.AssetsMessage(found),
-        }) { Assets = found with { Systems = systems, Inputs = inputs } };
+        })
+        {
+            Assets = found with { Systems = systems, Inputs = inputs },
+            Sounds = path is { Length: > 0 } ? SoundCues() : []
+        };
+
+        IReadOnlyList<AttackSoundCue> SoundCues()
+        {
+            var cues = new List<AttackSoundCue>();
+            var elapsed = 0f;
+            for (var i = 0; i < branch.Stages.Count; i++)
+            {
+                var stage = branch.Stages[i];
+                var animation = stage.Notifies.FirstOrDefault(n => n.Kind == "Anim")?.Asset;
+                Add(classFile, i, elapsed, animation, stage.Notifies.Where(n => n.Start <= Duration(i) + .0001f));
+                foreach (var (index, instance) in summons.Index())
+                {
+                    if (instance.Stage != i) continue;
+                    var start = elapsed + instance.Anchor + (instance.Spawn?.Delay ?? 0);
+                    var actor = $"{instance.Spawn?.Hit.Reference.ToString() ?? "Related"} #{index + 1}";
+                    foreach (var (step, child) in instance.Actor.Stages.Index())
+                    {
+                        Add(actor, step, start, child.Animation, child.Sounds);
+                        start += child.Duration;
+                    }
+                }
+                elapsed += Math.Max(.01f, Duration(i));
+            }
+            return cues.OrderBy(c => c.Time).ToArray();
+
+            void Add(string actor, int step, float start, string? anim, IEnumerable<SkillActionNotify> notifies)
+            {
+                foreach (var n in notifies)
+                    if (n.Kind == "AKEvent")
+                        cues.Add(new(start + n.Start, actor, step + 1, anim, n.Start, n.Asset?.Split('.').Last() ?? ""));
+            }
+        }
     }
 
     internal static SkillActionStage[] WithCounterEffects(SkillActionStage[] stages, IReadOnlyList<float>? seconds)

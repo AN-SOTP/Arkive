@@ -12,7 +12,7 @@ namespace Arkive.App;
 public sealed record NativeArena(ZoneMapScene Map, string Directory, BossPlacement Spawn)
 {
     public bool FullMap { get; init; }
-    public ZoneSceneEnvironment Lighting { get; } = Map.Environments[ZoneMapSceneBuilder.LightingAt(Map.Environments, Spawn.Origin)];
+    public ZoneSceneEnvironment Lighting => Map.Environments[ZoneMapSceneBuilder.LightingAt(Map.Environments, Spawn.Origin)];
 }
 
 public sealed partial class NativeParticleRenderer
@@ -21,7 +21,7 @@ public sealed partial class NativeParticleRenderer
     {
         private const string ArenaShader = """
             cbuffer ZoneMaterial : register(b2) {
-                float4 tint, glowTint, parameters, maps, strengths, powers, detail, brightness, metalTint, metalRoughness;
+                float4 tint, glowTint, parameters, maps, strengths, powers, detail, brightness, metalTint, metalRoughness, reflection;
             };
             Texture2D packedSurface : register(t5);
             Texture2D fineNormal : register(t6);
@@ -95,6 +95,8 @@ public sealed partial class NativeParticleRenderer
                 bool localKey = !baked && (channels & asuint(lightCount.y)) != 0;
                 float3 fill = baked ? pow(depth.Sample(filtered,i.uv.zw).rgb,2) :
                     zoneAmbient.rgb*(.725+.275*n.y)+radiance(environment,n,-2)*(localKey ? 1/3.14159 : 1);
+                if (lightCount.z && !any(sunColour.rgb))
+                    fill = max(fill, zoneAmbient.rgb*3.14159*(.725+.275*n.y));
                 float shadow = visibility(i.world,n);
                 float3 lit = localKey ? 0 : direct(base,r,metal,n,v,sun.xyz,specular)*sunColour.rgb*shadow;
                 lit += mapLighting(i.world,base,r,metal,n,v,channels,specular);
@@ -102,7 +104,11 @@ public sealed partial class NativeParticleRenderer
                 float3 fresnel = envSpecular(f0,r,saturate(dot(n,v)));
                 lit += base*(1-metal)*(1-fresnel)*fill*ao;
                 lit += particleLighting(i.world,base,r,metal,n,v,specular);
-                lit += probe(environment,normalize(lerp(reflect(-v,n),n,r*r)),r)*fresnel*ao*brightness.w;
+                float3 reflected = probe(environment,normalize(lerp(reflect(-v,n),n,r*r)),r);
+                reflected = max(0,lerp(.5,reflected,reflection.w))*reflection.rgb*brightness.w;
+                if (lightCount.z && !any(sunColour.rgb) && brightness.w > 0)
+                    reflected = max(reflected, zoneAmbient.rgb*metal*reflection.rgb*(.725+.275*n.y));
+                lit += reflected*fresnel*ao;
                 if (localKey || !any(sunColour.rgb)) lit *= lerp(.65,1,shadow);
                 return fogged(lit+glow,i.world);
             }
@@ -113,6 +119,15 @@ public sealed partial class NativeParticleRenderer
             float4 ZonePS(ZonePixel i, out float floorDepth : SV_Target1) : SV_Target {
                 floorDepth = receiver(i.world,i.pos.z);
                 if (drawOptions.w) clip(drawOptions.w-i.world.y);
+                if (lightCount.z && i.world.y > platform.x + .6) {
+                    float3 axis = float3(0,platform.x+1,0)-eye.xyz;
+                    float along = dot(i.world-eye.xyz,axis)/max(.001,dot(axis,axis));
+                    if (along > 0 && along < .97) {
+                        float3 delta = i.world-eye.xyz-along*axis;
+                        float radius = min(2.4,.18*length(axis))*(.55+.45*along);
+                        clip(dot(delta,delta)-radius*radius);
+                    }
+                }
                 float2 uv = i.uv.xy*tint.w;
                 float4 texel = maps.x ? emission.Sample(tile,uv) : 1;
                 texel.rgb = recolour(texel.rgb,1);
@@ -135,9 +150,10 @@ public sealed partial class NativeParticleRenderer
                 if (strengths.w) {
                     float3 raw = pow(saturate(packedSurface.Sample(tile,uv).rgb),powers.xyz);
                     orm = saturate(float3(1-(1-raw.x)*strengths.x,raw.yz*strengths.yz));
-                    base *= lerp(brightness.y,brightness.x*metalTint.rgb,orm.b);
+                    base *= lerp(brightness.y*metalRoughness.z,brightness.x*metalTint.rgb,orm.b);
                     orm.g = lerp(orm.g,saturate(pow(orm.g,metalRoughness.y)*metalRoughness.x),orm.b);
                 }
+                else base *= metalRoughness.z;
                 float4 light = maps.z ? albedo.Sample(tile,uv) : 0;
                 light.rgb = recolour(light.rgb,1);
                 float alpha = saturate((maps.x ? texel.a : light.a)*detail.w);
@@ -384,7 +400,9 @@ public sealed partial class NativeParticleRenderer
             var lights = level.Map.Lights
                 .Select(l => (Light: l, Offset: Rgb(l.Position) - level.Spawn.Origin))
                 .Where(x => Vector3.Distance(x.Offset, focus) <= (x.Light.Radius > 0 ? x.Light.Radius + 40 : 100))
-                .OrderBy(x => Vector3.DistanceSquared(x.Offset, focus)).Take(32);
+                .OrderBy(x => !level.FullMap && (x.Light.Radius == 0 ||
+                    Vector3.DistanceSquared(x.Offset, focus) < x.Light.Radius * x.Light.Radius) ? 0 : 1)
+                .ThenBy(x => Vector3.DistanceSquared(x.Offset, focus)).Take(32);
             var data = new Vector4[1 + 32 * 4];
             uint directionalChannels = 0;
             var index = 1;
@@ -404,6 +422,7 @@ public sealed partial class NativeParticleRenderer
             _mapLightCount = (index - 1) / 4;
             data[0].X = _mapLightCount;
             data[0].Y = BitConverter.UInt32BitsToSingle(directionalChannels);
+            data[0].Z = level.FullMap ? 0 : 1;
             if (_mapLights == null) _mapLights = Keep(device.CreateBuffer<Vector4>(data, BindFlags.ConstantBuffer));
             else context.UpdateSubresource(data, _mapLights);
         }
@@ -454,7 +473,8 @@ public sealed partial class NativeParticleRenderer
             values[10].W = 3;
             values[75] = new(sun.LengthSquared() > 0 ? sun : Vector3.UnitY, level.FullMap ? values[75].W : 1);
             values[76] = new(LinearRgb(env.SunColour) * (env.SunBrightness * 1.6f), env.CharacterIndirect);
-            values[77] = new(LinearRgb(env.AmbientColour) * (.35f / MathF.PI),
+            var ambient = !level.FullMap && env.SunBrightness == 0 ? Rgb(env.AmbientColour) : LinearRgb(env.AmbientColour) * .35f;
+            values[77] = new(ambient / MathF.PI,
                 !level.FullMap && string.IsNullOrEmpty(env.Cubemap) ? 2 : 1);
             values[78] = new(env.FogDensity, env.FogHeightFalloff, env.FogStart, env.FogMaxOpacity);
             if (_mapView?.Environment == -1) values[78].X = 0;
@@ -563,13 +583,21 @@ public sealed partial class NativeParticleRenderer
                     if (Vector3.DistanceSquared(transform.Translation, level.Spawn.Origin) <= 1)
                         platforms.Add(key[..^3]);
             }
-            foreach (var batchId in Enumerable.Range(0, map.Batches.Count).OrderBy(i => map.Batches[i].Layer == "cutscene"))
+            foreach (var batchId in Enumerable.Range(0, map.Batches.Count).OrderBy(i => map.Batches[i].Layer switch
+                { "cutscene" => 1, "support" => 2, _ => 0 }))
             {
                 var batch = map.Batches[batchId];
                 token.ThrowIfCancellationRequested();
                 var sky = batch.Layer == "sky";
                 var platform = !level.FullMap && batch.Layer == "cutscene";
-                if (!level.FullMap && (platform ? _floorFound : !sky && batch.Layer != "solid")) continue;
+                var support = batch.Layer == "support";
+                if (support)
+                {
+                    if (level.FullMap || _floorFound || _intactPlatform || map.Terrain.Count > 0 ||
+                        batch.Materials is not [var material] || (uint)material >= map.Materials.Count ||
+                        map.Materials[material] is not { Translucent: false, Diffuse: >= 0 }) continue;
+                }
+                else if (!level.FullMap && (platform ? _floorFound : !sky && batch.Layer != "solid")) continue;
                 var mesh = map.Meshes[batch.Mesh];
                 if (platform && (mesh.Key.Length < 5 || !mesh.Key.EndsWith("_sm", StringComparison.OrdinalIgnoreCase)
                     || !platforms.Contains(mesh.Key[..^4]))) continue;
@@ -598,10 +626,13 @@ public sealed partial class NativeParticleRenderer
                     var distance = Vector3.Max(Vector3.Abs(centre) - extent, Vector3.Zero).LengthSquared();
                     if (!level.FullMap && distance > (sky ? 800 * 800 : 220 * 220)) continue;
                     if (platform && m.Translation.LengthSquared() > 1) continue;
+                    if (support && (extent.X < 5 || extent.Z < 5 || extent.Y > Math.Min(extent.X, extent.Z) * .05f ||
+                        Math.Abs(centre.Y + extent.Y) > .5f || !HasFloor(points, Read<ushort>(mesh.Indices), m))) continue;
                     if (!_floorFound && !sky && !platform && distance < 4)
                         _floorFound = HasFloor(points, Read<ushort>(mesh.Indices), m);
                     instances.Add(new(m, remap.IsEmpty ? default : remap[i]));
                     if (!sky) bounds.Add(new(centre, extent));
+                    if (support) break;
                 }
                 if (platform)
                 {
@@ -662,7 +693,8 @@ public sealed partial class NativeParticleRenderer
                         new(detail == null ? 0 : 1, surface?.DetailTiling ?? 1, surface?.DetailStrength ?? 1, mat.Opacity),
                         new(surface?.MetalBrightness ?? 1, surface?.NonMetalBrightness ?? 1, mat.Saturation, surface?.Reflection ?? 1),
                         new(surface == null ? Vector3.One : Rgb(surface.MetalTint), mat.Translucent ? 1 : 0),
-                        new(surface?.MetalRoughness ?? 1, surface?.MetalRoughnessPower ?? 1, 0, 0)
+                        new(surface?.MetalRoughness ?? 1, surface?.MetalRoughnessPower ?? 1, surface?.DiffuseBrightness ?? 1, 0),
+                        surface == null ? Vector4.One : new(Rgb(surface.ReflectionTint), surface.ReflectionContrast)
                     ];
                     if (!sky && mat.Translucent && colour == null && emission == null) continue;
                     if (!sky && mat.Translucent) placements.Transparent = true;
@@ -781,8 +813,9 @@ public sealed partial class NativeParticleRenderer
                     new("TEXCOORD", 0, Format.R16G16_Float, 12, 0),
                     new("COLOR", 0, Format.R8G8B8A8_UNorm, 16, 0),
                     new("COLOR", 1, Format.R8G8B8A8_UNorm, 20, 0)], ground));
-                var groundMaterial = new Vector4[10];
+                var groundMaterial = new Vector4[11];
                 groundMaterial[7].W = 1;
+                groundMaterial[10] = Vector4.One;
                 groundMaterial[1].W = BitConverter.UInt32BitsToSingle(1);
                 _groundMaterial = Keep(device.CreateBuffer<Vector4>(groundMaterial, BindFlags.ConstantBuffer));
             }

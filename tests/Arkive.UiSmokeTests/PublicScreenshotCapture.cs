@@ -97,21 +97,12 @@ internal static class PublicScreenshotCapture
             DemoMod("Violet armour", 5, true, ArkiveModAssetOutcome.Overridden),
             DemoMod("Weapon recolour", 0, false, ArkiveModAssetOutcome.Disabled),
         };
-        var modType = typeof(MainWindow).GetNestedType("ModLibraryRow", BindingFlags.NonPublic)!;
-        var modRows = Array.CreateInstance(modType, statuses.Length);
-        for (var index = 0; index < modRows.Length; index++)
-            modRows.SetValue(Activator.CreateInstance(modType, [statuses[index], @"E:\ArkiveData\mods\" + statuses[index].Mod.FileName]), index);
-        Control<DataGrid>(window, "ModLibraryGrid").ItemsSource = modRows;
-        var assetType = typeof(MainWindow).GetNestedType("ModAssetRow", BindingFlags.NonPublic)!;
-        var details = Array.CreateInstance(assetType, statuses[0].Assets.Count);
-        for (var index = 0; index < details.Length; index++)
-            details.SetValue(Activator.CreateInstance(assetType, [statuses[0].Assets[index]]), index);
-        Control<DataGrid>(window, "ModLibraryAssetsGrid").ItemsSource = details;
+        var library = new ArkiveModLibraryManifest(1, DateTimeOffset.UtcNow, packages, statuses.Select(s => s.Mod).ToArray());
+        typeof(MainWindow).GetMethod("ShowModList", BindingFlags.Instance | BindingFlags.NonPublic)!.Invoke(window,
+            [library, statuses, new HashSet<string>(), 0, 0, statuses[0].Mod.ModId, false, 0, false]);
         Control<TextBlock>(window, "ModLibraryPendingText").Text = "Fictional demo · review priority winners before applying changes.";
         Control<TextBlock>(window, "ModLibraryStatusText").Text = "3 example mods · 2 enabled · no game files changed";
         DemoStatus(window);
-        ResizeColumns(window, "ModLibraryGrid", [40, 70, 270, 80, 145, 180, 165, 175, 125, 275]);
-        ResizeColumns(window, "ModLibraryAssetsGrid", [95, 190, 185, 285, 190, 130, 130, 130, 130]);
         await CaptureAsync(window, destination, "mod-library.png");
 
         tabs.SelectedItem = Control<TabItem>(window, "LanguageTab");

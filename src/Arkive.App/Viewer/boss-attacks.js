@@ -7,12 +7,17 @@
 // Game units: 100 = 1 m; X is the boss's forward, Y its right; angles turn clockwise seen from above.
 
 import { captureFrame } from './native-frame.js';
-import { exampleTurn, projectileFrame, tracePath } from './boss-projectiles.js';
+import { alignFixedWarnings, exampleTurn, projectileFrame, tracePath } from './boss-projectiles.js';
 import { bossCueAt, bossCueRoutes, defaultBranch, stageLength } from './boss-cues.js';
 import { createNativePlayback } from './native-playback.js';
+import { createAttackAudio } from './boss-audio.js';
 
 const $ = (id) => document.getElementById(id);
 const post = (message) => window.chrome?.webview?.postMessage(message);
+const audio = createAttackAudio($, post, time => {
+  $('timeSlider').value = time;
+  $('timeSlider').dispatchEvent(new Event('input'));
+}, () => setPlaying(false));
 const escapeHtml = (text) => String(text ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
 const metres = (units) => `${+(units / 100).toFixed(2)} m`;
 
@@ -63,6 +68,12 @@ window.addEventListener('palettechange', draw);
 window.chrome?.webview?.addEventListener('message', (event) => {
   const message = event.data;
   switch (message.type) {
+    case 'attackAudio':
+      void audio.receive(message);
+      break;
+    case 'pauseAttack':
+      setPlaying(false);
+      break;
     case 'arena':
       showArena(message);
       break;
@@ -132,6 +143,7 @@ window.chrome?.webview?.addEventListener('message', (event) => {
       break;
     case 'view3dReady':
       if (message.request !== view3d.request) return;
+      audio.reset(message.request, message.sounds);
       view3d.ready = view3d.wanted;
       view3d.loading = false;
       $('arenaButton').disabled = false;
@@ -362,6 +374,7 @@ $('attackList').addEventListener('click', (event) => {
 
 function selectAttack(attack, variant, cue) {
   if (!attack) {
+    audio.reset();
     native.stop();
     view3d.request++;
     view3d.wanted = '';
@@ -621,6 +634,7 @@ function collect(path) {
       }
     }
   }
+  alignFixedWarnings(items);
   return items.sort((a, b) => a.time - b.time);
 }
 
@@ -826,11 +840,13 @@ function select(item) {
 // ---- Playing ----
 
 function setPlaying(playing) {
+  audio.stop();
   cancelAnimationFrame(state.tick);
   state.playing = playing && !!state.attack;
   $('playButton').textContent = state.playing ? 'Pause' : 'Play';
   if (state.playing) {
     if (state.time >= state.total - 0.01) { state.time = 0; draw(); }
+    audio.start(state.time);
     state.last = performance.now();
     state.tick = requestAnimationFrame(tick);
   }
@@ -840,10 +856,12 @@ function tick(now) {
   if (!state.playing) return;
   state.tick = requestAnimationFrame(tick);
   if (state.mode === '3d' && (view3d.loading || viewerWindow()?.arkiveSkills?.player.loading || native.preparing)) {
+    audio.stop();
     state.last = 0;
     return;
   }
-  if (state.last) state.time += Math.max(0, now - state.last) / 1000 * state.speed;
+  if (!state.last) audio.start(state.time);
+  else state.time += Math.max(0, now - state.last) / 1000 * state.speed;
   state.last = now;
   if (state.time > state.total + 0.5) state.time = 0;
   markEvents();
@@ -851,7 +869,10 @@ function tick(now) {
 }
 
 $('playButton').addEventListener('click', () => setPlaying(!state.playing));
-$('speedSelect').addEventListener('change', (event) => { state.speed = Number(event.target.value); });
+$('speedSelect').addEventListener('change', (event) => {
+  state.speed = Number(event.target.value);
+  audio.speed(state.speed);
+});
 $('timeSlider').addEventListener('input', (event) => { state.time = Number(event.target.value); setPlaying(false); markEvents(); draw(); });
 $('allCheck').addEventListener('change', () => { sync3d(true); draw(); });
 $('warnCheck').addEventListener('change', () => { refreshGround(); draw(); });
@@ -1008,6 +1029,8 @@ function setMode(mode) {
   $('map').hidden = mode === '3d';
   $('view3d').hidden = mode !== '3d';
   $('vfxButton').hidden = mode !== '3d';
+  $('audioButton').hidden = mode !== '3d';
+  if (mode !== '3d') { audio.show(false); audio.stop(); }
   $('fitAttack').hidden = mode !== '3d';
   $('nativeLive').hidden = mode !== '3d';
   $('arenaButton').hidden = mode !== '3d';
@@ -1051,6 +1074,7 @@ function request3d() {
   const overlay = related ? { file: related.boss.actionFile, model: related.boss.model, skill: related.id, match: related.match } : null;
   const wanted = `${state.boss.actionFile}|${state.attack.id}|${overlay?.skill ?? ''}|${steps.map((step) => `${step.stage}:${step.duration}`).join(',')}`;
   if (wanted === view3d.wanted) return;
+  audio.reset();
   native.switchAttack();
   inspectVfx(false);
   view3d.wanted = wanted;
@@ -1072,6 +1096,7 @@ $('lightingButton').addEventListener('click', () => {
 
 let vfxRefresh;
 function inspectVfx(open) {
+  if (open) audio.show(false);
   clearInterval(vfxRefresh);
   $('vfxPanel').hidden = !open;
   $('vfxButton').setAttribute('aria-expanded', String(open));
@@ -1082,18 +1107,42 @@ function inspectVfx(open) {
   list.replaceChildren();
   if (!open) return;
   const rows = [];
+  let rendered;
+  function showMissing(stages, owner = '') {
+    stages?.forEach((stage, i) => {
+      for (const system of stage.missingSystems ?? []) {
+        const line = document.createElement('div');
+        line.className = 'muted';
+        line.textContent = `Unavailable · ${owner}step ${i + 1} · ${system}`;
+        list.append(line);
+      }
+    });
+  }
   function refresh() {
     const current = viewerWindow()?.arkiveSkills;
     if (!current || view3d.ready !== view3d.wanted || !current.player.warm) {
+      rendered = null;
       list.textContent = 'Waiting for effects…';
       return;
     }
-    if (rows.length === 0) {
+    if (rendered !== current.player.warm) {
+      rendered = current.player.warm;
+      rows.length = 0;
       list.replaceChildren();
+      showMissing(current.player.data?.stages);
+      for (const actor of current.player.data?.summons ?? [])
+        showMissing(actor.stages, `Spawn ${actor.npc ?? ''} at step ${actor.stage + 1} · `);
+      const screens = current.player.warm.effects.flatMap(effect => effect.emitters.filter(e => e.screenEffect));
+      $('screenSummary').textContent = screens.length
+        ? `${screens.filter(e => e.visible || e.distortion).length}/${screens.length} screen emitters supported on this path`
+        : 'No screen effects on this path.';
       for (const effect of current.player.warm.effects) {
-        const system = effect.model.system;
+        const system = effect.systemKey ?? effect.model.system;
         const title = document.createElement('strong');
         title.textContent = system;
+        const steps = current.player.stages.flatMap((stage, i) =>
+          stage.notifies.some(n => n.system === system) ? [i + 1] : []);
+        title.title = [state.boss?.actionFile, state.attack?.id, 'Path steps: ' + steps.join(', ')].filter(Boolean).join(' · ');
         list.append(title);
         for (const emitter of effect.emitters) {
           const button = document.createElement('button');
@@ -1104,16 +1153,17 @@ function inspectVfx(open) {
             refresh();
           });
           list.append(button);
-          rows.push({ system, key: effect.systemKey ?? system, index, button, emitter });
+          rows.push({ system, index, button, emitter });
         }
       }
-      if (!rows.length) list.textContent = 'No particle emitters in this preview.';
+      if (!list.childElementCount) list.textContent = 'No particle emitters in this preview.';
     }
     const solo = current.external.solo;
-    for (const { system, key, index, button, emitter } of rows) {
-      const missing = current.external.programs?.[key]?.[index]?.missingSources;
-      const note = missing?.length ? ' · Missing source: ' + missing.join(', ')
-        : emitter.module?.('typedataanimtrail') && !key.includes(':') ? ' · No animation track' : '';
+    for (const { system, index, button, emitter } of rows) {
+      const plan = current.external.programs?.[system]?.[index];
+      const note = plan?.missingSources?.length ? ' · Missing source: ' + plan.missingSources.join(', ')
+        : plan?.inactiveSources?.length ? ' · Inactive source: ' + plan.inactiveSources.join(', ')
+        : plan?.waitingForTrack || (emitter.module?.('typedataanimtrail') && !system.includes(':')) ? ' · No animation track' : '';
       const label = `${index + 1}. ${emitter.model.name} · ${emitter.renderPath}${note}\n${emitter.materialName ?? ''}`;
       if (label !== button.textContent) button.textContent = label;
       button.title = [emitter.shaderId, emitter.source && 'Source: ' + emitter.source.model.name].filter(Boolean).join(' · ');
@@ -1126,6 +1176,14 @@ function inspectVfx(open) {
 }
 
 $('vfxButton').addEventListener('click', () => inspectVfx($('vfxPanel').hidden));
+$('screenFx').addEventListener('change', () => {
+  viewerWindow()?.arkiveSkills?.external.setPost($('screenFx').checked);
+  native.clear();
+});
+$('audioButton').addEventListener('click', () => {
+  if (!$('vfxPanel').hidden) inspectVfx(false);
+  audio.show($('audioPanel').hidden);
+});
 $('allVfx').addEventListener('click', () => inspectVfx(true));
 $('nativeVfx').addEventListener('click', async () => {
   const frame = viewerWindow();
@@ -1209,6 +1267,7 @@ function sync3d(areas) {
     })), (entry, time) => showing(entry.item, time, $('allCheck').checked && !entry.flight), state.sample, state.target);
   }
   external.setTime(state.time);
+  external.setPost($('screenFx').checked);
   const cue = cueAt(state.time);
   external.setFlash(cue ? cueColour(cue) : null, cue?.time);
 }
@@ -1340,6 +1399,7 @@ function grown(area, fraction) {
 }
 
 function draw() {
+  if (state.mode === '3d') audio.update(state.time, state.speed, state.playing && !!state.last);
   $('timeSlider').value = Math.min(state.time, state.total).toFixed(2);
   $('timeText').textContent = `${state.time.toFixed(2)} s`;
   const time = state.time;

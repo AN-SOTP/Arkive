@@ -1,3 +1,30 @@
+// A fixed projectile can land the warned row after its caster has already moved.
+export function alignFixedWarnings(items) {
+  for (const warning of items) {
+    if (warning.kind !== 'warn' || !warning.hit?.id) continue;
+    const area = warning.hit.area;
+    if (area.origin || area.shape !== 'fan' || area.inner || !(area.angle > 180 && area.angle < 360)) continue;
+    const matches = items.filter(hit => hit.step === warning.step && hit.parent?.kind === 'FixArea' &&
+      hit.parent.certain && hit.hit?.id === warning.hit.id && hit.anchor >= warning.time &&
+      hit.time <= warning.time + warning.duration + .1 && hit.event.launch && !hit.event.hit.area.origin &&
+      !hit.lasting && hit.frame);
+    if (matches.length !== 1) continue;
+    const [hit] = matches;
+    warning.frame = hit.frame;
+    warning.anchor = hit.anchor;
+    hit.matchedWarning = true;
+  }
+}
+
+export function groundFan(areas, projectile, time) {
+  if (!projectile?.fixedId || !areas) return null;
+  const matches = areas.filter(a => a.item?.matchedWarning && a.item.parent?.id === projectile.fixedId &&
+    Math.abs(a.time - time) < .002 && a.shape === 'fan' && a.width > 180 && a.width < 360 && !a.inner);
+  if (matches.length !== 1) return null;
+  const { group, width } = matches[0];
+  return [group.position.x, group.position.z, -group.rotation.y, width * Math.PI / 360];
+}
+
 // The client gives a random-angle parameter, not the server's roll or distribution.
 // Example spreads use a repeatable, centred arc. All effects from one shot share its turn.
 export function exampleTurn(launch, spread, sample) {

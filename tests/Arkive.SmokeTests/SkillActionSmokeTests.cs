@@ -57,6 +57,7 @@ internal static class SkillActionSmokeTests
             "the animation notify was not read: " + string.Join(", ", stage.Notifies.Select(notify => $"{notify.Kind}:{notify.Asset}")));
         var effect = stage.Notifies[1];
         Assert(effect.IsParticle && Math.Abs(effect.Start - 0.22f) < 1e-6 && effect.Name == "Wing" &&
+               effect.ParticlePath == "FX_PC_DDK_03.Group.Par_S_DDK_NotosCrash_Wing_01" &&
                effect.Asset == "FX_PC_DDK_03.Par_S_DDK_NotosCrash_Wing_01" && effect.Socket == "B_Wing_Root" && effect.Group == "FX-01",
             $"the effect notify was not read: start={effect.Start} name={effect.Name} set={effect.Group} asset={effect.Asset} socket={effect.Socket}");
         Assert(effect.Parameters.Count == 2 && effect.Parameters[0] is { Name: "Color", IsVector: true, X: 4, Y: 6, Z: 10 } &&
