@@ -97,6 +97,16 @@ Player classes, bosses and other NPCs play their skills from the game's own skil
 |---|---|
 | ![Belgardin highlighted blue during a Counter window](docs/screenshots/boss-attacks-3d.png) | ![Belgardin highlighted yellow during a Just Guard warning](docs/screenshots/boss-guard.png) |
 
+### Music Library and Player
+
+In **Explore → Music**, browse the soundtrack by raid and gate. Here, Thaemine’s Gate 4 battle theme is selected. The [music guide](#music) explains how to queue a gate and switch phases.
+
+![Arkive’s Music tab showing Thaemine Gate 4 recordings and the selected battle theme](docs/screenshots/music.png)
+
+The player stays at the bottom of Arkive as you switch pages. Drag the waveform to seek or mark **A** and **B** to repeat a passage.
+
+![Music player with waveform, playback controls, A–B repeat, shuffle and volume](docs/screenshots/music-player.png)
+
 ### Tweaks (WIP)
 
 Small changes to the game's own windows: extra information, extra buttons and quicker steps. Install them from **Customise → Tweaks**, then switch each one on or off and change its options in game from the **Arkive Tweaks** menu.
