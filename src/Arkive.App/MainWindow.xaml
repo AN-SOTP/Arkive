@@ -1977,7 +1977,7 @@
                         <StackPanel DockPanel.Dock="Top" Margin="0,0,0,10">
                             <TextBlock Text="Tweaks" FontSize="20" Margin="0,0,0,6" />
                             <TextBlock TextWrapping="Wrap" Foreground="{DynamicResource TextSecondaryBrush}" Margin="0,0,0,8"
-                                       Text="Install All Tweaks and Remove All Tweaks manage the interface tweaks below. Faster Launch and Audio Limits are separate. Close Lost Ark before installing or removing tweaks." />
+                                       Text="Install All Tweaks and Remove All Tweaks manage the in-game switches. Use the individual controls for Faster Launch and Audio Limits. Close Lost Ark before installing or removing tweaks." />
                             <Border Padding="10,5" Background="{DynamicResource WarningSurfaceBrush}"
                                     BorderBrush="{DynamicResource WarningBorderBrush}" BorderThickness="1">
                                 <TextBlock TextWrapping="Wrap" FontSize="12"
@@ -2043,7 +2043,7 @@
                                             <StackPanel>
                                                 <TextBlock Text="Audio Limits" FontSize="15" FontWeight="SemiBold" />
                                                 <TextBlock TextWrapping="Wrap" Margin="0,3,0,0" Foreground="{DynamicResource TextSecondaryBrush}"
-                                                           Text="Raises seven playback slider limits to 140% without changing your current volume. Master, voice chat and microphone stay unchanged. Install and remove separately from interface tweaks." />
+                                                           Text="Raises seven playback slider limits to 140% without changing your current volume. Master, voice chat and microphone stay unchanged." />
                                                 <TextBlock x:Name="AudioLimitsStatus" TextWrapping="Wrap" Margin="0,3,0,0"
                                                            Foreground="{DynamicResource TextSecondaryBrush}" />
                                             </StackPanel>

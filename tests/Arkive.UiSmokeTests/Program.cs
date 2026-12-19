@@ -158,7 +158,8 @@ internal static class Program
         await UntilAsync(() => Control<ItemsControl>(window, "TweakList").Items.Count > 0,
             () => "The Tweaks tab listed no tweaks.");
         var tweakRows = Control<ItemsControl>(window, "TweakList").Items.OfType<TweakRow>().ToArray();
-        Check(tweakRows.Length == Arkive.Core.Tweaks.TweakCatalog.All.Count(tweak => tweak.Available && !tweak.RestartOnly) &&
+        Check(tweakRows.Count(row => !row.Tweak.RestartOnly) == Arkive.Core.Tweaks.TweakCatalog.All.Count(tweak => tweak.Available && !tweak.RestartOnly) &&
+              tweakRows.Single(row => row.Tweak.RestartOnly).Name == "Audio Limits" &&
               tweakRows.All(row => row.On is null && !string.IsNullOrWhiteSpace(row.Description)),
             "The Tweaks tab does not list every finished tweak, with its description and no on/off state while none is installed.");
         await UntilAsync(() => Control<Button>(window, "TweaksInstallAllButton").IsVisible, () => "The Tweaks tab shows no Install All Tweaks button.");
@@ -168,7 +169,7 @@ internal static class Program
         Check(Control<Button>(window, "AudioLimitsInstall") is { Visibility: Visibility.Visible, Content: "Install Audio Limits" } &&
               Control<Button>(window, "AudioLimitsRemove").Visibility == Visibility.Collapsed,
             "The Tweaks tab should offer Audio Limits separately and hide removal on a fresh install.");
-        Console.WriteLine($"PASS: the Tweaks tab lists {tweakRows.Length} interface tweaks, with Faster Launch and Audio Limits separate");
+        Console.WriteLine($"PASS: the Tweaks tab lists {tweakRows.Length} interface tweaks including Audio Limits, with separate install controls");
         Check(tweakRows.Single(row => row.BuffPickerVisibility == Visibility.Visible).Tweak.Id == "buffstack",
             "Choose buffs should appear only on Buff Icon Stacking.");
         BuffPriorityChecks.Verify(root, null, null);

@@ -16,6 +16,9 @@ public enum TweakRisk
 
     /// <summary>Acts without a click, or turns a key into clicks.</summary>
     Automation,
+
+    /// <summary>Changes playback volume limits.</summary>
+    Audio,
 }
 
 /// <summary>
@@ -73,10 +76,10 @@ public sealed record TweakDefinition(
 {
     public IReadOnlyList<TweakOption> OptionList => Options ?? [];
 
-    /// <summary>True once every hook has its handler written (Faster Launch needs none).</summary>
-    public bool Available => Id == "fastlaunch" || (Hooks.Count > 0 && Hooks.All(hook => hook.Handler is not null));
+    /// <summary>True once every hook has its handler written, or for a supported standalone tweak.</summary>
+    public bool Available => Id is "fastlaunch" or "audiolimits" || (Hooks.Count > 0 && Hooks.All(hook => hook.Handler is not null));
 
-    /// <summary>A tweak that changes game files rather than interface code (Faster Launch): only Arkive can switch it, with the game closed.</summary>
+    /// <summary>Only Arkive can switch these tweaks, with the game closed.</summary>
     public bool RestartOnly => Hooks.Count == 0;
 }
 
@@ -90,6 +93,10 @@ public static class TweakCatalog
     private static TweakHookTarget H(string package, string movie, string className, string method, string? handler = null,
         Interface.Abc.AbcHookKind kind = Interface.Abc.AbcHookKind.After, string[]? expose = null) =>
         new(package, movie, className, method, handler, kind) { Expose = expose ?? [] };
+
+    public static TweakDefinition AudioLimits { get; } = new("audiolimits", "Audio Limits",
+        "Extends the system voice, UI, music, dialogue, ambient, effects and jukebox sliders to 140%.",
+        TweakRisk.Audio, [], Note: "Use the Audio Limits controls on the left with Lost Ark closed.");
 
     public static IReadOnlyList<TweakDefinition> All { get; } =
     [
@@ -382,6 +389,7 @@ public static class TweakCatalog
             new("page", "\"Claim Page\" button", true),
             new("all", "\"Claim All\" button", true),
         ]),
+        AudioLimits,
         new("fastlaunch", "Faster Launch", "Makes the game start faster by skipping the publisher logos and the seizure warning before the login screen.", TweakRisk.Speed,
         [],
         [

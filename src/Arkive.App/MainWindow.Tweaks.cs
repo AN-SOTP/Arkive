@@ -19,8 +19,8 @@ public sealed class TweakRow(TweakDefinition tweak, bool? on)
     public string? Note => Tweak.Note;
     public Visibility NoteVisibility => string.IsNullOrEmpty(Note) ? Visibility.Collapsed : Visibility.Visible;
     public bool? On { get; } = on;
-    public string StateLabel => On == true ? "Enabled" : "Disabled";
-    public string StateDetail => On == true
+    public string StateLabel => Tweak.RestartOnly ? (On == true ? "Installed" : "Not installed") : On == true ? "Enabled" : "Disabled";
+    public string? StateDetail => Tweak.RestartOnly ? Tweak.Note : On == true
         ? "Installed and enabled. Disable it in game from Arkive Tweaks in the escape menu."
         : "Installed and disabled. Enable it in game from Arkive Tweaks in the escape menu.";
     public Visibility StateVisibility => On is null ? Visibility.Collapsed : Visibility.Visible;
@@ -33,6 +33,7 @@ public sealed class TweakRow(TweakDefinition tweak, bool? on)
 
     public string RiskLabel => Tweak.Risk switch
     {
+        TweakRisk.Audio => "Audio",
         TweakRisk.Speed => "Speed",
         TweakRisk.Batch => "Batch",
         TweakRisk.Automation => "Automation",
@@ -41,6 +42,7 @@ public sealed class TweakRow(TweakDefinition tweak, bool? on)
 
     public string RiskDetail => Tweak.Risk switch
     {
+        TweakRisk.Audio => "Changes the playback slider limits and mixer together.",
         TweakRisk.Speed => "Skips waits or animations.",
         TweakRisk.Batch => "Sends several game actions from one click.",
         TweakRisk.Automation => "Acts without a click, or turns a key into clicks.",
@@ -72,25 +74,25 @@ public partial class MainWindow
             .Select(tweak => new TweakRow(tweak, installed ? state.Settings.Enabled.ContainsKey(tweak.Id) : null)
                 { BuffSummary = tweak.Id == BuffPriorities.Tweak ? summary : null })
             .ToArray();
-        TweakList.ItemsSource = rows;
+        var audio = RefreshAudioLimits();
+        TweakList.ItemsSource = rows.Prepend(new TweakRow(TweakCatalog.AudioLimits, audio)).ToArray();
         TweaksEscapeMenuImage.Source ??= EscapeMenuPicture;
-        TweakListHeader.Text = $"Interface Tweaks ({rows.Length:N0})";
+        TweakListHeader.Text = $"Interface Tweaks ({TweakList.Items.Count:N0})";
         var on = rows.Count(row => row.On == true);
         TweaksStatusText.Text = status ?? (!installed
-            ? "No interface tweaks are installed."
-            : $"Interface tweaks installed · {on:N0} of {rows.Length:N0} enabled. Change them in game.");
+            ? "No in-game menu tweaks are installed."
+            : $"In-game menu tweaks · {on:N0} of {rows.Length:N0} enabled. Change them in game.");
         var launch = FasterLaunchInstalled;
         FasterLaunchStateText.Text = launch ? "Installed" : "Not Installed";
         FasterLaunchState.Background = (System.Windows.Media.Brush)FindResource(launch ? "SuccessSurfaceBrush" : "SurfaceAltBrush");
         FasterLaunchStateText.Foreground = (System.Windows.Media.Brush)FindResource(launch ? "SuccessTextBrush" : "TextSecondaryBrush");
         TweaksFasterLaunchButton.Content = launch ? "Remove Faster Launch" : "Install Faster Launch";
-        RefreshAudioLimits();
         UpdateTweakActions();
     }
 
     private TweakAudioLimits AudioLimits => new(_arkiveModLibrary, _projectRoot, new LostArkProcessGuard());
 
-    private void RefreshAudioLimits()
+    private bool? RefreshAudioLimits()
     {
         try
         {
@@ -98,15 +100,16 @@ public partial class MainWindow
             AudioLimitsInstall.Visibility = state.Installed ? Visibility.Collapsed : Visibility.Visible;
             AudioLimitsRemove.Visibility = state.HasChanges ? Visibility.Visible : Visibility.Collapsed;
             AudioLimitsInstall.Content = state.HasChanges ? "Repair Audio Limits" : "Install Audio Limits";
-            AudioLimitsStatus.Text = !state.Supported ? "Requires a supported Western game installation."
-                : state.Installed ? "Installed · Sliders and mixer at 140%"
+            AudioLimitsStatus.Text = state.Installed ? "Installed · Sliders and mixer at 140%"
                 : state.HasChanges ? "Partial installation · Repair or remove both changes here."
                 : "Not installed";
+            return state.Installed ? true : state.HasChanges || !state.Supported ? null : false;
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException)
         {
             AudioLimitsStatus.Text = ex.Message;
             AudioLimitsInstall.Visibility = AudioLimitsRemove.Visibility = Visibility.Collapsed;
+            return null;
         }
     }
 
