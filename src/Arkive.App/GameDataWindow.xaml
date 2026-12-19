@@ -1,4 +1,5 @@
-<Window x:Class="Arkive.App.GameDataWindow"
+<Window Style="{StaticResource ArkiveWindowStyle}"
+        x:Class="Arkive.App.GameDataWindow"
         xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         Title="Game tables" Width="1100" Height="760"
@@ -45,9 +46,9 @@
                             ToolTip="Read a LostArkPatcher-style patch (--File:EFTable_Name.db lines, then UPDATE statements) into this mod's changes." />
                     <Button x:Name="RemoveButton" DockPanel.Dock="Left" Content="Remove selected changes" IsEnabled="False"
                             Click="RemoveButton_Click" />
-                    <Button DockPanel.Dock="Right" Content="Cancel" MinWidth="80" Margin="0" IsCancel="True" />
                     <Button x:Name="SaveButton" DockPanel.Dock="Right" Content="Save mod" MinWidth="110"
-                            Style="{StaticResource PrimaryButtonStyle}" Click="SaveButton_Click" />
+                            Style="{StaticResource DialogAction}" Click="SaveButton_Click" />
+                    <Button DockPanel.Dock="Right" Content="Cancel" Style="{StaticResource DialogCancel}" />
                 </DockPanel>
             </StackPanel>
             <TextBlock DockPanel.Dock="Top" x:Name="ChangesTitle" Text="Changes in this mod" FontWeight="SemiBold" Margin="0,0,0,4" />

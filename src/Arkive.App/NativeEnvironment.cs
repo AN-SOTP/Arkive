@@ -52,7 +52,8 @@ public sealed partial class NativeParticleRenderer
                 }
                 uv = clamp(uv*.5+.5,source.y,1-source.y);
                 uv.y = (face+uv.y)/6;
-                return image.SampleLevel(linearClamp,uv,0).rgb*settings.z;
+                float4 encoded = image.SampleLevel(linearClamp,uv,0);
+                return encoded.rgb * settings.z * (source.z > 0 ? 6 * encoded.a : 1);
             }
             float4 Filter(float4 p : SV_Position) : SV_Target {
                 float level = p.y<960 ? floor(log2(1024-p.y))-1 : 4-floor(p.x/48);
@@ -96,7 +97,7 @@ public sealed partial class NativeParticleRenderer
             using var input = device.CreateShaderResourceView(image);
             using var output = device.CreateRenderTargetView(map);
             var v = probe.Values;
-            Vector4[] constants = [new(probe.Kind, .5f / probe.Width, 0, v[3]),
+            Vector4[] constants = [new(probe.Kind, .5f / probe.Width, probe.Kind == 3 && !LegacyMaterials ? 1 : 0, v[3]),
                 new(MathF.Cos(v[0]), MathF.Sin(v[0]), v[1], v[2]), new(v[3], v[4], v[5], 0)];
             context.RSSetViewport(0, 0, NativeLighting.Width, NativeLighting.Height);
             context.RSSetState(_raster ??= device.CreateRasterizerState(RasterizerDescription.CullNone));

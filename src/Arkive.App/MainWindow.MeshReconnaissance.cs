@@ -180,7 +180,7 @@ public partial class MainWindow : Window
                 $"files={result.Manifest.Files.Count}, unresolvedMaterials={result.Manifest.UnresolvedMaterialSlots.Count}, " +
                 $"manifest={result.ManifestPath}, output={result.OutputDirectory}.");
             if (!quiet) OpenFolder(result.OutputDirectory, "complete SkeletalMesh asset kit");
-            if (!quiet) MessageBox.Show(this,
+            if (!quiet) ArkiveDialog.Show(this,
                 $"Complete asset kit extracted.\n\n" +
                 $"Editable mesh: 1 GLB\nExact dependencies: {materials} material(s), {textures} texture(s)\n" +
                 $"Unresolved shared material slots: {result.Manifest.UnresolvedMaterialSlots.Count}\n\n" +
@@ -194,7 +194,7 @@ public partial class MainWindow : Window
         {
             StatusText.Text = "Complete SkeletalMesh asset-kit extraction failed; see Diagnostics.";
             Log($"SkeletalMesh asset-kit extraction failed: trigger={trigger}, package={selection.PackagePath}, object={selection.ObjectName}, error={exception}");
-            MessageBox.Show(this, exception.Message, "Arkive complete asset kit",
+            ArkiveDialog.Show(this, exception.Message, "Arkive complete asset kit",
                 MessageBoxButton.OK, MessageBoxImage.Error);
         }
         finally
@@ -290,7 +290,7 @@ public partial class MainWindow : Window
         {
             StatusText.Text = "Native SkeletalMesh reconnaissance failed; see Diagnostics.";
             Log($"SkeletalMesh reconnaissance failed: trigger={trigger}, package={packagePath}, object={objectName}, error={exception}");
-            MessageBox.Show(this, exception.Message, "Arkive SkeletalMesh reconnaissance error",
+            ArkiveDialog.Show(this, exception.Message, "Arkive SkeletalMesh reconnaissance error",
                 MessageBoxButton.OK, MessageBoxImage.Error);
         }
         finally

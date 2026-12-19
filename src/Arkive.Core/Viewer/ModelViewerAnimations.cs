@@ -97,7 +97,7 @@ public sealed partial class ModelViewerAnimationService(UmodelBridge bridge, str
         {
             var psk = await bridge.ExportSkeletonAsync(mesh.FullName, meshName, work, cancellationToken).ConfigureAwait(false);
             var rest = ReadRestPose(await File.ReadAllBytesAsync(psk, cancellationToken).ConfigureAwait(false));
-            var temporary = path + ".tmp";
+            var temporary = Path.Combine(work, file + ".tmp");
             await File.WriteAllTextAsync(temporary, JsonSerializer.Serialize(rest, Json), cancellationToken).ConfigureAwait(false);
             File.Move(temporary, path, overwrite: true);
             return file;

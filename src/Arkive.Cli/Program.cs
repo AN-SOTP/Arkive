@@ -3173,7 +3173,8 @@ static int ArkiveList(string projectRoot, bool json, string? dumpPath)
             environment.Context.FindActiveDeploymentAsync(project).GetAwaiter().GetResult()?.Revision;
     }
     var statuses = ArkiveModApplyService.DescribeAsync(
-        environment.Context.Library, scan.Library, snapshot, active).GetAwaiter().GetResult();
+        environment.Context.Library, scan.Library, snapshot, active,
+        warningsInstalled: environment.Context.WarningsFor(scan.Library)?.Installed() == true).GetAwaiter().GetResult();
     if (json)
     {
         WriteJson(statuses.Select(status => new

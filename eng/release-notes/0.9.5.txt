@@ -1,0 +1,30 @@
+Arkive 0.9.5 introduces Character Studio, improves outfit previews and character lighting, and adds Audio Limits and personal buff priorities to Customise → Tweaks.
+
+### Workshop → Character Studio (preview)
+
+- Assemble an outfit and see how several mods look together before applying anything. Choose a class, mix compatible pieces and use separate slots for headwear, eyewear and earrings. One-piece outfits occupy both Chest and Legs. Turn off **Base hair** for headwear that includes hair.
+- Compare **Original**, **Enabled mods**, **This mod only** and **Working files**. **Preview sources** shows which assets won by priority and what could not be resolved. A blocking tie falls back to the original asset. Refresh working copies without losing the camera position.
+- Open Western or Korean `.cus` presets without using an in-game slot. Preview the face, hair, colours, eyes and makeup, save a local copy or clear the preset while keeping the outfit. **Export Western…** writes a separate copy with the USA region tag. It does not install the preset. Older 210-byte layouts are preview-only.
+- Try three in-game backgrounds with **Creator scene** in D3D11. Studio lighting is used if the scene cannot be loaded.
+
+### Simple Upscale and 3D viewers
+
+- Preview and batch processing now pair matching upper and lower pieces. With loose clothing following the body, close-fitting skirts on the upper piece use the lower surface to reduce clipping when changing thigh depth.
+- Improved directional lighting for supported skinned materials, including highlights on hair, skin and clothing. The renderer now reads the lighting pass’s own textures, masks and animated parameters.
+- Made viewer cache cleanup more tolerant of files changing during exports. Fixed an action reader issue that could skip combat events after certain fields.
+
+### Customise → Tweaks
+
+- **Audio Limits** extends seven playback sliders and their mixer curves to 140% without changing current levels, master volume, microphone or voice chat. Install, repair or remove it on its own card. It is not a mod in the Mods list and is separate from **Install All Tweaks** and **Remove All Tweaks**.
+- Existing test installations are recognised. Applying or restoring other mods preserves Audio Limits. Arkive blocks competing slider edits. Installation requires the verified Western build 27436153 files, English text and no active game table mods. Close Lost Ark before changing the tweak and remove it before a game update.
+- **Buff Icon Stacking → Choose buffs…** lets you search by name or ID, prioritise individual variants or whole groups, and keep support buffs alongside them or use your choices alone. Your selections are saved even while the tweak is off. If upgrading from older interface tweaks, run **Install All Tweaks** once with Lost Ark closed.
+
+### Mods and interface
+
+- Review incoming files and compare versions before replacing a mod. Apply shows the stages of the operation, verification and any partial results. Sharing, restoration and game update prompts now use Arkive’s themed dialogs.
+- Updated dialog headers, focus and close behaviour, and tooltip and button contrast across light, dark and black themes. The buff picker and Music library share the game icon loader.
+- Arkive can now modify and restore supported versions of `data3.lpk`.
+
+### Preview limits
+
+Character Studio uses the assets available in your installed client. Regional faces, some sliders and cosmetics, two-tone hair, lighting and scenery can differ from the game. Preset morphs are skipped on replacement face meshes. Changing the region tag cannot guarantee that a preset will load in the client. No game files, presets or mods are bundled.

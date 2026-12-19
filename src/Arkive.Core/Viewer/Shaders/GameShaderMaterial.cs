@@ -37,6 +37,10 @@ public sealed record GameShaderPlan(
     public int? MeshDynamicRegister { get; init; }
     public int? RimIntensitySlot { get; init; }
     public int? EmissiveIntensitySlot { get; init; }
+    public int? RoughnessFloorSlot { get; init; }
+    public int? SortingSlot { get; init; }
+    public bool RealPbr { get; init; }
+    public CharacterLightPlan? Directional { get; init; }
     public bool ZeroOffset { get; init; }
 }
 
@@ -267,9 +271,10 @@ public static class GameShaderMaterial
 
         DxbcTranslation translation;
         var zeroOffset = false;
+        string assembly;
         try
         {
-            var assembly = DxbcDisassembler.Disassemble(dxbc);
+            assembly = DxbcDisassembler.Disassemble(dxbc);
             var screen = sceneTexture is not null && assembly.Contains("cb2[0]", StringComparison.Ordinal);
             var colours = screen ? DxbcGlslTranslator.ColourSamples(assembly) : [];
             var depth = screen && assembly.Contains("cb2[1]", StringComparison.Ordinal);
@@ -413,11 +418,34 @@ public static class GameShaderMaterial
         if (translucent)
             for (var slot = 0; slot < Math.Min(firstParameter * 4, cb0.Length); slot++) cb0[slot] = 1;
 
+        var character = sceneTexture == null && pixelShaderId == map.BasePassPixelShaderId && exactBindings;
+        var realPbr = character && map.FriendlyName.StartsWith("RealPBR_Base_", StringComparison.OrdinalIgnoreCase) &&
+            translation.Outputs.Contains(2) && translation.Outputs.Contains(3) && translation.Outputs.Contains(5) &&
+            (assembly.Contains("mov o5.z, l(0.450000)", StringComparison.Ordinal) ||
+             assembly.Contains("mov o5.xz, l(0,0,0.450000,0)", StringComparison.Ordinal));
+        var floor = realPbr && translucent && map.FriendlyName.StartsWith("RealPBR_Base_TRN", StringComparison.OrdinalIgnoreCase)
+            ? CharacterShaderLayout.RoughnessFloor(assembly, firstParameter) : null;
+        if (floor is int minimum && minimum < cb0.Length) cb0[minimum] = 0;
+
         // Effect shaders write only the per-object tint to the albedo target; their colour is the scene colour
         // they emit (o0), with its alpha as opacity.
         var unlit = IsUnlit(translation.Function);
         if (unlit) notes.Add("Effect material: shown as the light it emits.");
         var albedo = translation.Outputs.Contains(3) && !unlit ? 3 : 0;
+        CharacterLightPlan? directional = null;
+        if (character && albedo == 3 && !realPbr)
+        {
+            try
+            {
+                directional = CharacterLightPlan.Build(index, map, expressions, bindings, material, textureUrl,
+                    samplers, settings, neutralSlots);
+            }
+            catch (Exception e) when (e is IOException or InvalidDataException or FormatException or NotSupportedException)
+            {
+                // A missing optional light must not discard the working base pass.
+                notes.Add($"Directional light unavailable: {e.Message}");
+            }
+        }
         return new GameShaderPlan(
             map.FriendlyName,
             map.MaterialId,
@@ -439,6 +467,11 @@ public static class GameShaderMaterial
         {
             TimeRates = rates,
             ZeroOffset = zeroOffset,
+            RealPbr = realPbr,
+            RoughnessFloorSlot = floor,
+            SortingSlot = character && map.FriendlyName.Contains("AutoSorting", StringComparison.OrdinalIgnoreCase)
+                ? CharacterShaderLayout.SortingSlot(assembly) : null,
+            Directional = directional,
             Animations = animations.Count > 0 ? animations : null,
             Sampling = settings,
             Defaults = neutralSlots.Count > 0 ? neutralSlots : null,

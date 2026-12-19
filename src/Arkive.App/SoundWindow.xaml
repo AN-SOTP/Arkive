@@ -1,4 +1,5 @@
-<Window x:Class="Arkive.App.SoundWindow"
+<Window Style="{StaticResource ArkiveWindowStyle}"
+        x:Class="Arkive.App.SoundWindow"
         xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         Title="Sound" Width="720" Height="520"

@@ -35,20 +35,20 @@ public partial class MainWindow
                                               InvalidOperationException or NotSupportedException)
         {
             Log($"Release working files could not be planned: mod={row.Entry.ModId}, error={exception}");
-            MessageBox.Show(this, exception.Message, "Release working files", MessageBoxButton.OK, MessageBoxImage.Warning);
+            ArkiveDialog.Show(this, exception.Message, "Release working files", MessageBoxButton.OK, MessageBoxImage.Warning);
             return;
         }
         Log($"Release working files planned: mod={row.Entry.ModId}, workingFiles={plan.EditIds.Count}, folders={plan.Folders.Count}, " +
             $"bytes={plan.Bytes}, problems={plan.Problems.Count}.");
         if (plan.Problems.Count > 0)
         {
-            MessageBox.Show(this,
+            ArkiveDialog.Show(this,
                 $"Arkive did not release the working files of '{row.DisplayName}':\n\n" +
                 string.Join("\n", plan.Problems.Select(problem => "• " + problem)),
                 "Release working files", MessageBoxButton.OK, MessageBoxImage.Information);
             return;
         }
-        if (MessageBox.Show(this,
+        if (ArkiveDialog.Show(this,
                 $"Delete the working files of '{row.DisplayName}', freeing {FormatByteSize(plan.Bytes)}?\n\n" +
                 $"These are the {plan.EditIds.Count:N0} edited texture, mesh, material or effect file(s) Arkive unpacked from " +
                 "the mod for this computer. The mod itself stays in your library, unchanged.\n\n" +

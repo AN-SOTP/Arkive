@@ -318,23 +318,11 @@ public partial class SoundWindow : Window
                 samples = WemAudio.FitLength(samples, channels, (int)Math.Round(keep.TotalSeconds * sampleRate), sampleRate);
             var wem = WemAudio.WritePcmWem(samples, channels, sampleRate);
 
-            var lengthNote = fit
-                ? $"\n\nThe game's music timing will be changed to play all {MainWindow.FormatLength(inputLength)} of your file and loop it from its end."
-                : clip.IsMusic && musicLength is { } length && Math.Abs((length - inputLength).TotalSeconds) > 0.5
-                    ? $"\n\nYour file is {MainWindow.FormatLength(inputLength)} and this music is {MainWindow.FormatLength(length)}, so it will be {(inputLength > length ? "cut to fit" : "followed by silence")}."
-                    : string.Empty;
             var linked = await Task.Run(() => _catalog.Search("", int.MaxValue)
                 .Where(s => s.EventId != _sound.EventId && s.SourceIds.Contains(clip.SourceId))
                 .Select(s => s.Name).ToArray());
-            var scope = $"This affects all {clip.Files.Count} file copies" +
-                (fit ? $" and {clip.MusicFit!.Placements.Count} timed placements" : "") + ".";
-            if (linked.Length > 0)
-                scope += $"\nAlso used by {linked.Length} other events, including {string.Join(", ", linked.Take(3))}.";
-            var answer = MessageBox.Show(this,
-                $"Play {fileName} in place of clip {row.Number} of {_sound.Name}?{lengthNote}\n\n" +
-                scope + "\n\nLost Ark must be closed. Arkive checks loose audio backups before writing.",
-                "Replace sound", MessageBoxButton.YesNo, MessageBoxImage.Question);
-            if (answer != MessageBoxResult.Yes)
+            if (!AudioDialogs.Replace(this, _sound.Name, row.Number, fileName, musicLength, inputLength,
+                    clip.IsMusic, clip.Files.Count, fit ? clip.MusicFit!.Placements.Count : null, linked))
             {
                 StatusText.Text = "Nothing was changed.";
                 return;

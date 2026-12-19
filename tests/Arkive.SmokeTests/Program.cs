@@ -54,6 +54,8 @@ IReadOnlyList<IReadOnlyList<SmokeTestCase>> groups =
     UnexpectedErrorSmokeTests.Cases,
     LaunchSmokeTests.Cases,
     ReadyCheckedSmokeTests.Cases,
+    StudioSmokeTests.Cases,
+    CharacterPresetSmokeTests.Cases,
 ];
 
 var filter = args.Length > 0 ? args[0] : null;

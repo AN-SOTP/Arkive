@@ -67,7 +67,7 @@ public partial class MainWindow
                 UpdateNotice.Visibility = Visibility.Visible;
                 return $"Arkive {release.Version.ToString(3)} is available; use Install update and restart in the main window.";
             }
-            if (interactive) MessageBox.Show(this, "Arkive is up to date.", "Application updates", MessageBoxButton.OK, MessageBoxImage.Information);
+            if (interactive) ArkiveDialog.Show(this, "Arkive is up to date.", "Application updates", MessageBoxButton.OK, MessageBoxImage.Information);
             return "Arkive is up to date.";
         }
         catch (Exception exception)
@@ -75,7 +75,7 @@ public partial class MainWindow
             if (_applicationUpdateCancellation.IsCancellationRequested) return "Update check cancelled.";
             var failure = ArkiveUpdateFailure.Describe(ArkiveUpdateStage.Check, exception);
             Log($"Application update check failed: {failure.Reason} [{exception.GetType().Name}]");
-            if (interactive) MessageBox.Show(this, failure.Text, "Could not check for updates", MessageBoxButton.OK, MessageBoxImage.Warning);
+            if (interactive) ArkiveDialog.Show(this, failure.Text, "Could not check for updates", MessageBoxButton.OK, MessageBoxImage.Warning);
             return $"Update check failed: {failure.Reason}";
         }
         finally { _applicationUpdateChecking = false; }
@@ -95,7 +95,7 @@ public partial class MainWindow
             : $"Update not installed: {failure.Reason}";
         Log($"Application update not installed: {failure.Reason} [{exception.GetType().Name}]");
         if (!cancelledByUser && !_applicationUpdateCancellation.IsCancellationRequested)
-            MessageBox.Show(this, failure.Text, "Arkive update failed", MessageBoxButton.OK, MessageBoxImage.Warning);
+            ArkiveDialog.Show(this, failure.Text, "Arkive update failed", MessageBoxButton.OK, MessageBoxImage.Warning);
     }
 
     private static bool InstalledWithSetup => File.Exists(Path.Combine(AppContext.BaseDirectory, ArkiveRuntimePaths.InstallationMarker));
@@ -111,7 +111,7 @@ public partial class MainWindow
         Log($"Startup update check: {await CheckApplicationUpdatesAsync(interactive: false, TimeSpan.FromSeconds(8))}");
         StatusText.Text = string.Empty;
         if (_availableApplicationUpdate is not { } release || !InstalledWithSetup) return false;
-        if (MessageBox.Show(this,
+        if (ArkiveDialog.Show(this,
                 $"Arkive {release.Version.ToString(3)} is available (you have {ArkiveReleasePolicy.CurrentVersion.ToString(3)}).\n\n" +
                 "Install it now? Arkive closes, installs the update and opens again. Your mods, drafts and backups are kept.\n\n" +
                 "Choose No to carry on with this version. You can install the update later from the notice at the top.",
@@ -128,7 +128,7 @@ public partial class MainWindow
         if (_availableApplicationUpdate is not { } release || _applicationUpdateDownloading) return;
         if (!InstalledWithSetup)
         {
-            MessageBox.Show(this, $"Automatic updates work only in Arkive installed with Arkive-Setup. Source and portable builds are never overwritten; download the installer from {ArkiveUpdateFailure.ReleasesPage}.", "Application updates");
+            ArkiveDialog.Show(this, $"Automatic updates work only in Arkive installed with Arkive-Setup. Source and portable builds are never overwritten; download the installer from {ArkiveUpdateFailure.ReleasesPage}.", "Application updates");
             return;
         }
         if (FileWritingWorkInProgress || _workshopBusy || _exportInProgress || _baselineOperationInProgress ||
@@ -138,7 +138,7 @@ public partial class MainWindow
             StatusText.Text = UpdateNoticeText.Text = "Update not started: finish the current Arkive operation, then choose Install update and restart again.";
             return;
         }
-        if (MessageBox.Show(this, $"Download and install Arkive {release.Version.ToString(3)}? Arkive will close and reopen. The installer is SHA-256 verified; this preview release is not code-signed.",
+        if (ArkiveDialog.Show(this, $"Download and install Arkive {release.Version.ToString(3)}? Arkive will close and reopen. The installer is SHA-256 verified; this preview release is not code-signed.",
             "Install application update", MessageBoxButton.YesNo, MessageBoxImage.Question) != MessageBoxResult.Yes) return;
         await InstallApplicationUpdateAsync(release);
     }

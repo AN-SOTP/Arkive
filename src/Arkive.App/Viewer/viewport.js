@@ -42,8 +42,38 @@ export function createViewport(options, ratio = devicePixelRatio) {
 
 export const studio = { kind: 2, width: 1, height: 1, values: [0, 1, 0, 1, 0, 0], pixels: new Uint8Array(4) };
 
+// Cubemap alpha is an HDR multiplier. A premultiplied canvas can lose most of the
+// colour precision in dark texels. Read the original PNGs once when WebCodecs is available.
+const cubePixels = new WeakMap();
+export async function prepareCubePixels(texture) {
+  const images = texture.images, width = images[0].width;
+  if (!globalThis.ImageDecoder || width > 256 || images.length !== 6 ||
+      !images.every(face => face.src && face.width === width && face.height === width)) return;
+  const stride = width * 4, bytes = stride * width;
+  const pixels = new Uint8Array(bytes * 6);
+  try {
+    await Promise.all(images.map(async (face, i) => {
+      const response = await fetch(face.src);
+      if (!response.ok) throw new Error('Cubemap face unavailable');
+      const decoder = new ImageDecoder({ type: 'image/png', data: await response.arrayBuffer(), colorSpaceConversion: 'none' });
+      try {
+        const { image } = await decoder.decode();
+        try {
+          await image.copyTo(pixels.subarray(i * bytes, (i + 1) * bytes), { format: 'RGBA', layout: [{ offset: 0, stride }] });
+        } finally { image.close(); }
+      } finally { decoder.close(); }
+    }));
+    cubePixels.set(texture, { width, pixels });
+  } catch {
+    // Older WebViews and non-PNG captures can still supply the original viewer's canvas path.
+  }
+}
+
 export function environmentProbe(texture, rotation = 0, brightness = 1, horizon = 0, ground = [1, 0, 0]) {
   const cube = texture.isCubeTexture;
+  const packed = cubePixels.get(texture);
+  if (packed) return { kind: 3, width: packed.width, height: packed.width * 6,
+    values: [rotation, brightness, horizon, ...ground], pixels: packed.pixels };
   const images = cube ? texture.images : [texture.image];
   const canvas = document.createElement('canvas');
   canvas.width = Math.min(cube ? 256 : 2048, images[0].width);

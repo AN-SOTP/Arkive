@@ -9,7 +9,7 @@ public partial class MainWindow : Window
     private void ApplyBannerArtwork(BannerArtworkDefinition artwork)
     {
         BannerArtworkManager.ApplyPalette(artwork, _effectiveAppearanceTheme);
-        var image = BannerArtworkManager.LoadImage(artwork);
+        var image = ((DialogHeader.Banner)FindResource("DialogBanner")).Image;
         BannerBackdropArtworkBrush.ImageSource = image;
         BannerArtworkBrush.ImageSource = image;
         SetBannerCrop(artwork);

@@ -62,6 +62,7 @@ public partial class MainWindow
         DockPanel.SetDock(query, Dock.Top);
         var dialog = new Window
         {
+            Style = (Style)FindResource("ArkiveWindowStyle"),
             Owner = this, Title = "Search Arkive — tools, mods and assets", Width = 570, Height = 430,
             WindowStartupLocation = WindowStartupLocation.CenterOwner,
             Background = Background, Foreground = Foreground,

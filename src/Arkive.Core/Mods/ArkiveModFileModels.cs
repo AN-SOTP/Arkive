@@ -11,7 +11,8 @@ public static class ArkiveModFileFormat
 {
     public const string Extension = ".arkive";
     public const string FormatId = "arkive.mod";
-    public const int CurrentFormatVersion = 4;
+    public const int CurrentFormatVersion = 5;
+    public const int NightmareFormatVersion = 5;
     // Version 2 added game table edits (GameData), version 3 item look edits (Looks) and version 4 physics assets; mods
     // without them are still written as version 1, so older Arkive versions keep reading them.
     public const int GameDataFormatVersion = 2;
@@ -19,6 +20,7 @@ public static class ArkiveModFileFormat
     public const int PhysicsFormatVersion = 4;
 
     public static int VersionFor(ArkiveModFileManifest manifest) =>
+        manifest.NightmareWarnings is not null ? NightmareFormatVersion :
         manifest.Assets.Any(asset => asset.Kind == UnifiedPackageAssetKind.PhysicsAsset) ? PhysicsFormatVersion
         : manifest.Looks is not null ? LooksFormatVersion : manifest.GameData is not null ? GameDataFormatVersion : 1;
     public const string ManifestEntryName = "arkive.json";
@@ -125,6 +127,8 @@ public sealed record ArkiveModGameData(IReadOnlyList<GameDataCellEdit> Edits);
 /// </summary>
 public sealed record ArkiveModLooks(IReadOnlyList<OutfitLookEdit> Edits);
 
+public sealed record NightmareWarningRecipe(string SourceSha256, IReadOnlyList<string> Actions);
+
 public sealed record ArkiveModFileManifest(
     string Format,
     int FormatVersion,
@@ -148,6 +152,9 @@ public sealed record ArkiveModFileManifest(
     /// <summary>Changes to the game's item looks in data4.lpk, or null for a mod that changes none.</summary>
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public ArkiveModLooks? Looks { get; init; }
+
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public NightmareWarningRecipe? NightmareWarnings { get; init; }
 
     [JsonIgnore]
     public IReadOnlyList<string> PhysicalPackageNames => Assets
@@ -176,10 +183,13 @@ public sealed record ArkiveModFileReadResult(
     string Sha256,
     ArkiveModFileManifest Manifest);
 
+public sealed record ArkiveModImportConflict(string CurrentFile, string CurrentVersion, string IncomingVersion);
+
 public sealed class ArkiveModRefusalException : NotSupportedException
 {
     public ArkiveModRefusalException(string code, string message)
         : base($"{code}: {message}") => Code = code;
 
     public string Code { get; }
+    public ArkiveModImportConflict? ImportConflict { get; init; }
 }

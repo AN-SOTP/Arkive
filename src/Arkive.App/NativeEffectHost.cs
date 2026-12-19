@@ -33,12 +33,12 @@ internal sealed class NativeEffectHost : IDisposable
     }
 
     public async Task PrepareModelAsync(ModelViewerSceneService service, ModelViewerRequest request, string json,
-        string directory, CancellationToken token, string? particleRoot = null)
+        string directory, CancellationToken token, string? particleRoot = null, NativeArena? arena = null)
     {
         var index = await service.ShaderIndexAsync(request.PackageSearchRoot ?? Path.GetDirectoryName(request.PackagePath), null, token);
         token.ThrowIfCancellationRequested();
         PrepareScene(new(json, directory), new(new Dictionary<string, ParticleEditorTexture>(),
-            new Dictionary<string, string>()) { ShaderIndex = index }, particleRoot);
+            new Dictionary<string, string>()) { ShaderIndex = index }, particleRoot, arena);
     }
 
     public void SetEffects(ParticleEditorAssets? assets)

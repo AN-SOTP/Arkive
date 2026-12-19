@@ -20,7 +20,7 @@ public partial class MainWindow
         if (!ModLibraryIdle) return;
         if (_arkiveModContext.GameDataFor(_arkiveModLibraryManifest) is not { } tables)
         {
-            MessageBox.Show(this,
+            ArkiveDialog.Show(this,
                 "Arkive needs to know where Lost Ark is installed first. Choose More actions → Game folder… and pick the game's Packages folder.",
                 "Game tables", MessageBoxButton.OK, MessageBoxImage.Information);
             return;

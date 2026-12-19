@@ -27,7 +27,7 @@ public partial class MainWindow
     private IDisposable ShowBusy(string title, string detail)
     {
         _busyDepth++;
-        BusyTitleText.Text = title;
+        BusyHeader.TitleText.Text = title;
         BusyDetailText.Text = detail;
         if (_busyDepth == 1)
         {
@@ -62,7 +62,7 @@ public partial class MainWindow
     private void UpdateBusy(string title, string? detail = null)
     {
         if (_busyDepth == 0) return;
-        BusyTitleText.Text = title;
+        BusyHeader.TitleText.Text = title;
         if (detail is not null) BusyDetailText.Text = detail;
     }
 

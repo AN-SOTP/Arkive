@@ -127,7 +127,7 @@ public partial class MainWindow : Window
             Log(
                 $"Texture reconnaissance failed: trigger={trigger}, package={packagePath}, " +
                 $"object={objectName}, error={exception}");
-            MessageBox.Show(
+            ArkiveDialog.Show(
                 this,
                 exception.Message,
                 "Arkive texture reconnaissance error",
@@ -297,7 +297,7 @@ public partial class MainWindow : Window
                     $"error={cleanupException}");
             }
 
-            MessageBox.Show(
+            ArkiveDialog.Show(
                 this,
                 exception.Message,
                 "Arkive native texture export",
@@ -689,7 +689,7 @@ public partial class MainWindow : Window
             Log(
                 $"Export workspace session failed: trigger={trigger}, package={packagePath}, " +
                 $"object={asset.ObjectName}, output={outputDirectory}, error={exception}");
-            MessageBox.Show(
+            ArkiveDialog.Show(
                 this,
                 exception.Message,
                 "Arkive export error",

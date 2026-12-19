@@ -27,6 +27,8 @@ public sealed record ShaderCacheMaterialMap(
     /// </summary>
     public IReadOnlyDictionary<string, string>? VertexFactoryPixelShaders { get; init; }
     public IReadOnlyDictionary<string, string>? VertexFactoryVertexShaders { get; init; }
+    public IReadOnlyDictionary<string, string>? DirectionalPixels { get; init; }
+    public IReadOnlyDictionary<string, string>? DirectionalVertices { get; init; }
     public IReadOnlyDictionary<string, string>? DistortionPixels { get; init; }
     public IReadOnlyDictionary<string, string>? DistortionVertices { get; init; }
 }
@@ -74,7 +76,7 @@ public sealed record ShaderParameterBindings(
 /// </summary>
 public sealed class ShaderCacheIndex
 {
-    public const int CurrentSchemaVersion = 10;
+    public const int CurrentSchemaVersion = 11;
     private const int IndexOffset = 0x11;
     private const int EntrySize = 24;
     private const string BasePassPixelShader = "tbasepasspixelshaderfnolightmappolicyskylight";
@@ -196,6 +198,7 @@ public sealed class ShaderCacheIndex
             .ToList();
         var used = maps.Select(map => map.BasePassPixelShaderId).OfType<string>()
             .Concat(maps.SelectMany(map => map.VertexFactoryPixelShaders?.Values ?? []))
+            .Concat(maps.SelectMany(map => map.DirectionalPixels?.Values ?? []))
             .Concat(maps.SelectMany(map => map.DistortionPixels?.Values ?? []))
             .ToHashSet(StringComparer.OrdinalIgnoreCase);
         records = records.Where(pair => used.Contains(pair.Key))
@@ -260,13 +263,15 @@ public sealed class ShaderCacheIndex
             .GroupBy(pair => pair.Value, StringComparer.Ordinal).ToDictionary(group => group.Key, group => group.First().index);
         if (!nameIndex.TryGetValue(BasePassPixelShader, out var basePassName)) basePassName = -1;
         if (!nameIndex.TryGetValue(BasePassVertexShader, out var vertexName)) vertexName = -1;
+        var directional = nameIndex.GetValueOrDefault("tlightpixelshaderfdirectionallightpolicyfnostaticshadowingpolicy", -1);
+        var lightVertex = nameIndex.GetValueOrDefault("tlightvertexshaderfdirectionallightpolicyfnostaticshadowingpolicy", -1);
         var distort = nameIndex.GetValueOrDefault("tdistortionmeshpixelshader<fdistortmeshaccumulatepolicy>", -1);
         var distortVertex = nameIndex.GetValueOrDefault("tdistortionmeshvertexshader<fdistortmeshaccumulatepolicy>", -1);
         var vertexFactoryNames = names.Select((name, index) => (name.Value, index))
             .Where(pair => pair.Value.EndsWith("vertexfactory", StringComparison.OrdinalIgnoreCase))
             .ToDictionary(pair => pair.index, pair => pair.Value.ToLowerInvariant());
 
-        ReadGroups(stream, cache, basePassName, vertexName, blobOffsets, groups, cancellationToken, distort, distortVertex);
+        ReadGroups(stream, cache, basePassName, vertexName, blobOffsets, groups, cancellationToken, distort, distortVertex, directional, lightVertex);
 
         const int window = 8 << 20;
         const int overlap = 1 << 20;
@@ -291,7 +296,7 @@ public sealed class ShaderCacheIndex
                 // A serialized base-pass pixel shader: its type name, GUID and a 20-byte hash (not the type again,
                 // which is how material maps list their shaders).
                 var type = BinaryPrimitives.ReadInt32LittleEndian(buffer.AsSpan(i));
-                if (type >= 0 && (type == basePassName || type == distort) && i + 52 <= length &&
+                if (type >= 0 && (type == basePassName || type == directional || type == distort) && i + 52 <= length &&
                     BinaryPrimitives.ReadInt32LittleEndian(buffer.AsSpan(i + 4)) == 0 &&
                     !(BinaryPrimitives.ReadInt32LittleEndian(buffer.AsSpan(i + 24)) == type &&
                       BinaryPrimitives.ReadInt32LittleEndian(buffer.AsSpan(i + 28)) == 0))
@@ -323,6 +328,10 @@ public sealed class ShaderCacheIndex
                     ? null : ReadFactoryShaders(buffer.AsSpan(from, i - 16 - from), basePassName, vertexFactoryNames);
                 var vertices = vertexName < 0 || perFactory is not { Count: > 0 }
                     ? null : ReadFactoryShaders(buffer.AsSpan(from, i - 16 - from), vertexName, vertexFactoryNames);
+                var lights = directional < 0 || perFactory is not { Count: > 0 } ? null :
+                    ReadFactoryShaders(buffer.AsSpan(from, i - 16 - from), directional, vertexFactoryNames);
+                var lightInputs = lightVertex < 0 || lights is not { Count: > 0 } ? null :
+                    ReadFactoryShaders(buffer.AsSpan(from, i - 16 - from), lightVertex, vertexFactoryNames);
                 var offsets = distort < 0 || i < from + 16 ? null :
                     ReadFactoryShaders(buffer.AsSpan(from, i - 16 - from), distort, vertexFactoryNames);
                 var geometry = distortVertex < 0 || offsets is not { Count: > 0 } ? null :
@@ -334,6 +343,8 @@ public sealed class ShaderCacheIndex
                 {
                     VertexFactoryPixelShaders = perFactory is { Count: > 0 } ? perFactory : null,
                     VertexFactoryVertexShaders = vertices is { Count: > 0 } ? vertices : null,
+                    DirectionalPixels = lights is { Count: > 0 } ? lights : null,
+                    DirectionalVertices = lightInputs is { Count: > 0 } ? lightInputs : null,
                     DistortionPixels = offsets is { Count: > 0 } ? offsets : null,
                     DistortionVertices = geometry is { Count: > 0 } ? geometry : null,
                 };
@@ -548,7 +559,8 @@ public sealed class ShaderCacheIndex
     }
 
     internal static void ReadGroups(Stream stream, ShaderCacheExport cache, int pixelName, int vertexName,
-        List<long> offsets, List<ShaderGroup> groups, CancellationToken cancellationToken, int distort = -1, int distortVertex = -1)
+        List<long> offsets, List<ShaderGroup> groups, CancellationToken cancellationToken, int distort = -1, int distortVertex = -1,
+        int directional = -1, int lightVertex = -1)
     {
         var end = checked(cache.Offset + cache.Size);
         stream.Position = cache.Offset + IndexOffset;
@@ -566,7 +578,8 @@ public sealed class ShaderCacheIndex
             stream.Position += entries * (long)EntrySize;
             var blobs = ReadUInt32(stream);
             if (blobs > 65536) throw new InvalidDataException("Invalid shader blob count.");
-            var keep = number == 0 && (type == pixelName || type == vertexName || type == distort || type == distortVertex);
+            var keep = number == 0 && (type == pixelName || type == vertexName ||
+                type == directional || type == lightVertex || type == distort || type == distortVertex);
             if (keep) groups.Add(new ShaderGroup(table, (int)entries, offsets.Count, (int)blobs));
             for (var b = 0; b < blobs; b++)
             {

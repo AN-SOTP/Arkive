@@ -128,6 +128,12 @@ internal static class ParticlePreviewChecks
             }
             Program.Check(Halo(8, 0, true) > 0 && Halo(.1f, 0, true) == 0 && Halo(8, 1, true) == 0 && Halo(8, 0, false) == 0,
                 "Studio bloom must include visible HDR model highlights only.");
+            using var adjustments = device.CreateBuffer<Vector4>([new(2, 0, 0, 1)], BindFlags.ConstantBuffer);
+            Halo(8, 0, true);
+            compositor.Draw(effects, view, size, size, pixels, null, null, null, null, 0, -1, false, true,
+                adjustments: adjustments);
+            Program.Check(pixels[centre * 4] > 0 && pixels[centre * 4] == pixels[centre * 4 + 2] &&
+                pixels[(centre + 1) * 4 + 2] == 0, "Zero saturation and disabled bloom must affect the model.");
             Halo(.4f, 0, false);
             Array.Fill(pixels, (byte)0xab);
             compositor.Draw(effects, view, size, size, pixels, null, null, null, null, 0, -1, true, false, true);

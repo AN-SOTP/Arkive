@@ -15,9 +15,12 @@ internal static class TweakSmokeTests
         new("exposes a private method to tweak code under its plain public name, bound to the same method", TestExpose),
         new("exposes a private field to tweak code through a public getter and setter", TestExposeField),
         new("skips the intro movies by moving them to a backup and puts them back exactly", TestIntroMovies),
+        new("Audio Limits refuses changed game files and a running client without registering a mod", TestAudioLimits),
         new("ships tweak code with no astype and no typed nulls, and with its settings written in", TestShippedTweakCode),
         new("deletes tweak working edits left by replaced tweak mods and keeps everyone else's", TestStaleTweakDrafts),
         new("reads Data Bus messages and saves tweak switches and options changed in game", TestInGameSettings),
+        new("keeps the buff stacking tweak's personal pins through live switches, reset and removal", TestBuffPriorities),
+        new("groups buff stacking tweak variants by icon, duration and ID from data2.lpk", TestBuffTable, GameData2),
         new("keeps the market prices Market Price sends, the newest per item, for the next session", TestMarketPrices),
         new("works out astrogem processing odds from the game's weights and writes the table the advisor reads", TestAstrogemOdds),
         new("reads a game crash dump: the exception, where, the names on the stack and the tweak code it points into", TestGameCrash),
@@ -179,6 +182,51 @@ internal static class TweakSmokeTests
     private static SmokeTestPrerequisiteResult GameData2() => File.Exists(GameData2Path)
         ? SmokeTestPrerequisiteResult.Available
         : new(false, $"the game's data2.lpk is not at {GameData2Path}");
+
+    private static void TestBuffPriorities()
+    {
+        var root = Path.Combine(fixtureDirectory, "buff-" + Guid.NewGuid().ToString("N"));
+        var library = new ArkiveModLibrary(Path.Combine(root, "mods"), Path.Combine(root, "staging"));
+        var service = new TweakModService(library, Path.Combine(root, "tweaks"), NoChunkProtectionProvider.Instance);
+        var defaults = BuffPriorities.Read(service.LoadState());
+        Assert(defaults.KeepSupport && defaults.Ids.Length == 0 && BuffPriorities.SupportIds.Distinct().Count() == 91,
+            "An existing install should keep the support list without personal pins.");
+        service.SaveBuffPriorities(new(false, [70000062, 32380, 32380, -1, 0]));
+        Assert(!service.EveryTweak().Enabled.ContainsKey("buffstack"), "Saving the picker enabled a disabled tweak.");
+        Assert(service.ApplyInGameChange("01\tbuffstack\t\t1") != null, "Couldn't enable Buff Icon Stacking.");
+        Assert(service.ApplyInGameChange("02\textracurrency\t\t1") != null, "Couldn't enable another tweak.");
+        var saved = BuffPriorities.Read(service.LoadState());
+        Assert(!saved.KeepSupport && saved.Ids.SequenceEqual([32380, 70000062]), "Lost or duplicated IDs when enabled.");
+        Assert(service.ApplyInGameChange("03\tbuffstack\tpriorityIds\t+999") == null, "Panel accepted an arbitrary ID.");
+        service.SaveBuffPriorities(new(true, [521702]));
+        using (var live = System.Text.Json.JsonDocument.Parse(File.ReadAllText(service.LivePath)))
+        {
+            var rootElement = live.RootElement;
+            var choices = rootElement.GetProperty("tweaks").GetProperty("buffstack");
+            Assert(choices.GetProperty("keepSupport").GetBoolean() && choices.GetProperty("priorityIds")[0].GetInt32() == 521702 &&
+                   rootElement.GetProperty("on").GetProperty("extracurrency").GetBoolean(),
+                "The desktop save didn't merge into live settings.");
+        }
+        service.BuildAsync(new TweakSettings(), root, []).GetAwaiter().GetResult();
+        Assert(service.EveryTweak().Enabled["buffstack"]["priorityIds"][0].GetInt32() == 521702,
+            "Removing tweaks lost the selection for the next install.");
+        service.SaveBuffPriorities(new(true, []));
+        Assert(service.LoadState().Kept["buffstack"]["priorityIds"].GetArrayLength() == 0,
+            "Reset must override an existing baked list with an empty array.");
+    }
+
+    private static void TestBuffTable()
+    {
+        var rows = BuffPriorityTable.Read(GameData2Path, Path.Combine(fixtureDirectory, "buffs"), CancellationToken.None);
+        var engraving = rows.Single(r => r.Ids.Contains(521701));
+        Assert(engraving.Icon == "ability_235" && engraving.Ids.Contains(521702) && !engraving.Ids.Contains(13028) &&
+               engraving.Matches("521702") && engraving.Matches(engraving.Name.ToLowerInvariant()),
+            "Adrenaline variants did not group and search independently of unrelated namesakes.");
+        Assert(rows.Single(r => r.Ids.Contains(211606)).Support && !rows.Any(r => r.Ids.Contains(210230)),
+            "The picker confused a positive support buff and a brand.");
+        Assert(rows.SelectMany(r => r.Ids).Distinct().Count() == rows.Sum(r => r.Ids.Length),
+            "One buff ID appeared more than once.");
+    }
 
     private static void TestSkillStagger()
     {
@@ -541,6 +589,7 @@ internal static class TweakSmokeTests
     {
         var settings = new Arkive.Core.Tweaks.TweakSettings();
         settings.Enabled["lobbycp"] = [];
+        settings.Enabled[BuffPriorities.Tweak] = [];
         // Text like a bracelet effect's: the default JSON writer would turn "+", "'" and "<" into \u escapes.
         settings.Enabled["cpgems"] = new() { ["bracelet"] = System.Text.Json.JsonSerializer.SerializeToElement(new[] { "crit+5%.can't<x>|450|0" }) };
         Assert(!settings.ToGameJson().Contains("\\u", StringComparison.Ordinal),
@@ -573,6 +622,12 @@ internal static class TweakSmokeTests
             }
         }
         Assert(withSettings == 1, "the settings were not written into exactly one block");
+        var support = "buffstack\u0002supportIds\u0002n\u0002" + string.Join(',', BuffPriorities.SupportIds);
+        Assert(blocks.Any(block => AbcFile.Read(block.AbcData).Pool.Strings.Contains(support)),
+            "A default buff stacking build lost its built-in support IDs.");
+        var buffCode = AbcFile.Read(blocks.Single(b => b.AbcName.EndsWith("/BuffStack", StringComparison.Ordinal)).AbcData);
+        Assert(new[] { "priorityIds", "keepSupport", "supportIds", "buffList" }.All(buffCode.Pool.Strings.Contains),
+            "Rebuild the shipped tweak code after changing BuffStack.hx.");
         Assert(blocks.All(block => !AbcFile.Read(block.AbcData).Pool.Strings.Contains(Arkive.Core.Tweaks.TweakCode.TablesPlaceholder)),
             "the game tables' placeholder was left in the tweak code");
 
@@ -658,6 +713,38 @@ internal static class TweakSmokeTests
             if ((b & 0x80) == 0) break;
         }
         return result;
+    }
+
+    private static void TestAudioLimits()
+    {
+        var root = Path.Combine(fixtureDirectory, "audio-limits");
+        var game = Path.Combine(root, "EFGame");
+        var packages = Directory.CreateDirectory(Path.Combine(game, "ReleasePC", "Packages")).FullName;
+        var audio = Directory.CreateDirectory(Path.Combine(game, "ReleasePC", "WwiseAudioPackage")).FullName;
+        var mixer = Path.Combine(audio, "EMSFH0FGFGLDYV9YV2V21H.pck");
+        var table = Path.Combine(game, "data2.lpk");
+        File.WriteAllBytes(mixer, [1, 2, 3]);
+        File.WriteAllBytes(table, [4]);
+        var library = new ArkiveModLibrary(Path.Combine(root, "mods"), Path.Combine(root, "library"));
+        library.SetGamePackagesDirectoryAsync(packages).GetAwaiter().GetResult();
+        foreach (var running in new[] { true, false })
+        {
+            var service = new TweakAudioLimits(library, root, new SyntheticModDeploymentProcessGuard(running ? ["LOSTARK"] : []));
+            Assert(!service.Inspect(library.LoadAsync().GetAwaiter().GetResult()).Supported, "invalid bank recognised");
+            foreach (var install in new[] { true, false })
+            {
+                try
+                {
+                    service.ApplyAsync(install).GetAwaiter().GetResult();
+                }
+                catch (InvalidOperationException) when (running) { continue; }
+                catch (InvalidDataException) when (!running) { continue; }
+                throw new Exception("Audio Limits failed to refuse an unsafe operation.");
+            }
+        }
+        Assert(library.LoadAsync().GetAwaiter().GetResult().Mods.Count == 0, "a mod was registered");
+        Assert(File.ReadAllBytes(mixer).SequenceEqual(new byte[] { 1, 2, 3 }) &&
+               File.ReadAllBytes(table).SequenceEqual(new byte[] { 4 }), "changed unsupported game files");
     }
 
     private static void TestIntroMovies()

@@ -36,11 +36,12 @@ public partial class MusicExportWindow : Window
             Title = "Save music", FileName = name + "." + ext, AddExtension = true,
             DefaultExt = "." + ext, Filter = $"{ext.ToUpperInvariant()} audio|*.{ext}", OverwritePrompt = true
         };
-        if (dialog.ShowDialog(this) != true) return;
-        if (!Path.GetExtension(dialog.FileName).Equals("." + ext, StringComparison.OrdinalIgnoreCase))
+        while (true)
         {
-            MessageBox.Show(this, $"Use the .{ext} file extension for the selected format.");
-            return;
+            if (dialog.ShowDialog(this) != true) return;
+            if (Path.GetExtension(dialog.FileName).Equals("." + ext, StringComparison.OrdinalIgnoreCase)) break;
+            if (!AudioDialogs.ChooseAgain(this, dialog.FileName, ext)) return;
+            dialog.FileName = Path.ChangeExtension(dialog.FileName, ext);
         }
         Request = new(dialog.FileName, new(title, Album.Text.Trim(), _pick.Version.Sound.Name,
             $"{_pick.Version.Label} · {Plays.SelectedItem} pass(es)"), (int)Plays.SelectedItem,

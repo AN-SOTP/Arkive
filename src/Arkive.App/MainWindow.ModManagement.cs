@@ -253,7 +253,7 @@ public partial class MainWindow : Window
             await RefreshModSetsAsync("set created", entry.Manifest.ModSetId);
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or ArgumentException)
-        { MessageBox.Show(this, exception.Message, "Create Mod Set", MessageBoxButton.OK, MessageBoxImage.Error); }
+        { ArkiveDialog.Show(this, exception.Message, "Create Mod Set", MessageBoxButton.OK, MessageBoxImage.Error); }
     }
 
     private async void ModSetSaveButton_Click(object sender, RoutedEventArgs e)
@@ -267,7 +267,7 @@ public partial class MainWindow : Window
             await RefreshModSetsAsync("metadata saved", updated.Manifest.ModSetId);
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or ArgumentException)
-        { MessageBox.Show(this, exception.Message, "Save Mod Set", MessageBoxButton.OK, MessageBoxImage.Error); }
+        { ArkiveDialog.Show(this, exception.Message, "Save Mod Set", MessageBoxButton.OK, MessageBoxImage.Error); }
     }
 
     private async void ModSetPackageIncludeCheckBox_Click(object sender, RoutedEventArgs e)
@@ -283,13 +283,13 @@ public partial class MainWindow : Window
             await RefreshModSetsAsync("package membership changed", updated.Manifest.ModSetId);
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or ArgumentException)
-        { MessageBox.Show(this, exception.Message, "Update Mod Set", MessageBoxButton.OK, MessageBoxImage.Error); }
+        { ArkiveDialog.Show(this, exception.Message, "Update Mod Set", MessageBoxButton.OK, MessageBoxImage.Error); }
     }
 
     private async void ModSetDeleteButton_Click(object sender, RoutedEventArgs e)
     {
         if (_modSetBusy || ModSetsGrid.SelectedItem is not ModSetRow row || row.Inspection?.CanRestore == true) return;
-        if (MessageBox.Show(this, $"Delete Mod Set '{row.DisplayName}'? Package projects and backups are retained.",
+        if (ArkiveDialog.Show(this, $"Delete Mod Set '{row.DisplayName}'? Package projects and backups are retained.",
                 "Delete Mod Set", MessageBoxButton.YesNo, MessageBoxImage.Warning) != MessageBoxResult.Yes) return;
         await _modSetWorkspace.DeleteAsync(row.Entry);
         Log($"Mod Set deleted: id={row.Entry.Manifest.ModSetId}, name={row.DisplayName}.");
@@ -308,11 +308,11 @@ public partial class MainWindow : Window
         var inspection = await _modSetService.InspectAsync(CreateModSetDeploymentRequest(row.Entry.ManifestPath));
         if (restore ? !inspection.CanRestore : !inspection.CanInstall)
         {
-            MessageBox.Show(this, inspection.Summary, "Arkive Mod Set", MessageBoxButton.OK, MessageBoxImage.Warning);
+            ArkiveDialog.Show(this, inspection.Summary, "Arkive Mod Set", MessageBoxButton.OK, MessageBoxImage.Warning);
             return;
         }
         var verb = restore ? "restore" : "install";
-        if (MessageBox.Show(this,
+        if (ArkiveDialog.Show(this,
                 $"{(restore ? "Restore" : "Install")} '{row.DisplayName}' across {inspection.Members.Count:N0} physical UPK(s)?\n\n{inspection.Summary}",
                 $"Arkive Mod Set {verb}", MessageBoxButton.YesNo, MessageBoxImage.Warning) != MessageBoxResult.Yes) return;
         _modSetBusy = true;
@@ -334,7 +334,7 @@ public partial class MainWindow : Window
                                            NotSupportedException or ArgumentException)
         {
             Log($"Mod Set deployment failed: action={verb}, set={row.Entry.Manifest.ModSetId}, error={exception}");
-            MessageBox.Show(this, exception.Message, $"Arkive Mod Set {verb}",
+            ArkiveDialog.Show(this, exception.Message, $"Arkive Mod Set {verb}",
                 MessageBoxButton.OK, MessageBoxImage.Error);
             await RefreshModSetsAsync($"{verb} failed", row.Entry.Manifest.ModSetId);
         }
@@ -466,7 +466,7 @@ public partial class MainWindow : Window
                 row.Entry.Manifest.SourceExportId, StringComparison.OrdinalIgnoreCase));
         if (source is null)
         {
-            MessageBox.Show(this,
+            ArkiveDialog.Show(this,
                 "The clean editable export for this mesh project is no longer available.",
                 "Go to mesh edit", MessageBoxButton.OK, MessageBoxImage.Warning);
             return;
@@ -512,7 +512,7 @@ public partial class MainWindow : Window
             StatusText.Text = "The modified mesh UPK could not be opened in UModel.";
             Log($"Modified mesh-package preview failed: editId={row.Entry.Manifest.EditId}, " +
                 $"bundle={row.BundleManifestPath}, error={exception}");
-            MessageBox.Show(this, exception.Message, "Inspect modified mesh UPK",
+            ArkiveDialog.Show(this, exception.Message, "Inspect modified mesh UPK",
                 MessageBoxButton.OK, MessageBoxImage.Error);
         }
         finally
@@ -545,14 +545,14 @@ public partial class MainWindow : Window
         {
             Log($"Modified mesh deployment preflight failed: restore={restore}, " +
                 $"bundle={row.BundleManifestPath}, error={exception}");
-            MessageBox.Show(this, exception.Message,
+            ArkiveDialog.Show(this, exception.Message,
                 restore ? "Restore original mesh package" : "Install mesh mod",
                 MessageBoxButton.OK, MessageBoxImage.Error);
             return;
         }
         if (restore ? !preflight.CanRestore : !preflight.CanInstall)
         {
-            MessageBox.Show(this, preflight.Summary,
+            ArkiveDialog.Show(this, preflight.Summary,
                 restore ? "Restore original mesh package" : "Install mesh mod",
                 MessageBoxButton.OK, MessageBoxImage.Information);
             await RefreshModifiedMeshUpksAsync("deployment preflight refused", row.Entry.Manifest.EditId);
@@ -567,7 +567,7 @@ public partial class MainWindow : Window
               $"Arkive will modify:\n{preflight.TargetPath}\n\n" +
               $"The byte-exact original will be retained at:\n{preflight.BackupPath}\n\n" +
               "Close Lost Ark, its launcher, and Easy Anti-Cheat before continuing.";
-        if (MessageBox.Show(this, question,
+        if (ArkiveDialog.Show(this, question,
                 restore ? "Restore original mesh package" : "Install Arkive mesh mod",
                 MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.No) !=
             MessageBoxResult.Yes) return;
@@ -597,7 +597,7 @@ public partial class MainWindow : Window
             StatusText.Text = restore
                 ? "The original mesh package was restored and verified."
                 : "The mesh mod was installed and verified; restoration is ready.";
-            MessageBox.Show(this,
+            ArkiveDialog.Show(this,
                 restore
                     ? $"The original package was restored byte-for-byte.\n\n{result.Receipt.TargetPath}"
                     : $"{result.Receipt.DisplayName} is installed.\n\nOriginal backup:\n{result.Receipt.BackupPath}",
@@ -613,7 +613,7 @@ public partial class MainWindow : Window
                 : "Mesh mod installation was refused or failed.";
             Log($"Modified-UPKs mesh deployment failed: restore={restore}, " +
                 $"bundle={request.BundleManifestPath}, target={preflight.TargetPath}, error={exception}");
-            MessageBox.Show(this, exception.Message,
+            ArkiveDialog.Show(this, exception.Message,
                 restore ? "Arkive mesh original restore" : "Arkive mesh mod installation",
                 MessageBoxButton.OK, MessageBoxImage.Error);
         }

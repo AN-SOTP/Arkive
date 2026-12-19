@@ -137,13 +137,14 @@ function captureLighting(viewer, cached) {
   if (mode < 0) throw new Error('unknown lighting mode');
   const light = viewer.nativeLighting?.();
   const maps = [light?.target, light?.sky];
+  const legacy = !!viewer.state.legacyMaterials;
   const pixels = maps.map((map, i) => {
-    if (!map || map === cached?.maps?.[i]) return null;
+    if (!map || (map === cached?.maps?.[i] && legacy === cached.legacy)) return null;
     if (![2, 3, 4].includes(map.kind) || map.values?.length !== 6 ||
         map.pixels?.byteLength !== map.width * map.height * 4) throw new Error('unsupported environment map');
     return map;
   });
-  return { mode, maps, pixels, background: light?.background ?? 0, blur: light?.blur ?? 0,
+  return { mode, maps, pixels, legacy, grade: light?.grade, background: light?.background ?? 0, blur: light?.blur ?? 0,
     sun: light?.sun ?? [0, 1, 0], colour: light?.colour ?? [1, 1, 1] };
 }
 
@@ -172,11 +173,11 @@ export function captureScene(viewer, player, cached) {
   if (mode < 0) throw new Error('unknown material mode');
   const { wireframe, backfaces } = viewer.state.toggles;
   lighting.flags = mode | (wireframe ? 8 : 0) | (backfaces ? 16 : 0);
-  const output = /^o([023])\.([xyzw])$/.exec(viewer.state.debugOutput);
-  if (output) lighting.channel = 1 + 4 * '023'.indexOf(output[1]) + 'xyzw'.indexOf(output[2]);
+  const output = /^o([0235])\.([xyzw])$/.exec(viewer.state.debugOutput);
+  if (output) lighting.channel = 1 + 4 * '0235'.indexOf(output[1]) + 'xyzw'.indexOf(output[2]);
   const lights = sceneLights(player);
   if (viewer.centimetres) for (let i = 0; i < lights.length; i++) if (i % 8 < 4) lights[i] *= .01;
-  return { scene: { ...scene, maps: lighting.maps }, lighting, upload, parts,
+  return { scene: { ...scene, maps: lighting.maps, legacy: lighting.legacy }, lighting, upload, parts,
     gridY: (viewer.grid?.position.y ?? 0) * (viewer.centimetres ? .01 : 1), background: viewer.backdrop(),
     overlays: overlays(player, viewer), lights, map: viewer.map?.() };
 }
@@ -227,8 +228,9 @@ export function writeScene(sceneData, int, float, array, indices, pixels) {
   }
   int(sceneData.lights.length / 8); array(sceneData.lights);
   const l = sceneData.lighting;
-  int(l.mode | (l.flags << 2) | (sceneData.map ? 128 : 0) | (l.channel << 8));
+  int(l.mode | (l.flags << 2) | (sceneData.map ? 128 : 0) | (l.channel << 8) | (l.legacy ? 8192 : 0) | (l.grade ? 16384 : 0));
   int(l.background); float(l.blur); array(l.sun); array(l.colour);
+  if (l.grade) array(l.grade);
   for (const map of l.pixels) {
     int(map?.kind ?? 0);
     if (map) { int(map.width); int(map.height); array(map.values); pixels(map.pixels); }

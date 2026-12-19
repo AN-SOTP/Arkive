@@ -16,7 +16,7 @@ public partial class MainWindow
     {
         if (_nativeTextureExportService is null)
         {
-            MessageBox.Show(this, _nativeTextureExportUnavailableReason ?? "Arkive's texture decoder is unavailable.",
+            ArkiveDialog.Show(this, _nativeTextureExportUnavailableReason ?? "Arkive's texture decoder is unavailable.",
                 "Arkive Texture Viewer", MessageBoxButton.OK, MessageBoxImage.Warning);
             return;
         }
@@ -41,7 +41,7 @@ public partial class MainWindow
                                               UnauthorizedAccessException or InvalidOperationException)
         {
             Log($"Asset viewer could not open {row.ObjectName}: {exception}");
-            MessageBox.Show(this, exception.Message, "Arkive Texture Viewer", MessageBoxButton.OK, MessageBoxImage.Error);
+            ArkiveDialog.Show(this, exception.Message, "Arkive Texture Viewer", MessageBoxButton.OK, MessageBoxImage.Error);
         }
     }
 

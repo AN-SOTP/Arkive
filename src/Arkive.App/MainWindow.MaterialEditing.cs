@@ -107,7 +107,7 @@ public partial class MainWindow : Window
                                            NotSupportedException or ArgumentException)
         {
             Log($"Material reconnaissance failed: trigger={trigger}, package={packagePath}, object={objectName}, error={exception}");
-            MessageBox.Show(this, exception.Message, "Arkive material editor",
+            ArkiveDialog.Show(this, exception.Message, "Arkive material editor",
                 MessageBoxButton.OK, MessageBoxImage.Error);
         }
         finally
@@ -330,7 +330,7 @@ public partial class MainWindow : Window
                                            NotSupportedException or ArgumentException or JsonException)
         {
             Log($"Material native candidate refused: edit={_currentMaterialEdit.DocumentPath}, error={exception}");
-            MessageBox.Show(this, exception.Message, "Arkive material candidate",
+            ArkiveDialog.Show(this, exception.Message, "Arkive material candidate",
                 MessageBoxButton.OK, MessageBoxImage.Error);
         }
         finally { UpdateMaterialActionState(); }
@@ -345,7 +345,7 @@ public partial class MainWindow : Window
     private async void MaterialDeleteProjectButton_Click(object sender, RoutedEventArgs e)
     {
         if (_currentMaterialEdit is not { } edit) return;
-        if (MessageBox.Show(this,
+        if (ArkiveDialog.Show(this,
                 $"Delete material project '{edit.Document.DisplayName}'?\n\nThe clean game package and prior package builds are retained.",
                 "Delete material project", MessageBoxButton.YesNo, MessageBoxImage.Warning) != MessageBoxResult.Yes) return;
         try
@@ -361,7 +361,7 @@ public partial class MainWindow : Window
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
         {
             Log($"Material project deletion failed: edit={edit.DocumentPath}, error={exception}");
-            MessageBox.Show(this, exception.Message, "Delete material project",
+            ArkiveDialog.Show(this, exception.Message, "Delete material project",
                 MessageBoxButton.OK, MessageBoxImage.Error);
         }
     }

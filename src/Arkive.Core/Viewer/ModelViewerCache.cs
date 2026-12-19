@@ -81,11 +81,8 @@ public sealed class ModelViewerCache
             if (IsWorkFolder(directory.Name) ||
                 directory.Parent?.FullName == root.FullName && !File.Exists(Path.Combine(directory.FullName, ReadyMarker)))
             {
-                // A running export keeps writing files somewhere inside its folder.
-                var files = directory.EnumerateFiles("*", SearchOption.AllDirectories).ToArray();
-                var touched = files.Select(file => file.LastWriteTimeUtc).Append(directory.LastWriteTimeUtc).Max();
-                if (DateTime.UtcNow - touched > LeftoverAge && TryDelete(directory))
-                    freed += files.Sum(file => file.Length);
+                if (DateTime.UtcNow - directory.LastWriteTimeUtc > LeftoverAge)
+                    freed += RemoveLeftover(directory);
                 continue;
             }
             entries.Add((directory, Size(directory)));
@@ -134,6 +131,21 @@ public sealed class ModelViewerCache
         catch (UnauthorizedAccessException) { return false; }
     }
 
-    private static long Size(DirectoryInfo directory) =>
-        directory.EnumerateFiles("*", SearchOption.AllDirectories).Sum(file => file.Length);
+    private static long RemoveLeftover(DirectoryInfo directory)
+    {
+        try
+        {
+            var files = directory.EnumerateFiles("*", SearchOption.AllDirectories).ToArray();
+            if (files.Any(file => DateTime.UtcNow - file.LastWriteTimeUtc <= LeftoverAge)) return 0;
+            var size = files.Sum(file => file.Length);
+            return TryDelete(directory) ? size : 0;
+        }
+        catch (IOException) { return 0; }
+    }
+
+    private static long Size(DirectoryInfo directory)
+    {
+        try { return directory.EnumerateFiles("*", SearchOption.AllDirectories).Sum(file => file.Length); }
+        catch (IOException) { return 0; }
+    }
 }

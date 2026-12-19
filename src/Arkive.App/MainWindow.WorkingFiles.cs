@@ -60,7 +60,7 @@ public partial class MainWindow
             Log($"Working-file cleanup report written: {report}.");
             var lines = string.Join("\n", plan.Categories.Select(category =>
                 $"  • {category.Name}: {category.Count:N0} ({FormatByteSize(category.Bytes)})"));
-            if (MessageBox.Show(this,
+            if (ArkiveDialog.Show(this,
                     $"Delete {plan.Count:N0} item(s) that nothing uses, freeing {FormatByteSize(plan.Bytes)}?\n\n{lines}\n\n" +
                     "These are package builds a newer build has replaced, builds of packages no enabled mod uses, copies of " +
                     "meshes and images that finished builds no longer read, working files and unpacked mod files that no " +

@@ -290,7 +290,7 @@ public sealed class SkeletalMeshDeformationDependencyService
         return true;
     }
 
-    private static bool TryReadMorphSetProperties(
+    internal static bool TryReadMorphSetProperties(
         ReadOnlySpan<byte> bytes,
         IReadOnlyList<UnrealNameEntry> names,
         out int? baseReference,
@@ -381,7 +381,7 @@ public sealed class SkeletalMeshDeformationDependencyService
         return references;
     }
 
-    private static int FindNoneTerminator(ReadOnlySpan<byte> bytes, IReadOnlyList<UnrealNameEntry> names)
+    internal static int FindNoneTerminator(ReadOnlySpan<byte> bytes, IReadOnlyList<UnrealNameEntry> names)
     {
         for (var offset = 0; offset <= Math.Min(64 * 1024, bytes.Length - 8); offset += 4)
         {

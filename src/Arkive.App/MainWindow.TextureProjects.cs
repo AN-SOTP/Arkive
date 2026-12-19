@@ -161,7 +161,7 @@ public partial class MainWindow : Window
         {
             StatusText.Text = "Arkive could not start the guided texture mod.";
             Log($"Guided texture mod start failed: object={selection.ObjectName}, error={exception}");
-            MessageBox.Show(this, exception.Message, "Arkive texture mod", MessageBoxButton.OK, MessageBoxImage.Error);
+            ArkiveDialog.Show(this, exception.Message, "Arkive texture mod", MessageBoxButton.OK, MessageBoxImage.Error);
         }
         finally
         {

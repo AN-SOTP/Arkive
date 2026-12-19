@@ -81,7 +81,7 @@ public partial class MainWindow : Window
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or ArgumentException)
         {
             Log($"Guided package metadata save failed: package={package.Entry.ManifestPath}, error={exception}");
-            MessageBox.Show(this, exception.Message, "Save mod details", MessageBoxButton.OK, MessageBoxImage.Error);
+            ArkiveDialog.Show(this, exception.Message, "Save mod details", MessageBoxButton.OK, MessageBoxImage.Error);
         }
     }
 
@@ -102,7 +102,7 @@ public partial class MainWindow : Window
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
         {
             Log($"Guided package favourite update failed: package={package.Entry.ManifestPath}, error={exception}");
-            MessageBox.Show(this, exception.Message, "Favourite modified UPK", MessageBoxButton.OK, MessageBoxImage.Error);
+            ArkiveDialog.Show(this, exception.Message, "Favourite modified UPK", MessageBoxButton.OK, MessageBoxImage.Error);
         }
     }
 
@@ -121,7 +121,7 @@ public partial class MainWindow : Window
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
         {
             Log($"Guided texture favourite update failed: project={asset.Entry.ManifestPath}, error={exception}");
-            MessageBox.Show(this, exception.Message, "Favourite texture", MessageBoxButton.OK, MessageBoxImage.Error);
+            ArkiveDialog.Show(this, exception.Message, "Favourite texture", MessageBoxButton.OK, MessageBoxImage.Error);
         }
     }
 
@@ -143,7 +143,7 @@ public partial class MainWindow : Window
             exception is IOException or UnauthorizedAccessException or NotSupportedException or ArgumentException)
         {
             Log($"Guided texture comparison failed: project={asset.Entry.ManifestPath}, error={exception}");
-            MessageBox.Show(this, exception.Message, "Compare texture edit", MessageBoxButton.OK, MessageBoxImage.Error);
+            ArkiveDialog.Show(this, exception.Message, "Compare texture edit", MessageBoxButton.OK, MessageBoxImage.Error);
         }
     }
 
@@ -181,7 +181,7 @@ public partial class MainWindow : Window
             package.Entry.Manifest.SourcePackagePath);
         if (blockingMod is not null)
         {
-            MessageBox.Show(
+            ArkiveDialog.Show(
                 this,
                 $"Restore '{blockingMod}' before creating a numbered face map. " +
                 "The mapping set must start from the clean source UPK.",
@@ -191,7 +191,7 @@ public partial class MainWindow : Window
             return;
         }
 
-        var decision = MessageBox.Show(
+        var decision = ArkiveDialog.Show(
             this,
             $"Arkive will find every numbered diffuse face Texture2D for {prefix} in this UPK and place its " +
             "two-digit suffix prominently over the face. Existing editable images will be backed up, " +
@@ -255,7 +255,7 @@ public partial class MainWindow : Window
                 $"Guided numbered face-map creation completed: mappingId={result.Manifest.MappingId}, " +
                 $"assets={result.Manifest.CandidateCount}, manifest={result.ManifestPath}, " +
                 $"backupDirectory={Path.Combine(result.SessionDirectory, "previous-edits")}.");
-            MessageBox.Show(
+            ArkiveDialog.Show(
                 this,
                 $"Created {result.Manifest.CandidateCount:N0} numbered face textures and checked all of them.\n\n" +
                 "Next: choose Rebuild checked assets, install the resulting mod, and note the number " +
@@ -274,7 +274,7 @@ public partial class MainWindow : Window
             Log(
                 $"Guided numbered face-map creation failed: package={package.Entry.Manifest.SourcePackagePath}, " +
                 $"prefix={prefix}, error={exception}");
-            MessageBox.Show(
+            ArkiveDialog.Show(
                 this, exception.Message, "Arkive face mapping",
                 MessageBoxButton.OK, MessageBoxImage.Error);
         }
@@ -327,7 +327,7 @@ public partial class MainWindow : Window
                 System.ComponentModel.Win32Exception or ArgumentException)
         {
             Log($"Guided source package viewer failed: package={package.Entry.ManifestPath}, error={exception}");
-            MessageBox.Show(this, exception.Message, "Inspect source UPK", MessageBoxButton.OK, MessageBoxImage.Error);
+            ArkiveDialog.Show(this, exception.Message, "Inspect source UPK", MessageBoxButton.OK, MessageBoxImage.Error);
         }
     }
 
@@ -366,7 +366,7 @@ public partial class MainWindow : Window
                 ArgumentException or System.ComponentModel.Win32Exception)
         {
             Log($"Guided selected texture viewer failed: project={asset.Entry.ManifestPath}, error={exception}");
-            MessageBox.Show(this, exception.Message, "Inspect selected texture", MessageBoxButton.OK, MessageBoxImage.Error);
+            ArkiveDialog.Show(this, exception.Message, "Inspect selected texture", MessageBoxButton.OK, MessageBoxImage.Error);
         }
         finally
         {
@@ -406,7 +406,7 @@ public partial class MainWindow : Window
                 ArgumentException or System.ComponentModel.Win32Exception)
         {
             Log($"Guided selected material viewer failed: project={material.Entry.DocumentPath}, error={exception}");
-            MessageBox.Show(this, exception.Message, "Inspect selected material",
+            ArkiveDialog.Show(this, exception.Message, "Inspect selected material",
                 MessageBoxButton.OK, MessageBoxImage.Error);
         }
         finally
@@ -637,7 +637,7 @@ public partial class MainWindow : Window
             Log(
                 $"Guided texture-on-model preview failed: project={asset.Entry.ManifestPath}, " +
                 $"model={model.Match.SourcePath}:{model.Match.ObjectName}, session={sessionRoot}, error={exception}");
-            MessageBox.Show(this, exception.Message, "Preview texture on model", MessageBoxButton.OK, MessageBoxImage.Error);
+            ArkiveDialog.Show(this, exception.Message, "Preview texture on model", MessageBoxButton.OK, MessageBoxImage.Error);
         }
         finally
         {
@@ -739,7 +739,7 @@ public partial class MainWindow : Window
     {
         if (_guidedTextureModInProgress ||
             GuidedTextureModsGrid.SelectedItem is not GuidedTextureModRow asset) return;
-        if (MessageBox.Show(
+        if (ArkiveDialog.Show(
                 this,
                 $"Reset '{asset.ObjectName}' to Arkive's untouched exported image?\n\n" +
                 "This changes only the editable project. Rebuild the UPK afterward to apply the reset.",
@@ -778,7 +778,7 @@ public partial class MainWindow : Window
             exception is IOException or UnauthorizedAccessException or NotSupportedException or ArgumentException)
         {
             Log($"Guided editable texture reset failed: project={asset.Entry.ManifestPath}, error={exception}");
-            MessageBox.Show(this, exception.Message, "Reset editable texture", MessageBoxButton.OK, MessageBoxImage.Error);
+            ArkiveDialog.Show(this, exception.Message, "Reset editable texture", MessageBoxButton.OK, MessageBoxImage.Error);
         }
         finally
         {
@@ -809,7 +809,7 @@ public partial class MainWindow : Window
         var owned = rows.Where(row => row.OwnerModName is not null).ToArray();
         if (owned.Length > 0)
         {
-            MessageBox.Show(this,
+            ArkiveDialog.Show(this,
                 "These texture projects belong to .arkive mods and cannot be deleted here:\n\n" +
                 string.Join("\n", owned.Take(12).Select(row => $"  • {row.ObjectName} — {row.OwnerModName}")) +
                 "\n\nRemove the asset from its mod (Mod library > Assets) or remove the mod instead.",
@@ -836,7 +836,7 @@ public partial class MainWindow : Window
                      inspection.State is ModInstallationState.Installed or
                          ModInstallationState.Prepared or ModInstallationState.Conflict))
                 {
-                    MessageBox.Show(
+                    ArkiveDialog.Show(
                         this,
                         "Restore the original game package before deleting this project. Arkive will not remove the project or its restore information while its mod may still be installed.",
                         "Restore before deleting",
@@ -860,7 +860,7 @@ public partial class MainWindow : Window
                 Log(
                     $"Guided project deletion install-state preflight failed: " +
                     $"projects={rows.Length}, package={package.Entry.ManifestPath}, error={exception}");
-                MessageBox.Show(
+                ArkiveDialog.Show(
                     this,
                     "Arkive could not prove that this mod is safely uninstalled, so the project was not deleted. " +
                     "Review Diagnostics or restore the original package first.\n\n" + exception.Message,
@@ -874,7 +874,7 @@ public partial class MainWindow : Window
         var names = string.Join("\n", rows.Take(10).Select(row => $"  • {row.ObjectName}"));
         if (rows.Length > 10) names += $"\n  • …and {rows.Length - 10:N0} more";
         var revisionCount = rows.Sum(row => row.RevisionCount);
-        var confirmation = MessageBox.Show(
+        var confirmation = ArkiveDialog.Show(
             this,
             $"Delete {rows.Length:N0} selected texture project(s) from Modified UPKs?\n\n" +
             $"{names}\n\n" +
@@ -915,7 +915,7 @@ public partial class MainWindow : Window
         {
             StatusText.Text = "The texture-mod project could not be deleted.";
             Log($"Guided multi-project deletion failed: projects={rows.Length}, error={exception}");
-            MessageBox.Show(this, exception.Message, "Delete texture-mod projects", MessageBoxButton.OK, MessageBoxImage.Error);
+            ArkiveDialog.Show(this, exception.Message, "Delete texture-mod projects", MessageBoxButton.OK, MessageBoxImage.Error);
         }
         finally
         {
@@ -941,20 +941,20 @@ public partial class MainWindow : Window
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or System.Text.Json.JsonException)
         {
             Log($"Guided old-build cleanup could not be planned: package={package.Entry.ManifestPath}, error={exception}");
-            MessageBox.Show(this, exception.Message, "Clean old builds", MessageBoxButton.OK, MessageBoxImage.Error);
+            ArkiveDialog.Show(this, exception.Message, "Clean old builds", MessageBoxButton.OK, MessageBoxImage.Error);
             return;
         }
         foreach (var kept in plan.Kept)
             Log($"Guided old-build cleanup kept revision: packageId={packageId}, revision={kept.RevisionId}, reason={kept.Reason}.");
         if (plan.Items.Count == 0)
         {
-            MessageBox.Show(this, "No old build can be safely removed. Arkive retained the latest build and every revision with active or uncertain restore state.", "Clean old builds", MessageBoxButton.OK, MessageBoxImage.Information);
+            ArkiveDialog.Show(this, "No old build can be safely removed. Arkive retained the latest build and every revision with active or uncertain restore state.", "Clean old builds", MessageBoxButton.OK, MessageBoxImage.Information);
             return;
         }
         var report = cleanup.WriteReport(new ArkiveStorageCleanupPlan(plan, new ArkiveWorkingFileCleanupPlan([]), TimeSpan.Zero),
             $"Clean old builds for {package.DisplayName}", dryRun: false);
         var bytes = plan.Bytes;
-        if (MessageBox.Show(
+        if (ArkiveDialog.Show(
                 this,
                 $"Remove {plan.Items.Count:N0} superseded build(s) ({FormatBytes(bytes)})?\n\n" +
                 "The latest build, installed revisions, restore data, editable textures, and game backups are retained.\n\n" +
@@ -976,7 +976,7 @@ public partial class MainWindow : Window
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or ArgumentException or System.Text.Json.JsonException)
         {
             Log($"Guided old-build cleanup failed: package={package.Entry.ManifestPath}, error={exception}");
-            MessageBox.Show(this, exception.Message, "Clean old builds", MessageBoxButton.OK, MessageBoxImage.Error);
+            ArkiveDialog.Show(this, exception.Message, "Clean old builds", MessageBoxButton.OK, MessageBoxImage.Error);
         }
     }
 
@@ -1000,7 +1000,7 @@ public partial class MainWindow : Window
             .ToArray();
         if (candidates.Length == 0) return (0, 0);
         var bytes = candidates.Sum(GetDirectorySizeSafe);
-        if (interactive && MessageBox.Show(
+        if (interactive && ArkiveDialog.Show(
                 this,
                 $"Remove {candidates.Length:N0} abandoned preview session(s) ({FormatBytes(bytes)})?\n\n" +
                 "Only disposable UModel shadows and temporary preview builds older than 15 minutes are affected.",
@@ -1103,7 +1103,7 @@ public partial class MainWindow : Window
             .OfType<string>().Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
         if (owningMods.Length > 0)
         {
-            MessageBox.Show(this,
+            ArkiveDialog.Show(this,
                 "This UPK contains assets that belong to .arkive mods:\n\n" +
                 string.Join("\n", owningMods.Select(name => $"  • {name}")) +
                 "\n\nRemove those mods in Mod library first. Deleting the package project would remove their working copies.",
@@ -1123,7 +1123,7 @@ public partial class MainWindow : Window
                 revisionInspections.Add((revision, inspection));
                 if (HasActiveDeployment(inspection))
                 {
-                    MessageBox.Show(
+                    ArkiveDialog.Show(
                         this,
                         $"Revision {revision.RevisionId} of this Package Project is still installed, even though its newest build is not.\n\n" +
                         "Select Restore original to recover its verified source package, then delete the modified UPK. " +
@@ -1141,7 +1141,7 @@ public partial class MainWindow : Window
             {
                 Log($"Guided package deletion install-state preflight failed: " +
                     $"package={package.Entry.ManifestPath}, revision={revision.RevisionId}, error={exception}");
-                MessageBox.Show(
+                ArkiveDialog.Show(
                     this,
                     "Arkive could not prove that this modified UPK is safely uninstalled, so nothing was deleted.\n\n" +
                     exception.Message,
@@ -1173,7 +1173,7 @@ public partial class MainWindow : Window
             if (lineageRootProof.Inspection is null)
             {
                 var conflict = unresolved[0];
-                MessageBox.Show(
+                ArkiveDialog.Show(
                     this,
                     $"Revision {conflict.Revision.RevisionId} has an unresolved game-package identity conflict. " +
                     "Arkive cannot safely delete its restore evidence until the package is repaired or restored.",
@@ -1212,7 +1212,7 @@ public partial class MainWindow : Window
                     (inspection.CanRestore || inspection.State is ModInstallationState.Installed or
                          ModInstallationState.Prepared or ModInstallationState.Conflict))
                 {
-                    MessageBox.Show(this,
+                    ArkiveDialog.Show(this,
                         $"Restore the standalone mesh bundle for {mesh.ObjectName} before deleting this package project.",
                         "Restore before deleting", MessageBoxButton.OK, MessageBoxImage.Information);
                     return;
@@ -1223,7 +1223,7 @@ public partial class MainWindow : Window
                     ArgumentException)
             {
                 Log($"Guided package mesh deletion preflight failed: edit={mesh.Entry.ManifestPath}, error={exception}");
-                MessageBox.Show(this,
+                ArkiveDialog.Show(this,
                     "Arkive could not prove that a legacy mesh bundle is safely uninstalled, so nothing was deleted.\n\n" +
                     exception.Message,
                     "Deletion safety check failed", MessageBoxButton.OK, MessageBoxImage.Warning);
@@ -1231,7 +1231,7 @@ public partial class MainWindow : Window
             }
         }
 
-        var confirmation = MessageBox.Show(
+        var confirmation = ArkiveDialog.Show(
             this,
             $"Permanently delete the modified-UPK project '{package.PackageAlias}'?\n\n" +
             $"This deletes all {package.Assets.Count:N0} contained texture project(s), " +
@@ -1298,7 +1298,7 @@ public partial class MainWindow : Window
         {
             StatusText.Text = "The modified-UPK project could not be deleted.";
             Log($"Guided package deletion failed: package={package.Entry.ManifestPath}, error={exception}");
-            MessageBox.Show(this, exception.Message, "Delete modified UPK", MessageBoxButton.OK, MessageBoxImage.Error);
+            ArkiveDialog.Show(this, exception.Message, "Delete modified UPK", MessageBoxButton.OK, MessageBoxImage.Error);
         }
         finally
         {

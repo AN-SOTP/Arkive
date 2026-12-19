@@ -24,7 +24,7 @@ namespace Arkive.Core.Viewer;
 /// </summary>
 public sealed class ModelViewerSceneService
 {
-    public const int CurrentSchemaVersion = 20;
+    public const int CurrentSchemaVersion = 21;
     public const string UmodelFolder = "umodel";
     public const string ModelFile = "model.glb";
     public const string PropertiesFile = "properties.txt";
@@ -91,8 +91,9 @@ public sealed class ModelViewerSceneService
     {
         ArgumentNullException.ThrowIfNull(request);
         var key = ModelViewerCache.Key(request.PackagePath, request.ExportIndex, request.ObjectName, CurrentSchemaVersion, request.PackageSearchRoot);
-        if (request.LookMaterials is { Count: > 0 } overrides)
+        if (request.LookMaterials is { Count: > 0 } || request.LookTextures.Count > 0)
         {
+            var overrides = (request.LookMaterials ?? []).Concat(request.LookTextures);
             var slots = string.Join('|', overrides.Select(m => ModelViewerCache.Key(m.PackagePath, m.ExportIndex, m.ObjectName, CurrentSchemaVersion)));
             key += "-" + Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(slots)))[..16];
         }
@@ -253,6 +254,14 @@ public sealed class ModelViewerSceneService
                 objectPackages[m.ObjectName] = Path.GetFileName(m.PackagePath);
             }
         }
+        foreach (var texture in request.LookTextures)
+        {
+            var entry = new UmodelAssetEntry(texture.ExportIndex, texture.SerialOffset, texture.SerialSize, texture.ClassName, texture.ObjectName);
+            var (extra, failure) = await Tolerate(_bridge.ExportForViewerAsync(texture.PackagePath, entry, exportRoot,
+                request.PackageSearchRoot, cancellationToken)).ConfigureAwait(false);
+            if (extra is null) diagnostics.Add($"Look texture {texture.ObjectName}: {failure}");
+            else objectPackages[texture.ObjectName] = Path.GetFileName(texture.PackagePath);
+        }
         var textures = IndexTextures(directory, exportRoot);
         var materials = MaterialInstanceDescriptionReader.ReadExportFolder(exportRoot);
         Stage("materials");
@@ -380,7 +389,7 @@ public sealed class ModelViewerSceneService
         CancellationToken cancellationToken)
     {
         var scene = original.Scene;
-        var editsRoot = Path.Combine(original.Directory, "edits");
+        var editsRoot = Path.Combine(original.Directory, edits.IsStudio ? "studio-edits" : "edits");
         var stamp = $"{DateTime.UtcNow:yyyyMMddHHmmssfff}-{Guid.NewGuid():N}"[..26];
         var folder = Path.Combine(editsRoot, stamp);
         Directory.CreateDirectory(folder);
@@ -431,7 +440,8 @@ public sealed class ModelViewerSceneService
             foreach (var material in changed)
             {
                 var edit = edits.Materials[material.Name];
-                var description = FindMaterial(descriptions, material.Reference ?? material.Name)
+                var description = (request.LookMaterials is null ? null : FindMaterial(descriptions, material.Name))
+                    ?? FindMaterial(descriptions, material.Reference ?? material.Name)
                     ?? MaterialInstanceDescriptionReader.Resolve(material.Reference ?? material.Name,
                         new Dictionary<string, (string, UmodelPropertyNode)>());
                 var textureParameters = new Dictionary<string, string>(description.Textures, StringComparer.OrdinalIgnoreCase);
@@ -492,6 +502,30 @@ public sealed class ModelViewerSceneService
                                                   or ArgumentOutOfRangeException or InvalidOperationException)
             {
                 problems.Add($"Mesh: {exception.Message}");
+            }
+        }
+
+        if (edits.FaceShape is { } shape)
+        {
+            if (geometrySource != "arkive-native" || modelUrl != ModelFile)
+                problems.Add("Custom or fallback mesh: skipping face morphs to preserve vertex order.");
+            else
+            {
+                try
+                {
+                    var bytes = await File.ReadAllBytesAsync(Path.Combine(original.Directory, ModelFile), cancellationToken)
+                        .ConfigureAwait(false);
+                    var face = StudioFace.Apply(bytes, request, shape, _catalogReader.Read(request.PackagePath),
+                        _protectionProvider, applied, problems, cancellationToken);
+                    var target = Path.Combine(folder, ModelFile);
+                    await File.WriteAllBytesAsync(target, face, cancellationToken).ConfigureAwait(false);
+                    modelUrl = Relative(original.Directory, target);
+                    lods = scene.Lods.Take(1).ToArray();
+                }
+                catch (Exception ex) when (ex is IOException or InvalidDataException or JsonException or ArgumentException or InvalidOperationException)
+                {
+                    problems.Add($"Using the original face shape: {ex.Message}");
+                }
             }
         }
 

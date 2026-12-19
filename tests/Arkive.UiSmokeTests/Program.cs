@@ -33,6 +33,8 @@ internal static class Program
             {
                 if (args is ["--public-screenshots", var destination])
                     await PublicScreenshotCapture.RunAsync(root, destination);
+                else if (args is ["--studio", var indexPath, var metadataPath])
+                    await StudioChecks.VerifyAsync(CreateWindow(root), indexPath, metadataPath);
                 else if (args is ["--particles", ..])
                     await ParticlePreviewChecks.VerifyAsync(root, args);
                 else if (args is ["--zone-viewer", ..])
@@ -43,10 +45,20 @@ internal static class Program
                     await ExtractionWindowChecks.VerifyAsync(root);
                 else if (args is ["--music", ..])
                     await MusicChecks.VerifyAsync(root, args.ElementAtOrDefault(1));
+                else if (args is ["--buff-priorities", ..])
+                {
+                    app.Resources.MergedDictionaries.Add(new ResourceDictionary
+                    { Source = new Uri("pack://application:,,,/Arkive.App;component/Themes/Dark.xaml") });
+                    BuffPriorityChecks.Verify(root, args.ElementAtOrDefault(1), args.ElementAtOrDefault(2));
+                }
                 else if (args is ["--sounds", ..])
                     await SoundFavouriteChecks.VerifyAsync(root, args.ElementAtOrDefault(1));
                 else if (args is ["--fonts", ..])
                     await FontChecks.VerifyAsync(root, args.ElementAtOrDefault(1));
+                else if (args is ["--tooltips", ..])
+                    await ToolTipChecks.VerifyAsync(root, args.ElementAtOrDefault(1));
+                else if (args is ["--dialogs", ..])
+                    await DialogChecks.VerifyAsync(args.ElementAtOrDefault(1));
                 else
                     await RunAsync(root, args.FirstOrDefault());
                 UnexpectedErrorChecks.ThrowIfAny();
@@ -109,8 +121,8 @@ internal static class Program
         WorkspaceChecks.Open(window, "Mods");
         window.UpdateLayout();
         Check(tabs.Items.OfType<TabItem>().Where(tab => tab.Visibility == Visibility.Visible)
-                .Select(tab => tab.Header.ToString()).SequenceEqual(["Asset Library", "Create Mod", "Edit Mods", "Simple Upscale", "Outfit Swap", "Sounds", "Login Screen", "Fonts", "Language", "Tweaks", "Boss Attacks", "Mods", "Music"]),
-            "The main navigation should expose Asset library, Create mod, Edit mods, Simple upscale, Outfit swap, Sounds, Login screen, Fonts, Language, Tweaks, Boss attacks, Mods and Music.");
+                .Select(tab => tab.Header.ToString()).SequenceEqual(["Asset Library", "Create Mod", "Edit Mods", "Simple Upscale", "Character Studio", "Outfit Swap", "Sounds", "Login Screen", "Fonts", "Language", "Tweaks", "Boss Attacks", "Mods", "Music"]),
+            "The main navigation should expose Asset library, Create mod, Edit mods, Simple upscale, Character Studio, Outfit swap, Sounds, Login screen, Fonts, Language, Tweaks, Boss attacks, Mods and Music.");
         Check(tabs.SelectedItem == Control<TabItem>(window, "ModifiedUpksTab"), "Mods was not the initial destination.");
         var kinds = Control<ComboBox>(window, "WorkshopKindComboBox").Items.OfType<ComboBoxItem>()
             .Select(item => $"{item.Content}={item.Tag}").ToArray();
@@ -153,7 +165,13 @@ internal static class Program
         Check(!Control<Button>(window, "TweaksRemoveAllButton").IsEnabled, "The Tweaks tab offers Remove All Tweaks with nothing installed.");
         Check(Control<Button>(window, "TweaksFasterLaunchButton").Content as string == "Install Faster Launch",
             "The Tweaks tab does not offer Faster Launch on its own.");
-        Console.WriteLine($"PASS: the Tweaks tab lists {tweakRows.Length} tweaks with Install All and Remove All, and Faster Launch on its own");
+        Check(Control<Button>(window, "AudioLimitsInstall") is { Visibility: Visibility.Visible, Content: "Install Audio Limits" } &&
+              Control<Button>(window, "AudioLimitsRemove").Visibility == Visibility.Collapsed,
+            "The Tweaks tab should offer Audio Limits separately and hide removal on a fresh install.");
+        Console.WriteLine($"PASS: the Tweaks tab lists {tweakRows.Length} interface tweaks, with Faster Launch and Audio Limits separate");
+        Check(tweakRows.Single(row => row.BuffPickerVisibility == Visibility.Visible).Tweak.Id == "buffstack",
+            "Choose buffs should appear only on Buff Icon Stacking.");
+        BuffPriorityChecks.Verify(root, null, null);
         tabs.SelectedItem = Control<TabItem>(window, "ModifiedUpksTab");
         Console.WriteLine("PASS: asset discovery, creation, editing, and deployment have separate main tabs");
         tabs.SelectedItem = Control<TabItem>(window, "LibraryTab");
@@ -295,6 +313,7 @@ internal static class Program
         window.Close();
         await UntilAsync(() => !window.IsVisible);
         await ReadyCheckedChecks.VerifyAsync(root, CreateWindow, screenshotDirectory);
+        await ToolTipChecks.VerifyAsync(Path.Combine(root, "tooltips"), screenshotDirectory);
     }
 
     private static void CreateLibraryFixture(string root)

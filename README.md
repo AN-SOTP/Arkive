@@ -141,6 +141,9 @@ https://github.com/user-attachments/assets/81b639c8-ce7a-41b1-869f-009deb6645c7
 
 - [Install and first run](#user-content-install-and-first-run)
 - [GUI workflow](#user-content-gui-workflow)
+  - [Character Studio and presets](#user-content-character-studio)
+  - [Simple Upscale](#user-content-simple-upscale)
+  - [Tweaks, Audio Limits and buff priorities](#user-content-tweaks)
   - [Music](#user-content-music)
   - [Sounds](#user-content-sounds)
   - [3D viewers and Direct3D 11](#user-content-3d-viewers-and-direct3d-11)
@@ -220,9 +223,9 @@ Press **Ctrl+K** to find a tool, mod or asset from any workspace. Use the pictur
 | Workspace | Start here to… |
 | --- | --- |
 | **Mods** | Import and enable mods, resolve conflicts, preview changes or restore the game. |
-| **Workshop** | Create and edit mods, adjust proportions, swap outfits or work with materials and meshes. |
-| **Explore** | Search assets, characters and NPCs, inspect boss attacks or browse sounds. |
-| **Customise** | Change the login screen, fonts or language and manage interface tweaks. |
+| **Workshop** | Create and edit mods, combine outfits and presets in [Character Studio](#user-content-character-studio), adjust proportions or swap outfits. |
+| **Explore** | Search assets, characters and NPCs, inspect boss attacks or browse sounds and music. |
+| **Customise** | Change the login screen, fonts or language and manage [tweaks and audio limits](#user-content-tweaks). |
 | **Tools** | Check index status, review game updates, run diagnostics or manage package projects. |
 
 <details>
@@ -279,11 +282,35 @@ Ctrl-click toggles rows, Shift-click selects a range and Ctrl+A selects every ro
 </details>
 
 <details>
+<summary><strong>Character Studio (preview)</strong></summary>
+
+<a name="character-studio" id="user-content-character-studio"></a>
+
+Use **Workshop → Character Studio** to see how an outfit, a character preset and several mods look together **before applying anything**. Set up the [asset index and game database](#user-content-install-and-first-run) first. You can start without a preset or a free in-game preset slot.
+
+1. Choose a class, search by outfit or asset name and double-click a chest piece or full outfit. Alternatively, choose **Open preset…** and select an extracted Western or Korean `.cus` file to preview the head first.
+2. Add compatible pieces. Headwear, eyewear and earrings have separate slots. A full outfit replaces both Chest and Legs. Turn off **Base hair** if a headwear item supplies its own hair.
+3. Switch from **Original** to **Enabled mods** to compare the combined result. Choose **This mod only** to isolate one mod, or **Working files** for included working copies of enabled, saved mods. **Refresh** reloads edits without resetting the camera.
+4. Open **Preview sources** to see which assets won by priority and which parts could not be resolved. A blocking tie shows the original asset. **Creator scene** tries one of three in-game backgrounds in D3D11 and falls back to studio lighting if unavailable.
+
+Opening a preset is temporary. Give it a name and choose **Save copy** to keep the original in Arkive’s local `character-presets` folder. **Remove saved copy** deletes only the library copy. **Clear preset** keeps your outfit.
+
+The preview combines the Western client’s base face morphs and facial rig with the preset’s sliders, skin and hair colours, eye settings and makeup. **Preview sources** lists the resolved meshes, morphs, rig controls and material overrides. A mod’s edited values take precedence. If a mod replaces the face mesh, Studio skips the preset morphs rather than risk applying them to unrelated vertices.
+
+This is an approximation: slider mapping, regional faces and hairstyles, cosmetics, lighting and gloss can differ from the game. Decal placement, two-tone hair and some class-specific controls aren’t reproduced. Unsupported controls keep their original values in the file.
+
+**Export Western…** creates a new `.cus` file outside the game’s Customizing folder with the USA region tag, preserving the remaining bytes. It does not install a preset or guarantee that the client will accept it. Older 210-byte appearance layouts are preview-only.
+
+</details>
+
+<details>
 <summary><strong>Simple Upscale</strong></summary>
 
-<a name="simple-upscale"></a>
+<a name="simple-upscale" id="user-content-simple-upscale"></a>
 
 **Workshop → Simple upscale** reshapes player bodies and outfits, and the NPCs Brelshaza, Echidna, Nineveh, Serca and Beatrice, without Blender. Search for an outfit piece and choose **Open in proportion editor** (tick **Open the whole outfit** for its other pieces too). Sliders cover the arms and neck, breasts or chest, waist and belly, hips and buttocks (including height), and legs; the model changes as you move them. **Save as mod** saves a new mod with each piece reshaped.
+
+For a skirt stored on a separate top, include the matching lower piece in the selection. Preview and export use the lower surface to keep close-fitting fabric outside the body as thigh depth changes. The correction respects the loose-clothing switch; it cannot predict every pose or in-game cloth movement.
 
 - Each area is found from the bones that move it, so tight clothing and the body under it change together and an outfit's pieces keep meeting at their seams. Every class of a base body shares its tuning.
 - **Loose clothing follows the body** and **Hair follows the body** (on by default) move skirts, capes, sashes and hair with the body so it does not grow through them.
@@ -581,11 +608,21 @@ Open **Explore → Sounds** (**Customise → Sounds** in 0.9.0) to play the game
 <details>
 <summary><strong>Tweaks</strong></summary>
 
-<a name="tweaks"></a>
+<a name="tweaks" id="user-content-tweaks"></a>
 
 **Customise → Tweaks** (Early Preview) changes the game's own interface code to add information, buttons and shortcuts. **Install All Tweaks** builds them into the game's interface files from clean copies and installs them like a mod; **Remove All Tweaks** puts those files back. **Faster Launch**, which skips the publisher logos and seizure warning, is installed on its own. Close Lost Ark before installing or removing.
 
+**Audio Limits** raises the maximum for system voice, UI, music, dialogue, ambient sounds, effects and jukebox to 140%. It leaves current volume levels, master volume, microphone and voice chat alone. It has its own controls here, separate from **Install All Tweaks**, **Remove All Tweaks** and the Mods list.
+
+1. Close Lost Ark. Switch back to English and disable and apply any Game Data mods before installing. Arkive checks the settings archive and mixer against the supported Western build (27436153) and refuses unrecognised files.
+2. Choose **Install Audio Limits**. Arkive backs up and verifies both changes. You can then reapply your language and compatible table mods. Mods editing the same slider limits are blocked.
+3. Use **Repair Audio Limits** if only one change is installed, or **Remove Audio Limits** to restore both. Keep the original backups in Arkive’s data folder. Arkive recognises the previous test installation without importing a mod.
+
 In game, press Esc and choose **Arkive Tweaks** at the bottom of the menu: tick a tweak to turn it on, untick it to turn it off, and change its options there. Keep Arkive running while you play so those choices are kept for next time.
+
+**Buff Icon Stacking** has a **Choose buffs…** button on its card in **Customise → Tweaks**. Search by name or ID, then add a buff, add all its variants or expand the ID count to pick specific ones. Keep support buffs alongside your choices or untick that option to show only your picks in the top row. **Save selection** keeps the choices even when the tweak is off. Only active buffs move, and the game's visible icon limit still applies.
+
+If you installed tweaks before the picker was added, close Lost Ark and use **Install All Tweaks** once. Enable **Buff Icon Stacking** in the game. Later edits to the list take effect within a few seconds. **Reset to support only** followed by **Save selection** restores the original layout.
 
 - **Information:** Combat Power on Tooltips (what an item would add to your Combat Power), Combat Power per Gold in the auction house and market, Market Price on Tooltips, Compare With Me (your gear beside an inspected player's), Bracelet Reroll Judge, Astrogem Processing Advisor, Lobby CP in the party finder, Title Icons Only (name tags show a title's icon without its text), Stagger Numbers on Skill Tooltips (estimated from log data), Loot Auction Fair Bid, Box Odds on Tooltips (work in progress), Slot Tweaks (item properties at a glance, including bracelet effects), Buff Icon Stacking, Additional Top Currencies and the Extended Escape Menu.
 - **Quicker steps:** Fast Advanced Honing, Fast Paradise, Auto-Dismiss Stone Faceting Results, Next Item Button, Chest Opening Tweaks, Market Tweaks, Exchange Max Button, Universal Storage Claim and Bracelet Dismantle by Stat (work in progress: puts bracelets with any of the stats you tick in the dismantle list; you press Dismantle).
@@ -601,7 +638,7 @@ Tweaks are newer and less tested than other mods: some read English text and onl
 
 <a name="3d-viewers-and-direct3d-11" id="user-content-3d-viewers-and-direct3d-11"></a>
 
-Arkive uses **D3D11** by default when available in the Asset Viewer, skill previews, Boss Attacks, the particle and proportion editors, Outfit Swap and the 3D map. The Windows desktop app still uses WebView2 for controls, scene setup, poses and displaying frames.
+Arkive uses **D3D11** by default when available in the Asset Viewer, Character Studio, skill previews, Boss Attacks, the particle and proportion editors, Outfit Swap and the 3D map. The Windows desktop app still uses WebView2 for controls, scene setup, poses and displaying frames. Character shading uses the game's material inputs for skin, hair and clothing where available. Reflections, highlights and lighting can still differ from the client.
 
 1. Open a mesh in **Explore → Asset library** and choose **Game shader** under **Colours**. This controls how materials are shaded. **D3D11** controls which renderer draws them.
 2. Open **Lighting** to compare the same model under different lights. The **Studio** preset is useful for judging edits without the map’s lighting. For a raid location, use **Explore → Boss attacks → 3D view → Arena** where available.
@@ -709,6 +746,8 @@ Add `--particles` to `rendering-inventory` to audit Lost Ark's custom particle m
 
 Use **Mods → Import**, drag `.arkive` files onto Arkive, or open one with Arkive. Arkive asks before importing, and new mods are turned on, but nothing reaches the game until you apply. Review, set priority, preview the plan, then confirm **Apply changes**.
 
+If a mod is already in your library, compare the existing and incoming versions before replacing it. The Apply dialog shows progress and verification results. Check the affected files and any remaining steps if verification fails.
+
 - Higher priority wins for the **same asset**. Edits to different assets in one package are combined into one package. Shared physics assets at equal priority use the most recently saved mod. Other equal-priority competing edits block Apply: change priority or use **Make this mod win**.
 - **Search Mods** filters the list by name, author or pack.
 - Ctrl- or Shift-click several mods to enable, disable, update or pack them together. Right-click a mod to rename it, change its author, update it or delete it.
@@ -725,7 +764,8 @@ Use **Mods → Import**, drag `.arkive` files onto Arkive, or open one with Arki
 There is no separate restore button for a mod: the **On** ticks say which mods should be in the game, and **Apply changes** makes the game match them.
 
 - **Restore one or more mods:** untick **On** and choose **Apply changes**. A package no enabled mod changes any more is put back from its verified backup; a package another mod still changes is rebuilt without the unticked ones. Until you apply, a disabled mod shows **Disabled · still in game until Apply**.
-- **Restore mod changes** puts back modded packages, item looks and table cells. Your ticks stay in place for the next **Apply changes**. Restore sounds, fonts, language, login screen and Faster Launch separately in their tabs.
+- Arkive can also modify and restore supported versions of `data3.lpk`. To restore it, disable the relevant mod and choose **Apply changes**.
+- **Restore mod changes** puts back modded packages, item looks and table cells. Your ticks stay in place for the next **Apply changes**. Restore sounds, fonts, language, login screen, Faster Launch and Audio Limits separately in their tabs.
 - **Apply changes** handles packages, tables and item looks in separate steps. If a step fails, earlier changes can remain in the game. Choose **Preview changes** to see what remains, then retry or use **Restore mod changes**.
 - **Delete mod** (a Mods button, or on right-click) deletes the chosen mods from the library. It refuses mods whose files are still in the game and names them: disable them, choose **Apply changes**, then delete.
 - **Game file changed outside Arkive** in the Status column means a file your mods target was changed by something else: another Arkive data folder, another tool or a game patch. Apply is held back so the changed bytes are never built on. If an older Arkive installed mods, choose **More actions → Restore from another Arkive folder…** and pick its data folder (the one holding its `backups` folder); each original is checked by its SHA-256, the replaced file is kept under `backups\replaced-outside-arkive`, and Lost Ark must be closed. Otherwise use Steam's Verify integrity of game files, or after a game patch see [Game updates and recovery](#user-content-game-updates-and-recovery).
@@ -989,7 +1029,7 @@ Enabled winners targeting one UPK are composed from a verified clean package, va
 
 <a name="game-updates-and-recovery" id="user-content-game-updates-and-recovery"></a>
 
-1. **Before updating/reinstalling Lost Ark**, choose **Restore mod changes** in the Mods tab while backups and receipts match. Your enabled mods stay ticked. Restore changes made in the other tabs separately.
+1. **Before updating/reinstalling Lost Ark**, follow [Restoring the original game files](#user-content-restoring-the-original-game-files) while backups and receipts match. Remove Audio Limits in **Customise → Tweaks** and restore changes made in the other tabs separately.
 2. Update the client, close its processes and choose **Check after game update** in the Mods tab. When Arkive starts after Steam has updated Lost Ark it offers this check itself, and names any fonts, language or login screen the update put back. The check changes no game file: it shows in the Apply Plan which mods are ready, and checks that Arkive can still read and change the updated game files.
 3. If the check finds mods whose assets the update changed, **Rebase mods** appears next to it. Rebasing sets those mods up against the updated game files, keeping each change only if it passes every native check, and moves working files the check proved unchanged onto the new files. Changed skeleton/layout/material contracts that fail need reauthoring. **Tools → Game update safety** keeps the per-package evidence.
 4. Choose **Apply changes**. The in-game names and the Asset Library index bring themselves up to date with the updated game the next time the Asset Library is opened. A newer Arkive is offered when Arkive starts, before anything loads; install it first if the game update needs it.

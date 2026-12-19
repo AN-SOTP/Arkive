@@ -212,7 +212,9 @@ public partial class MainWindow : Window
                 return await ArkiveModApplyService.DescribeAsync(
                     _arkiveModLibrary, library, snapshot, activeRevisions,
                     outsideChangedPackages: outsideNames,
-                    installedGameData: installedTables, installedLooks: installedLooks);
+                    installedGameData: installedTables, installedLooks: installedLooks,
+                    warningsInstalled: library.Mods.Any(m => m.Manifest.NightmareWarnings != null) &&
+                                       _arkiveModContext.WarningsFor(library)?.Installed() == true);
             });
             if (Superseded()) return;
             Lap("status");
@@ -549,7 +551,7 @@ public partial class MainWindow : Window
                                                 row.Status.GameData is { Overridden: > 0 } or { Tied: > 0 });
         ModLibrarySaveButton.IsEnabled = idle && hasRow && (row!.Status.ModifiedLocally || row.AuthoringPending);
         ModLibraryUpdateButton.IsEnabled = idle && hasRow;
-        ModLibraryGoToPackageButton.IsEnabled = idle && row is not null;
+        ModLibraryGoToPackageButton.IsEnabled = idle && row?.Entry.Manifest.Assets.Count > 0;
         ModLibraryRemoveButton.IsEnabled = idle && row is not null;
         ModLibraryRemoveButton.Content = chosen.Length > 1 ? $"Delete {chosen.Length:N0} mods" : "Delete";
         UpdateReleaseWorkingFilesItems(row, idle, chosen.Length);
@@ -581,7 +583,7 @@ public partial class MainWindow : Window
         catch (Exception exception) when (ArkiveModApplyService.IsOperational(exception))
         {
             Log($"Mod library operation failed: operation={title}, error={exception}");
-            MessageBox.Show(this, exception.Message, title, MessageBoxButton.OK, MessageBoxImage.Error);
+            ArkiveDialog.Show(this, exception.Message, title, MessageBoxButton.OK, MessageBoxImage.Error);
         }
         finally
         {
@@ -983,8 +985,7 @@ public partial class MainWindow : Window
                 (names.Length > 12 ? $"\n  …and {names.Length - 12:N0} more" : string.Empty)) +
             "\n\nNew mods are turned on. Nothing changes in the game until you choose Apply changes, " +
             "and you can turn them off or set priorities first.";
-        var yes = AnswerImportQuestion?.Invoke(question) ?? MessageBox.Show(this, question,
-            "Import .arkive", MessageBoxButton.YesNo, MessageBoxImage.Question, MessageBoxResult.Yes) == MessageBoxResult.Yes;
+        var yes = AnswerImportQuestion?.Invoke(question) ?? LibraryDialogs.Import(this, paths);
         if (!yes)
         {
             Log($"Mod import cancelled at the question: {string.Join(", ", paths)}.");
@@ -1006,9 +1007,7 @@ public partial class MainWindow : Window
                     }
                     catch (ArkiveModRefusalException refusal) when (refusal.Code == "LIB012")
                     {
-                        if (MessageBox.Show(this, $"{refusal.Message}\n\nReplace it with {Path.GetFileName(path)}?",
-                                "Import .arkive", MessageBoxButton.YesNo, MessageBoxImage.Warning,
-                                MessageBoxResult.No) != MessageBoxResult.Yes) continue;
+                        if (!LibraryDialogs.Replace(this, refusal.Message, path, refusal.ImportConflict)) continue;
                         result = await _arkiveModAuthoring.ImportAsync(path, replace: true);
                     }
                     imported.Add(result);
@@ -1024,7 +1023,7 @@ public partial class MainWindow : Window
             }
             lastImported = imported.LastOrDefault()?.Entry.ModId;
             if (failures.Count > 0)
-                MessageBox.Show(this,
+                ArkiveDialog.Show(this,
                     $"{failures.Count:N0} file(s) were not imported:\n\n{string.Join("\n", failures.Take(10))}",
                     "Import .arkive", MessageBoxButton.OK, MessageBoxImage.Warning);
             // An updated mod keeps whether it was on.
@@ -1046,9 +1045,7 @@ public partial class MainWindow : Window
         if (ModLibraryGrid.SelectedItem is not ModLibraryRow row) return;
         if (row.Status.ModifiedLocally || row.AuthoringPending)
         {
-            var answer = MessageBox.Show(this,
-                $"{row.DisplayName} has local changes that are not in its .arkive file yet. Save them before sharing?",
-                "Share mod", MessageBoxButton.YesNoCancel, MessageBoxImage.Question);
+            var answer = LibraryDialogs.Share(this, row.DisplayName, row.Entry.FileName);
             if (answer == MessageBoxResult.Cancel) return;
             if (answer == MessageBoxResult.Yes)
             {
@@ -1168,7 +1165,7 @@ public partial class MainWindow : Window
 
     private async void ModLibraryGoToPackageButton_Click(object sender, RoutedEventArgs e)
     {
-        if (ModLibraryGrid.SelectedItem is not ModLibraryRow row) return;
+        if (ModLibraryGrid.SelectedItem is not ModLibraryRow row || row.Entry.Manifest.Assets.Count == 0) return;
         await EnsurePackageWorkspaceAsync("package view opened");
         var physical = (ModLibraryAssetsGrid.SelectedItem as ModAssetRow)?.Status.Asset.Target.PhysicalPackageName ??
                        row.Entry.Manifest.Assets[0].Target.PhysicalPackageName;
@@ -1202,7 +1199,7 @@ public partial class MainWindow : Window
             });
             return;
         }
-        if (MessageBox.Show(this,
+        if (ArkiveDialog.Show(this,
                 $"Remove {assets.Length:N0} selected asset(s) from '{row.DisplayName}'?\n\nThe assets are removed from {row.FileName}. " +
                 "Their local working copies are kept as unchecked drafts in their package projects.",
                 "Remove assets from mod", MessageBoxButton.YesNo, MessageBoxImage.Question) != MessageBoxResult.Yes) return;
@@ -1246,7 +1243,7 @@ public partial class MainWindow : Window
             // Another refresh begun meanwhile may have left the rows from before the check.
             if (_rowsShowRememberedInstallStates || refreshes + 1 != _modListRefreshes || rows.Length == 0)
             {
-                MessageBox.Show(this, "Arkive is still checking which mods are in the game. Try again in a moment.",
+                ArkiveDialog.Show(this, "Arkive is still checking which mods are in the game. Try again in a moment.",
                     "Delete mod", MessageBoxButton.OK, MessageBoxImage.Information);
                 return;
             }
@@ -1256,7 +1253,7 @@ public partial class MainWindow : Window
         var inGame = rows.Where(row => row.HasActiveAssets).ToArray();
         if (inGame.Length > 0)
         {
-            MessageBox.Show(this,
+            ArkiveDialog.Show(this,
                 (inGame.Length == 1 ? "This mod is" : $"These {inGame.Length:N0} mods are") + " still in the game, so " +
                 (inGame.Length == 1 ? "it" : "they") + " can't be deleted yet:\n\n" + ModNameList(inGame) + "\n\n" +
                 "1. Disable " + (inGame.Length == 1 ? "it" : "them") + (inGame.All(row => !row.Enabled) ? " (already done)" : string.Empty) + ".\n" +
@@ -1265,20 +1262,8 @@ public partial class MainWindow : Window
                 "Delete mod", MessageBoxButton.OK, MessageBoxImage.Warning);
             return;
         }
-        var unsaved = rows.Where(row => row.Status.ModifiedLocally || row.AuthoringPending).ToArray();
-        var one = rows.Length == 1;
-        if (MessageBox.Show(this,
-                (one ? $"Delete '{rows[0].DisplayName}'?" : $"Delete these {rows.Length:N0} mods?\n\n" + ModNameList(rows)) + "\n\n" +
-                (one ? $"This deletes {rows[0].FilePath}." : "This deletes their .arkive files from the mods folder.") +
-                " Use Share / export first if you want to keep a copy.\n\n" +
-                (one ? "Its" : "Their") + " working files are deleted too: the edited textures, meshes, materials and effects " +
-                (one ? "it was" : "they were") + " made from, and " + (one ? "its" : "their") + " draft. Working files another " +
-                "mod or draft also uses are kept. Changes to them that were not saved into the mod are lost." +
-                (unsaved.Length == 0 ? string.Empty
-                    : "\n\n" + (one ? "This mod has" : unsaved.Length == rows.Length ? "These mods have" : "Some of these mods have") +
-                      " unsaved changes, which will be lost" + (one || unsaved.Length == rows.Length ? "." : ":\n" + ModNameList(unsaved))),
-                "Delete mod", MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.No) !=
-            MessageBoxResult.Yes) return;
+        if (!LibraryDialogs.Delete(this, rows.Select(row =>
+                (row.DisplayName, row.FilePath, row.Status.ModifiedLocally || row.AuthoringPending)).ToArray())) return;
         await RunModLibraryOperationAsync("Delete mod", async () =>
         {
             foreach (var row in rows)
@@ -1338,13 +1323,13 @@ public partial class MainWindow : Window
                       $"({string.Join(", ", plan.Unresolved.Select(change => change.PackageAlias))}). " +
                       "Choose the data folder of the Arkive that installed them, or use Steam's Verify integrity of game files.";
                 ModLibraryStatusText.Text = none;
-                MessageBox.Show(this, none, "Restore from another Arkive folder", MessageBoxButton.OK, MessageBoxImage.Information);
+                ArkiveDialog.Show(this, none, "Restore from another Arkive folder", MessageBoxButton.OK, MessageBoxImage.Information);
                 return;
             }
             var list = string.Join("\n", plan.Items.Select(item => $"  • {item.PackageAlias} ({item.PhysicalPackageName})"));
             var rest = plan.Unresolved.Count == 0 ? "" :
                 $"\n\n{plan.Unresolved.Count:N0} other changed file(s) have no original in that folder and are left as they are.";
-            if (MessageBox.Show(this,
+            if (ArkiveDialog.Show(this,
                     $"Restore {plan.Items.Count:N0} game file(s) to their originals from {plan.OtherDataFolder}?\n\n{list}{rest}\n\n" +
                     "Each original is checked by its SHA-256 first, and the files being replaced are kept in Arkive's backups folder. " +
                     "Lost Ark must be closed.",
@@ -1376,20 +1361,23 @@ public partial class MainWindow : Window
         try
         {
             await EnsurePackageWorkspaceAsync("restore all requested");
+            if (_arkiveModContext.WarningsFor(_arkiveModLibraryManifest) is { } warnings &&
+                await Task.Run(warnings.Installed))
+            {
+                ArkiveDialog.Show(this,
+                    "Disable the mod that changes data3.lpk and choose Apply changes first. Then use Restore mod changes for your other mods.",
+                    "Restore mod changes", MessageBoxButton.OK, MessageBoxImage.Information);
+                return;
+            }
             var tables = _arkiveModContext.GameDataFor(_arkiveModLibraryManifest);
             var tableCells = tables is null ? 0 : await Task.Run(() => tables.Archive.Current().Edits.Count);
             var looks = _arkiveModContext.LooksFor(_arkiveModLibraryManifest);
             var lookSlots = looks is null ? 0 : await Task.Run(() => looks.Archive.Current().Count);
-            var details = tableCells + lookSlots == 0 ? string.Empty :
-                $"\n\nRestore {lookSlots:N0} item look(s) and {tableCells:N0} table change(s) in separate steps. " +
-                "Language, fonts, sounds, login and launch settings stay unchanged.";
-            if (details.Length == 0 || _guidedPackageRows.Any(HasActiveGuidedDeployment))
+            if (tableCells + lookSlots == 0 || _guidedPackageRows.Any(HasActiveGuidedDeployment))
             {
-                if (!await RunGuidedQuickDeploymentAsync(restoreAll: true, details)) return;
+                if (!await RunGuidedQuickDeploymentAsync(restoreAll: true, lookSlots, tableCells)) return;
             }
-            else if (MessageBox.Show(this, "Restore mod changes? Close Lost Ark first." + details,
-                         "Restore mod changes", MessageBoxButton.YesNo, MessageBoxImage.Warning,
-                         MessageBoxResult.No) != MessageBoxResult.Yes) return;
+            else if (!LibraryDialogs.Restore(this, [], lookSlots, tableCells)) return;
 
             if (lookSlots > 0) await RestoreItemLooksAsync(looks!, lookSlots);
             if (tableCells > 0) await RestoreGameTablesAsync(tables!, tableCells);
@@ -1398,7 +1386,7 @@ public partial class MainWindow : Window
         catch (Exception exception) when (ArkiveModApplyService.IsOperational(exception))
         {
             Log($"Restore preflight failed: {exception}");
-            MessageBox.Show(this, exception.Message, "Restore mod changes", MessageBoxButton.OK, MessageBoxImage.Error);
+            ArkiveDialog.Show(this, exception.Message, "Restore mod changes", MessageBoxButton.OK, MessageBoxImage.Error);
         }
     }
 
@@ -1418,7 +1406,7 @@ public partial class MainWindow : Window
         catch (Exception exception) when (ArkiveModApplyService.IsOperational(exception))
         {
             Log($"Restoring the item looks failed: {exception}");
-            MessageBox.Show(this, exception.Message, "Restore item looks", MessageBoxButton.OK, MessageBoxImage.Error);
+            ArkiveDialog.Show(this, exception.Message, "Restore item looks", MessageBoxButton.OK, MessageBoxImage.Error);
         }
         finally
         {
@@ -1444,7 +1432,7 @@ public partial class MainWindow : Window
         catch (Exception exception) when (ArkiveModApplyService.IsOperational(exception))
         {
             Log($"Restoring the game tables failed: {exception}");
-            MessageBox.Show(this, exception.Message, "Restore game tables", MessageBoxButton.OK, MessageBoxImage.Error);
+            ArkiveDialog.Show(this, exception.Message, "Restore game tables", MessageBoxButton.OK, MessageBoxImage.Error);
         }
         finally
         {
@@ -1461,6 +1449,7 @@ public partial class MainWindow : Window
         _lastModApplyPlan = null;
         UpdateGuidedTextureModActionState();
         var changedGame = false;
+        var previewRemaining = false;
         try
         {
             ModLibraryStatusText.Text = "Checking enabled mods, priorities, and installed packages...";
@@ -1502,35 +1491,23 @@ public partial class MainWindow : Window
                 "Preview if this mod is enabled · nothing was applied. " + plan.Summary;
             if (!plan.CanApply)
             {
-                if (!previewOnly)
-                    MessageBox.Show(this,
-                        "Arkive did not change any game file:\n\n" +
-                        string.Join("\n", plan.BlockingProblems.Take(12).Select(problem => $"  • {problem}")),
-                        "Apply mod changes", MessageBoxButton.OK, MessageBoxImage.Warning);
+                if (!previewOnly && ModApplyDialogs.Blocked(this, plan))
+                {
+                    var tie = OverlapRows(plan.Resolution.EnabledOverlaps()).FirstOrDefault(row => row.Tied);
+                    if (tie is not null) ShowOverlap(tie);
+                    else ModLibraryConflictsTab.IsSelected = true;
+                }
                 return;
             }
             if (!plan.HasChanges || previewOnly)
             {
                 return;
             }
-            var lines = plan.Packages.Where(package => package.Action != ArkiveModPackageAction.None)
-                .Take(16)
-                .Select(package => $"  • {package.PackageAlias}: {package.Describe}" +
-                                   (package.Contributors.Count == 0
-                                       ? string.Empty
-                                       : $" — {string.Join(", ", package.Contributors.Select(item => item.IsDraft ? item.ObjectName + " (draft)" : item.ModName).Distinct())}"));
-            var overlaps = OverlapRows().Where(overlap => !overlap.Tied).ToArray();
-            var overlapLines = overlaps.Length == 0 ? string.Empty :
-                "\n\nThese enabled mods change the same assets; only the winner's version goes into the game:\n" +
-                string.Join("\n", overlaps.Take(5).Select(overlap =>
-                    $"  • {overlap.Winner.SentenceLabel} wins over {overlap.Other.Label} on {overlap.SharedAssets.Count:N0} asset(s)")) +
-                (overlaps.Length > 5 ? $"\n  • and {overlaps.Length - 5:N0} more" : string.Empty);
-            if (MessageBox.Show(this,
-                    $"Apply mod changes?\n\n{string.Join("\n", lines)}{overlapLines}\n\n{plan.Summary}\n\n" +
-                    "Package installs are verified together. Tables and item looks are separate steps. If one step fails, other changes may already be in the game. " +
-                    "Close Lost Ark, its launcher, and Easy Anti-Cheat before continuing.",
-                    "Apply mod changes", MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.No) !=
-                MessageBoxResult.Yes)
+            var overlaps = OverlapRows(plan.Resolution.EnabledOverlaps())
+                .Where(row => !row.Tied)
+                .Select(row => new OverlapComparison(row.Winner.SentenceLabel, row.Other.Label, row.SharedAssets.Count,
+                    row.Winner.Priority == row.Other.Priority)).ToArray();
+            if (!ModApplyDialogs.Review(this, plan, overlaps))
             {
                 if (!modsSaved)
                 {
@@ -1541,7 +1518,8 @@ public partial class MainWindow : Window
             }
 
             changedGame = true;
-            var progress = new Progress<ArkiveModApplyProgress>(update =>
+            var result = await ApplyProgressDialog.Run(this, plan,
+                progress => _arkiveModApply.ApplyAsync(plan.Fingerprint, progress), update =>
             {
                 ModLibraryProgressBar.Maximum = Math.Max(1, update.TotalSteps);
                 ModLibraryProgressBar.Value = Math.Min(update.Step, update.TotalSteps);
@@ -1549,7 +1527,6 @@ public partial class MainWindow : Window
                 StatusText.Text = update.Message;
                 Log($"Mod apply progress: step={update.Step}/{update.TotalSteps}, package={update.Package}, message={update.Message}");
             });
-            var result = await _arkiveModApply.ApplyAsync(plan.Fingerprint, progress);
             foreach (var package in result.Packages)
                 Log($"Mod apply package result: package={package.PhysicalPackageName}, action={package.Action}, " +
                     $"succeeded={package.Succeeded}, revision={package.RevisionId ?? "-"}, message={package.Message}");
@@ -1564,19 +1541,13 @@ public partial class MainWindow : Window
                           $"installed {result.InstalledPackageCount:N0}, and restored {result.RestoredPackageCount:N0} package(s) " +
                           $"in {result.Duration.TotalSeconds:N1}s.";
             ModLibraryStatusText.Text = result.Succeeded ? $"Mods applied. {summary}" : $"Apply finished with errors. {summary}";
-            if (!result.Succeeded) MessageBox.Show(this,
-                $"Some changes failed. Successful steps may still be in the game. Review Preview changes before retrying.\n\n" +
-                      string.Join("\n", result.Packages.Where(package => !package.Succeeded)
-                          .Select(package => $"  • {package.PhysicalPackageName}: {package.Message}")) +
-                      $"\n\n{summary}",
-                "Apply mod changes", MessageBoxButton.OK,
-                MessageBoxImage.Warning);
+            previewRemaining = ModApplyDialogs.Result(this, result);
         }
         catch (Exception exception) when (ArkiveModApplyService.IsOperational(exception))
         {
             Log($"Mod apply failed: error={exception}");
             ModLibraryStatusText.Text = $"Apply stopped: {exception.Message}";
-            MessageBox.Show(this, exception.Message, "Apply mod changes", MessageBoxButton.OK, MessageBoxImage.Error);
+            ArkiveDialog.Show(this, exception.Message, "Apply mod changes", MessageBoxButton.OK, MessageBoxImage.Error);
         }
         finally
         {
@@ -1593,6 +1564,8 @@ public partial class MainWindow : Window
                 await RefreshModSetsAsync("mods applied");
             }
         }
+        // Re-plan only after the busy guard has been released and the library refreshed.
+        if (previewRemaining) await RunModApplyAsync(previewOnly: true);
     }
 
     private async void GuidedSaveArkiveButton_Click(object sender, RoutedEventArgs e)
@@ -1613,7 +1586,7 @@ public partial class MainWindow : Window
         catch (Exception exception) when (ArkiveModApplyService.IsOperational(exception))
         {
             Log($"Package project .arkive save failed: package={package.Entry.ManifestPath}, error={exception}");
-            MessageBox.Show(this, exception.Message, "Save checked to .arkive mod", MessageBoxButton.OK,
+            ArkiveDialog.Show(this, exception.Message, "Save checked to .arkive mod", MessageBoxButton.OK,
                 MessageBoxImage.Error);
         }
         finally

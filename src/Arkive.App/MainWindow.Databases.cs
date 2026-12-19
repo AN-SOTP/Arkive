@@ -138,6 +138,7 @@ public partial class MainWindow
 
     /// <summary>The main tabs that show or search by in-game names; they load the game database when first shown.</summary>
     private bool UsesGameDatabase(TabItem tab) =>
+        tab == CharacterStudioTab ||
         tab == LibraryTab || tab == WorkshopTab || tab == BodyProportionsTab || tab == OutfitSwapTab ||
         tab == EntityBrowserTab || tab == AssetsTab || tab == RelationshipsTab;
 
@@ -217,7 +218,7 @@ public partial class MainWindow
         {
             StatusText.Text = "Game database build failed; the previous mapping was preserved.";
             Log($"Game database build failed: {exception}");
-            MessageBox.Show(this, exception.Message, "Arkive game database", MessageBoxButton.OK, MessageBoxImage.Error);
+            ArkiveDialog.Show(this, exception.Message, "Arkive game database", MessageBoxButton.OK, MessageBoxImage.Error);
         }
         finally
         {

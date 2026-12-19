@@ -100,7 +100,7 @@ public partial class MainWindow : Window
                 $"rebuiltSha={result.Manifest.ReconstructedExportSha256}, firstDifference={result.Manifest.FirstDifferenceOffset}, " +
                 $"manifest={result.ManifestPath}, export={result.ExportPath}.");
             StatusText.Text = $"Byte-identical SkeletalMesh no-op proof passed for {entry.Report.ObjectName}.";
-            MessageBox.Show(this,
+            ArkiveDialog.Show(this,
                 $"Byte-identical no-op proof passed.\n\nExport SHA-256:\n{result.Manifest.ReconstructedExportSha256}\n\n{result.ManifestPath}",
                 "Arkive SkeletalMesh no-op proof", MessageBoxButton.OK, MessageBoxImage.Information);
         }
@@ -110,7 +110,7 @@ public partial class MainWindow : Window
         {
             StatusText.Text = "SkeletalMesh no-op proof failed; see Diagnostics.";
             Log($"SkeletalMesh no-op reconstruction failed: recon={entry.JsonPath}, error={exception}");
-            MessageBox.Show(this, exception.Message, "Arkive SkeletalMesh no-op error",
+            ArkiveDialog.Show(this, exception.Message, "Arkive SkeletalMesh no-op error",
                 MessageBoxButton.OK, MessageBoxImage.Error);
         }
         finally
@@ -158,7 +158,7 @@ public partial class MainWindow : Window
             await RefreshSkeletalMeshEditableWorkspaceAsync(
                 "editable SkeletalMesh export completed", result.Manifest.ExportId);
             StatusText.Text = $"Editable GLB passed round-trip validation for {entry.Report.ObjectName}.";
-            MessageBox.Show(this,
+            ArkiveDialog.Show(this,
                 $"Editable GLB created and reopened successfully.\n\n" +
                 $"{result.Manifest.Lods.Count} LOD(s) | {result.Manifest.BoneCount} bones | " +
                 $"{result.Inspection.WarningCount} warning(s)\n\n{result.GlbPath}",
@@ -172,7 +172,7 @@ public partial class MainWindow : Window
         {
             StatusText.Text = "Editable SkeletalMesh export failed; see Diagnostics.";
             Log($"Editable SkeletalMesh export failed: recon={entry.JsonPath}, error={exception}");
-            MessageBox.Show(this, exception.Message, "Arkive editable SkeletalMesh export error",
+            ArkiveDialog.Show(this, exception.Message, "Arkive editable SkeletalMesh export error",
                 MessageBoxButton.OK, MessageBoxImage.Error);
         }
         finally
@@ -354,7 +354,7 @@ public partial class MainWindow : Window
                 .Select(mapping => $"{mapping.SourceBoneName} ({mapping.SourceWeightMassPercent:N3}%)")
                 .ToArray();
             StatusText.Text = $"Skeleton comparison: {report.Compatibility}.";
-            MessageBox.Show(this,
+            ArkiveDialog.Show(this,
                 $"Donor: {donor.PackageAlias}.{donor.ObjectName}\n" +
                 $"Target: {target.PackageAlias}.{target.ObjectName}\n\n" +
                 $"Classification: {report.Compatibility}\n" +
@@ -374,7 +374,7 @@ public partial class MainWindow : Window
         {
             Log($"Skeleton comparison failed: donor={donor.Entry.ManifestPath}, " +
                 $"target={target.Entry.ManifestPath}, error={exception}");
-            MessageBox.Show(this, exception.Message, "Compare skeletons",
+            ArkiveDialog.Show(this, exception.Message, "Compare skeletons",
                 MessageBoxButton.OK, MessageBoxImage.Error);
         }
         finally
@@ -387,7 +387,7 @@ public partial class MainWindow : Window
     private async void CreateSkeletalMeshRetargetWorkspaceButton_Click(object sender, RoutedEventArgs e)
     {
         if (!TryGetRetargetPair(out var donor, out var target)) return;
-        var confirmation = MessageBox.Show(this,
+        var confirmation = ArkiveDialog.Show(this,
             $"Create a cross-skeleton authoring workspace?\n\n" +
             $"Donor geometry:\n  {donor.PackageAlias}.{donor.ObjectName}\n\n" +
             $"Native target skeleton/package:\n  {target.PackageAlias}.{target.ObjectName}\n\n" +
@@ -414,7 +414,7 @@ public partial class MainWindow : Window
                 $"manifest={result.ManifestPath}, report={result.CompatibilityReportPath}, script={result.BlenderSetupScriptPath}.");
             StatusText.Text = $"Retarget workspace created for {target.ObjectName}.";
             OpenFolder(result.OutputDirectory, "SkeletalMesh retarget workspace");
-            MessageBox.Show(this,
+            ArkiveDialog.Show(this,
                 $"Retarget workspace created.\n\n" +
                 $"Classification: {result.Compatibility.Compatibility}\n" +
                 $"Mapped donor weight: {result.Compatibility.MappedSourceWeightPercent:N3}%\n" +
@@ -430,7 +430,7 @@ public partial class MainWindow : Window
         {
             Log($"SkeletalMesh retarget workspace failed: donor={donor.Entry.ManifestPath}, " +
                 $"target={target.Entry.ManifestPath}, error={exception}");
-            MessageBox.Show(this, exception.Message, "Create retarget workspace",
+            ArkiveDialog.Show(this, exception.Message, "Create retarget workspace",
                 MessageBoxButton.OK, MessageBoxImage.Error);
         }
         finally
@@ -453,7 +453,7 @@ public partial class MainWindow : Window
         target = selectedTarget!;
         donor = selectedDonor!;
         if (selected.Length == 2 && donor is not null && target is not null) return true;
-        MessageBox.Show(this,
+        ArkiveDialog.Show(this,
             "Select exactly two clean editable exports. The focused row is the native target; the other selected row is the donor.",
             "Select donor and target", MessageBoxButton.OK, MessageBoxImage.Information);
         return false;
@@ -526,7 +526,7 @@ public partial class MainWindow : Window
                 ? $"Skeleton: {skeleton.Compatibility} — " +
                   $"{skeleton.MappedSourceWeightPercent:N3}% weighted name coverage\n"
                 : "Skeleton: compatibility report unavailable; revalidate this edit.\n";
-            MessageBox.Show(
+            ArkiveDialog.Show(
                 this,
                 $"Edited GLB registered.\n\n" +
                 $"Readiness: {result.Preflight.Readiness}\n" +
@@ -549,7 +549,7 @@ public partial class MainWindow : Window
         {
             StatusText.Text = "Edited GLB registration failed; see Diagnostics.";
             Log($"Edited SkeletalMesh registration failed: candidate={dialog.FileName}, error={exception}");
-            MessageBox.Show(this, exception.Message, "Add edited GLB",
+            ArkiveDialog.Show(this, exception.Message, "Add edited GLB",
                 MessageBoxButton.OK, MessageBoxImage.Error);
         }
         finally
@@ -568,7 +568,7 @@ public partial class MainWindow : Window
                 edit.Entry.Manifest.SourceExportId, StringComparison.OrdinalIgnoreCase));
         if (source is null)
         {
-            MessageBox.Show(this, "The clean source export is missing.", "Run mesh preflight",
+            ArkiveDialog.Show(this, "The clean source export is missing.", "Run mesh preflight",
                 MessageBoxButton.OK, MessageBoxImage.Warning);
             return;
         }
@@ -590,7 +590,7 @@ public partial class MainWindow : Window
                 NotSupportedException or ArgumentException)
         {
             Log($"Edited SkeletalMesh revalidation failed: edit={edit.Entry.ManifestPath}, error={exception}");
-            MessageBox.Show(this, exception.Message, "Run mesh preflight",
+            ArkiveDialog.Show(this, exception.Message, "Run mesh preflight",
                 MessageBoxButton.OK, MessageBoxImage.Error);
         }
         finally
@@ -639,7 +639,7 @@ public partial class MainWindow : Window
             DisplayEditedSkeletalMeshesForSelectedExport(edit.Entry.Manifest.EditId);
             UpdateSkeletalMeshEditableWorkspaceActionState();
             StatusText.Text = $"Native candidate passed locked-byte and decode-back verification for {edit.Entry.Manifest.ObjectName}.";
-            MessageBox.Show(this,
+            ArkiveDialog.Show(this,
                 $"Verified native SkeletalMesh candidate created.\n\n" +
                 $"Position writes: {result.Manifest.Lods.Sum(lod => lod.PositionWriteCount):N0}\n" +
                 $"Tangent-frame writes: {result.Manifest.Lods.Sum(lod => lod.TangentFrameWriteCount):N0}\n" +
@@ -655,7 +655,7 @@ public partial class MainWindow : Window
         {
             StatusText.Text = "Native SkeletalMesh encoding failed; see Diagnostics.";
             Log($"Native SkeletalMesh encoding failed: edit={edit.Entry.ManifestPath}, error={exception}");
-            MessageBox.Show(this, exception.Message, "Build native mesh candidate",
+            ArkiveDialog.Show(this, exception.Message, "Build native mesh candidate",
                 MessageBoxButton.OK, MessageBoxImage.Error);
         }
         finally
@@ -714,7 +714,7 @@ public partial class MainWindow : Window
             DisplayEditedSkeletalMeshesForSelectedExport(edit.Entry.Manifest.EditId);
             UpdateSkeletalMeshEditableWorkspaceActionState();
             StatusText.Text = $"Topology compiler and decode-back proof passed for {edit.Entry.Manifest.ObjectName}.";
-            MessageBox.Show(this,
+            ArkiveDialog.Show(this,
                 $"Verified variable-size native SkeletalMesh proof created.\n\n" +
                 $"Native LOD slots rebuilt: {result.Manifest.Lods.Count:N0}\n" +
                 $"Compiled vertices: {result.Manifest.Lods.Sum(lod => lod.CompiledVertexCount):N0}\n" +
@@ -731,7 +731,7 @@ public partial class MainWindow : Window
         {
             StatusText.Text = "SkeletalMesh topology compilation failed; see Diagnostics.";
             Log($"SkeletalMesh topology compilation failed: edit={edit.Entry.ManifestPath}, error={exception}");
-            MessageBox.Show(this, exception.Message, "Compile topology proof",
+            ArkiveDialog.Show(this, exception.Message, "Compile topology proof",
                 MessageBoxButton.OK, MessageBoxImage.Error);
         }
         finally

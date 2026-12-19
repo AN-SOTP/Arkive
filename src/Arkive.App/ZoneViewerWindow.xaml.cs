@@ -529,7 +529,7 @@ public partial class ZoneViewerWindow : Window
         if (rows.Count >= ConfirmAddCount || shared > 0)
         {
             var question = ZoneViewerText.ConfirmAdd(rows.Count, shared, mod, rows.Sum(row => row.Asset.SerialSize));
-            if (MessageBox.Show(this, question, Title, MessageBoxButton.YesNo, MessageBoxImage.Question, MessageBoxResult.No) !=
+            if (ArkiveDialog.Show(this, question, Title, MessageBoxButton.YesNo, MessageBoxImage.Question, MessageBoxResult.No) !=
                 MessageBoxResult.Yes) return;
         }
         await RunAsync(ZoneViewerText.Adding, (progress, token) =>

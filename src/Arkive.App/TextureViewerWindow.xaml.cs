@@ -97,7 +97,7 @@ public partial class TextureViewerWindow : Window
         Closing += (_, e) =>
         {
             if (_savedChanges || _workingPath is null) return;
-            if (MessageBox.Show(this, "Close without saving your colour changes?", "Arkive Texture Viewer",
+            if (ArkiveDialog.Show(this, "Close without saving your colour changes?", "Arkive Texture Viewer",
                     MessageBoxButton.YesNo, MessageBoxImage.Question, MessageBoxResult.No) != MessageBoxResult.Yes)
                 e.Cancel = true;
         };

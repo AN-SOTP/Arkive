@@ -1517,6 +1517,131 @@
                         </DataGrid>
                     </DockPanel>
                 </TabItem>
+                <TabItem x:Name="CharacterStudioTab" Header="Character Studio">
+                    <Grid Margin="8">
+                        <Grid.RowDefinitions>
+                            <RowDefinition Height="Auto" />
+                            <RowDefinition Height="Auto" />
+                            <RowDefinition Height="*" />
+                            <RowDefinition Height="Auto" />
+                        </Grid.RowDefinitions>
+                        <WrapPanel Margin="0,0,0,8">
+                            <TextBlock Text="Character Studio" FontWeight="SemiBold" FontSize="18" VerticalAlignment="Center" Margin="0,0,16,0" />
+                            <ComboBox x:Name="StudioSourceBox" Width="152" SelectedIndex="1" SelectionChanged="StudioSource_Changed"
+                                      AutomationProperties.Name="Preview source">
+                                <ComboBoxItem Content="Original" />
+                                <ComboBoxItem Content="Enabled mods" />
+                                <ComboBoxItem Content="This mod only" />
+                                <ComboBoxItem Content="Working files" ToolTip="Included working copies of enabled, saved mod assets. Refresh after editing." />
+                            </ComboBox>
+                            <ComboBox x:Name="StudioModBox" Visibility="Collapsed" DisplayMemberPath="Manifest.Name" Width="210"
+                                      Margin="6,0,0,0" SelectionChanged="StudioSource_Changed" AutomationProperties.Name="Isolated mod" />
+                            <Button Content="Refresh" Margin="6,0,0,0" Click="StudioRefresh_Click" ToolTip="Reload saved mods and working files without changing the camera" />
+                            <CheckBox x:Name="StudioHair" Content="Base hair" IsChecked="True" VerticalAlignment="Center"
+                                      Margin="12,0,0,0" Click="StudioHair_Click" ToolTip="Turn off when a headwear item replaces the hairstyle." />
+                            <CheckBox x:Name="StudioCreator" Content="Creator scene" VerticalAlignment="Center" Margin="12,0,0,0"
+                                      Click="StudioRefresh_Click" ToolTip="Experimental · Use the game's character preview levels and their lighting in D3D11." />
+                            <ComboBox x:Name="StudioSceneBox" SelectedIndex="0" Width="150" Margin="6,0,0,0" AutomationProperties.Name="Character creator location"
+                                      IsEnabled="{Binding IsChecked, ElementName=StudioCreator}" SelectionChanged="StudioSource_Changed">
+                                <ComboBoxItem Content="Pumpkin grove" />
+                                <ComboBoxItem Content="Winter hearth" />
+                                <ComboBoxItem Content="Sunset terrace" />
+                            </ComboBox>
+                        </WrapPanel>
+                        <StackPanel Grid.Row="1" Margin="0,0,0,6">
+                            <WrapPanel>
+                                <Button Content="Open preset…" Click="StudioOpenPreset_Click" Margin="0,0,6,4"
+                                        ToolTip="Preview a Korean or Western .cus file without filling a game slot" />
+                                <ComboBox x:Name="StudioPresets" Width="216" Margin="0,0,6,4" Loaded="StudioPresets_Loaded"
+                                          SelectionChanged="StudioPresets_Changed" AutomationProperties.Name="Saved character presets" />
+                                <TextBox x:Name="StudioPresetName" Width="186" Margin="0,0,0,4" MaxLength="120"
+                                         AutomationProperties.Name="Name for library copy" IsEnabled="False" />
+                                <Button x:Name="StudioSavePreset" Content="Save copy" Margin="0,0,6,4" IsEnabled="False"
+                                        ToolTip="Save the original file in Arkive’s private preset library" Click="StudioSavePreset_Click" />
+                                <Button x:Name="StudioExportPreset" Content="Export Western…" Margin="0,0,6,4" IsEnabled="False"
+                                        ToolTip="Create a separate USA .cus file. No game slots are changed." Click="StudioExportPreset_Click" />
+                                <Button x:Name="StudioRemovePreset" Content="Remove saved copy" Margin="0,0,6,4" IsEnabled="False"
+                                        Click="StudioRemovePreset_Click" />
+                                <Button x:Name="StudioResetPreset" Content="Clear preset" Margin="0,0,0,4" IsEnabled="False"
+                                        Click="StudioResetPreset_Click" />
+                            </WrapPanel>
+                            <TextBlock x:Name="StudioPresetInfo" TextWrapping="Wrap" />
+                        </StackPanel>
+                        <Grid Grid.Row="2">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="310" MinWidth="245" />
+                                <ColumnDefinition Width="6" />
+                                <ColumnDefinition Width="*" MinWidth="375" />
+                            </Grid.ColumnDefinitions>
+                            <Grid Margin="0,0,6,0">
+                                <Grid.RowDefinitions>
+                                    <RowDefinition Height="Auto" />
+                                    <RowDefinition Height="Auto" />
+                                    <RowDefinition Height="Auto" />
+                                    <RowDefinition Height="Auto" />
+                                    <RowDefinition Height="*" />
+                                    <RowDefinition Height="Auto" />
+                                </Grid.RowDefinitions>
+                                <DockPanel>
+                                    <Button DockPanel.Dock="Right" Content="Clear" Click="StudioClear_Click" />
+                                    <Button DockPanel.Dock="Right" Content="Remove" Click="StudioRemove_Click" Margin="0,0,4,0" />
+                                    <TextBlock Text="Equipped" VerticalAlignment="Center" FontWeight="SemiBold" />
+                                </DockPanel>
+                                <ListBox x:Name="StudioEquipped" Grid.Row="1" Margin="0,5,0,8" HorizontalContentAlignment="Stretch"
+                                         AutomationProperties.Name="Equipped items" MaxHeight="166" KeyDown="StudioEquipped_KeyDown">
+                                    <ListBox.ItemTemplate>
+                                        <DataTemplate>
+                                            <DockPanel ToolTip="{Binding Name}">
+                                                <TextBlock Text="{Binding Slot}" Width="79" FontWeight="SemiBold" />
+                                                <TextBlock Text="{Binding Name}" TextTrimming="CharacterEllipsis" />
+                                            </DockPanel>
+                                        </DataTemplate>
+                                    </ListBox.ItemTemplate>
+                                </ListBox>
+                                <ComboBox x:Name="StudioClassBox" Grid.Row="2" Margin="0,0,0,5" AutomationProperties.Name="Filter wardrobe by class"
+                                          SelectionChanged="StudioClass_Changed" />
+                                <DockPanel Grid.Row="3" Margin="0,0,0,5">
+                                    <Button DockPanel.Dock="Right" Content="Search" Click="StudioSearch_Click" />
+                                    <TextBox x:Name="StudioQuery" KeyDown="StudioQuery_KeyDown" AutomationProperties.Name="Search outfit or asset name"
+                                             ToolTip="Search by item or object name, e.g. Romantic Wear or pc_wr_f_av_178b" />
+                                </DockPanel>
+                                <ListBox x:Name="StudioResults" Grid.Row="4" MouseDoubleClick="StudioResults_DoubleClick" KeyDown="StudioResults_KeyDown"
+                                         ScrollViewer.HorizontalScrollBarVisibility="Disabled" HorizontalContentAlignment="Stretch"
+                                         VirtualizingPanel.VirtualizationMode="Recycling" AutomationProperties.Name="Wardrobe results">
+                                    <ListBox.ItemTemplate>
+                                        <DataTemplate>
+                                            <StackPanel Margin="1,2" ToolTip="{Binding ObjectName}">
+                                                <TextBlock Text="{Binding Name}" TextTrimming="CharacterEllipsis" />
+                                                <TextBlock Foreground="{DynamicResource TextSecondaryBrush}" FontSize="11" TextTrimming="CharacterEllipsis">
+                                                    <Run Text="{Binding Label, Mode=OneWay}" /><Run Text="  ·  " /><Run Text="{Binding ObjectName, Mode=OneWay}" />
+                                                </TextBlock>
+                                            </StackPanel>
+                                        </DataTemplate>
+                                    </ListBox.ItemTemplate>
+                                </ListBox>
+                                <DockPanel Grid.Row="5" Margin="0,6,0,0">
+                                    <Button Content="Equip" DockPanel.Dock="Right" Style="{StaticResource PrimaryButtonStyle}" Click="StudioEquip_Click" />
+                                    <TextBlock x:Name="StudioMatches" Text="Search by outfit or file name" TextWrapping="Wrap" VerticalAlignment="Center" />
+                                </DockPanel>
+                            </Grid>
+                            <GridSplitter Grid.Column="1" HorizontalAlignment="Stretch" />
+                            <Grid Grid.Column="2" Margin="6,0,0,0">
+                                <Grid.RowDefinitions>
+                                    <RowDefinition Height="*" />
+                                    <RowDefinition Height="Auto" />
+                                </Grid.RowDefinitions>
+                                <wv2:WebView2 x:Name="StudioBrowser" Visibility="Collapsed" />
+                                <TextBlock x:Name="StudioEmpty" Text="Open a preset or equip a chest piece or full outfit to begin." FontSize="15"
+                                           VerticalAlignment="Center" HorizontalAlignment="Center" TextWrapping="Wrap" />
+                                <Expander Header="Preview sources" Grid.Row="1" Margin="0,4,0,0">
+                                    <ListBox x:Name="StudioSources" MaxHeight="138" AutomationProperties.Name="Preview sources" />
+                                </Expander>
+                            </Grid>
+                        </Grid>
+                        <TextBlock x:Name="StudioStatus" Grid.Row="3" Margin="0,6,0,0" TextWrapping="Wrap"
+                                   Text="Preview only. The game and your mod selection stay unchanged." />
+                    </Grid>
+                </TabItem>
                 <TabItem x:Name="OutfitSwapTab" Header="Outfit Swap">
                     <DockPanel Margin="8">
                         <StackPanel DockPanel.Dock="Top" Margin="0,0,0,8">
@@ -1852,7 +1977,7 @@
                         <StackPanel DockPanel.Dock="Top" Margin="0,0,0,10">
                             <TextBlock Text="Tweaks" FontSize="20" Margin="0,0,0,6" />
                             <TextBlock TextWrapping="Wrap" Foreground="{DynamicResource TextSecondaryBrush}" Margin="0,0,0,8"
-                                       Text="Small changes to the game's own windows: extra information, extra buttons and quicker steps. Install All Tweaks puts every tweak into the game; Remove All Tweaks takes them all out again. Faster Launch is installed on its own. Close Lost Ark before installing or removing them." />
+                                       Text="Install All Tweaks and Remove All Tweaks manage the interface tweaks below. Faster Launch and Audio Limits are separate. Close Lost Ark before installing or removing tweaks." />
                             <Border Padding="10,5" Background="{DynamicResource WarningSurfaceBrush}"
                                     BorderBrush="{DynamicResource WarningBorderBrush}" BorderThickness="1">
                                 <TextBlock TextWrapping="Wrap" FontSize="12"
@@ -1869,14 +1994,14 @@
                                     <UniformGrid Columns="2">
                                         <Button x:Name="TweaksInstallAllButton" Height="68" Margin="0,0,6,0" Style="{StaticResource PrimaryButtonStyle}"
                                                 Click="TweaksInstallAllButton_Click"
-                                                ToolTip="Puts every tweak into the game. A first install has them all switched off; switch them on in game. Your switches and options from before are kept.">
+                                                ToolTip="Installs all interface tweaks. Switch them on in game. Your previous options are kept. Faster Launch and Audio Limits are separate.">
                                             <StackPanel>
                                                 <TextBlock Text="Install All Tweaks" FontSize="19" FontWeight="SemiBold" HorizontalAlignment="Center" />
                                                 <TextBlock Text="Switch Them On In Game" FontSize="12" Opacity="0.85" HorizontalAlignment="Center" Margin="0,2,0,0" />
                                             </StackPanel>
                                         </Button>
                                         <Button x:Name="TweaksRemoveAllButton" Height="68" Margin="6,0,0,0" Click="TweaksRemoveAllButton_Click"
-                                                ToolTip="Takes every tweak out of the game; the game's own windows come back exactly as they were. Your switches and options are kept for next time.">
+                                                ToolTip="Restores the game's interface and keeps your options for next time. Faster Launch and Audio Limits are unchanged.">
                                             <StackPanel>
                                                 <TextBlock Text="Remove All Tweaks" FontSize="19" FontWeight="SemiBold" HorizontalAlignment="Center" />
                                                 <TextBlock Text="Back To The Game's Own Windows" FontSize="12" Opacity="0.85" HorizontalAlignment="Center" Margin="0,2,0,0" />
@@ -1885,7 +2010,7 @@
                                     </UniformGrid>
                                     <Border Margin="0,8,0,0" Padding="10,7" Background="{DynamicResource SurfaceAltBrush}"
                                             BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1">
-                                        <TextBlock x:Name="TweaksStatusText" TextWrapping="Wrap" Text="No tweaks are installed." />
+                                        <TextBlock x:Name="TweaksStatusText" TextWrapping="Wrap" Text="No interface tweaks are installed." />
                                     </Border>
                                     <Border Margin="0,10,0,0" Padding="12,10" BorderThickness="1"
                                             BorderBrush="{DynamicResource BorderStrongBrush}" Background="{DynamicResource SurfaceBrush}">
@@ -1903,6 +2028,24 @@
                                                 </DockPanel>
                                                 <TextBlock TextWrapping="Wrap" FontSize="12" Margin="0,3,0,0" Foreground="{DynamicResource TextSecondaryBrush}"
                                                            Text="Skips the publisher logos and the seizure warning before the login screen." />
+                                            </StackPanel>
+                                        </DockPanel>
+                                    </Border>
+                                    <Border Margin="0,10,0,0" Padding="12,10" BorderThickness="1"
+                                            BorderBrush="{DynamicResource BorderStrongBrush}" Background="{DynamicResource SurfaceBrush}">
+                                        <DockPanel>
+                                            <StackPanel DockPanel.Dock="Right" Margin="12,0,0,0" VerticalAlignment="Center">
+                                                <Button x:Name="AudioLimitsInstall" MinWidth="190" Height="40" Content="Install Audio Limits"
+                                                        Click="AudioLimits_Click" ToolTip="Extend the slider limits and playback mixer together." />
+                                                <Button x:Name="AudioLimitsRemove" MinWidth="190" Height="40" Content="Remove Audio Limits"
+                                                        Click="AudioLimits_Click" ToolTip="Restore the original mixer and settings limits." />
+                                            </StackPanel>
+                                            <StackPanel>
+                                                <TextBlock Text="Audio Limits" FontSize="15" FontWeight="SemiBold" />
+                                                <TextBlock TextWrapping="Wrap" Margin="0,3,0,0" Foreground="{DynamicResource TextSecondaryBrush}"
+                                                           Text="Raises seven playback slider limits to 140% without changing your current volume. Master, voice chat and microphone stay unchanged. Install and remove separately from interface tweaks." />
+                                                <TextBlock x:Name="AudioLimitsStatus" TextWrapping="Wrap" Margin="0,3,0,0"
+                                                           Foreground="{DynamicResource TextSecondaryBrush}" />
                                             </StackPanel>
                                         </DockPanel>
                                     </Border>
@@ -1945,6 +2088,16 @@
                                                                    Foreground="{DynamicResource TextSecondaryBrush}" />
                                                         <TextBlock Text="{Binding Note}" Margin="0,4,0,0" TextWrapping="Wrap" FontSize="11.5" FontStyle="Italic"
                                                                    Foreground="{DynamicResource TextSecondaryBrush}" Visibility="{Binding NoteVisibility}" />
+                                                        <Border Visibility="{Binding BuffPickerVisibility}" BorderBrush="{DynamicResource BorderBrush}"
+                                                                BorderThickness="0,1,0,0" Padding="0,9,0,0" Margin="0,10,0,0">
+                                                            <DockPanel>
+                                                                <Button DockPanel.Dock="Right" Content="Choose buffs…" Click="ChooseBuffs_Click"
+                                                                        Style="{StaticResource PrimaryButtonStyle}" Margin="8,0,0,0"
+                                                                        IsEnabled="{Binding IsEnabled, ElementName=TweaksInstallAllButton}"/>
+                                                                <TextBlock Text="{Binding BuffSummary}" VerticalAlignment="Center" TextWrapping="Wrap"
+                                                                           Foreground="{DynamicResource TextSecondaryBrush}" FontSize="12"/>
+                                                            </DockPanel>
+                                                        </Border>
                                                     </StackPanel>
                                                 </Border>
                                             </DataTemplate>
@@ -5377,15 +5530,14 @@
             <Grid x:Name="BusyOverlay" Grid.Row="0" Visibility="Collapsed" Panel.ZIndex="100"
                   Cursor="Wait" Focusable="True">
                 <Border Background="{DynamicResource SurfaceBrush}" BorderBrush="{DynamicResource BorderBrush}"
-                        BorderThickness="1" Padding="22,18" MinWidth="360" MaxWidth="560"
+                        BorderThickness="1" Width="546"
                         HorizontalAlignment="Center" VerticalAlignment="Center">
                     <StackPanel>
-                        <TextBlock x:Name="BusyTitleText" FontSize="15" FontWeight="SemiBold" TextWrapping="Wrap"
-                                   Foreground="{DynamicResource TextPrimaryBrush}" />
-                        <TextBlock x:Name="BusyDetailText" Margin="0,6,0,0" TextWrapping="Wrap"
+                        <local:DialogHeader x:Name="BusyHeader"/>
+                        <TextBlock x:Name="BusyDetailText" Margin="22,18,22,0" TextWrapping="Wrap"
                                    Foreground="{DynamicResource TextSecondaryBrush}" />
-                        <ProgressBar x:Name="BusyProgressBar" Height="8" Margin="0,14,0,0" IsIndeterminate="True" />
-                        <TextBlock x:Name="BusyElapsedText" Margin="0,6,0,0" HorizontalAlignment="Right"
+                        <ProgressBar x:Name="BusyProgressBar" Height="6" Margin="22,14,22,0" IsIndeterminate="True" />
+                        <TextBlock x:Name="BusyElapsedText" Margin="22,6,22,14" HorizontalAlignment="Right"
                                    Foreground="{DynamicResource TextSecondaryBrush}" />
                     </StackPanel>
                 </Border>

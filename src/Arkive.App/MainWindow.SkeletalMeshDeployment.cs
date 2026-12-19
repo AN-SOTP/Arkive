@@ -71,7 +71,7 @@ public partial class MainWindow : Window
             DisplayEditedSkeletalMeshesForSelectedExport(edit.Entry.Manifest.EditId);
             UpdateSkeletalMeshEditableWorkspaceActionState();
             StatusText.Text = $"Verified staged UPK created for {edit.Entry.Manifest.ObjectName}.";
-            MessageBox.Show(this,
+            ArkiveDialog.Show(this,
                 $"Verified staged SkeletalMesh UPK created.\n\n" +
                 $"Rebuilt chunks: {result.Manifest.RebuiltChunkCount:N0}\n" +
                 $"Byte-identical chunks: {result.Manifest.ByteIdenticalChunkCount:N0}\n" +
@@ -86,7 +86,7 @@ public partial class MainWindow : Window
         {
             StatusText.Text = "The staged SkeletalMesh UPK build failed; see Diagnostics.";
             Log($"Staged SkeletalMesh UPK build failed: edit={edit.Entry.ManifestPath}, error={exception}");
-            MessageBox.Show(this, exception.Message, "Build staged mesh UPK",
+            ArkiveDialog.Show(this, exception.Message, "Build staged mesh UPK",
                 MessageBoxButton.OK, MessageBoxImage.Error);
         }
         finally
@@ -138,7 +138,7 @@ public partial class MainWindow : Window
             DisplayEditedSkeletalMeshesForSelectedExport(edit.Entry.Manifest.EditId);
             UpdateSkeletalMeshEditableWorkspaceActionState();
             StatusText.Text = $"Verified variable-size staged UPK created for {edit.Entry.Manifest.ObjectName}.";
-            MessageBox.Show(this,
+            ArkiveDialog.Show(this,
                 $"Verified variable-size SkeletalMesh UPK created.\n\n" +
                 $"Serialized export: {result.Manifest.OriginalSerialSize:N0} → {result.Manifest.AppendedSerialSize:N0} bytes\n" +
                 $"Rebuilt chunks: {result.Manifest.RebuiltChunkCount:N0}\n" +
@@ -154,7 +154,7 @@ public partial class MainWindow : Window
         {
             StatusText.Text = "The variable-size SkeletalMesh UPK build failed; see Diagnostics.";
             Log($"Topology SkeletalMesh UPK build failed: edit={edit.Entry.ManifestPath}, error={exception}");
-            MessageBox.Show(this, exception.Message, "Build topology staged UPK",
+            ArkiveDialog.Show(this, exception.Message, "Build topology staged UPK",
                 MessageBoxButton.OK, MessageBoxImage.Error);
         }
         finally
@@ -253,7 +253,7 @@ public partial class MainWindow : Window
             StatusText.Text = "The staged SkeletalMesh did not pass UModel preview validation.";
             Log($"Staged SkeletalMesh UModel preview failed: topology={useTopology}, " +
                 $"manifest={selectedManifestPath}, error={exception}");
-            MessageBox.Show(this, exception.Message, "Preview staged mesh in UModel",
+            ArkiveDialog.Show(this, exception.Message, "Preview staged mesh in UModel",
                 MessageBoxButton.OK, MessageBoxImage.Error);
         }
         finally
@@ -298,7 +298,7 @@ public partial class MainWindow : Window
                         CreateModDeploymentRequest(edit.MeshBundleManifestPath));
                     if (!existing.CanInstall)
                     {
-                        MessageBox.Show(this,
+                        ArkiveDialog.Show(this,
                             $"Arkive cannot replace this bundle in its current state.\n\n{existing.Summary}\n\n" +
                             "Restore the original package first if this mesh mod is installed.",
                             "Prepare mesh mod", MessageBoxButton.OK, MessageBoxImage.Warning);
@@ -311,7 +311,7 @@ public partial class MainWindow : Window
                 {
                     Log($"Existing mesh bundle could not be safely replaced: " +
                         $"bundle={edit.MeshBundleManifestPath}, error={exception}");
-                    MessageBox.Show(this,
+                    ArkiveDialog.Show(this,
                         "The existing mesh bundle cannot be verified, so Arkive will not overwrite it automatically.\n\n" +
                         exception.Message,
                         "Prepare mesh mod", MessageBoxButton.OK, MessageBoxImage.Error);
@@ -319,7 +319,7 @@ public partial class MainWindow : Window
                 }
             }
 
-            if (MessageBox.Show(this,
+            if (ArkiveDialog.Show(this,
                     "Replace the existing prepared mesh bundle?\n\n" +
                     "This removes only Arkive's staged bundle. The edited GLB, native candidate, staged UPK, " +
                     "source package, and verified backups remain untouched.",
@@ -353,7 +353,7 @@ public partial class MainWindow : Window
             foreach (var check in result.Readiness.Checks)
                 Log($"Mesh mod-bundle check: status={check.Status}, code={check.Code}, message={check.Message}");
             StatusText.Text = $"Mesh mod prepared for {edit.Entry.Manifest.ObjectName}; no game files were changed.";
-            MessageBox.Show(this,
+            ArkiveDialog.Show(this,
                 $"The single-mesh mod bundle is prepared and installable.\n\n" +
                 $"Object: {edit.Entry.Manifest.ObjectName}\n" +
                 $"Payload: {result.PayloadPath}\n\n" +
@@ -369,7 +369,7 @@ public partial class MainWindow : Window
             StatusText.Text = "Mesh mod preparation was refused or failed; see Diagnostics.";
             SkeletalMeshDeploymentStatusText.Text = "Preparation failed. The game package was not changed.";
             Log($"Mesh mod-bundle preparation failed: staged={edit.StagedUpkManifestPath}, error={exception}");
-            MessageBox.Show(this, exception.Message, "Arkive mesh mod preparation",
+            ArkiveDialog.Show(this, exception.Message, "Arkive mesh mod preparation",
                 MessageBoxButton.OK, MessageBoxImage.Error);
         }
         finally
@@ -399,18 +399,18 @@ public partial class MainWindow : Window
                 ArgumentException or JsonException)
         {
             Log($"Mesh mod install preflight failed: bundle={edit.MeshBundleManifestPath}, error={exception}");
-            MessageBox.Show(this, exception.Message, "Arkive mesh mod installation",
+            ArkiveDialog.Show(this, exception.Message, "Arkive mesh mod installation",
                 MessageBoxButton.OK, MessageBoxImage.Error);
             return;
         }
         if (!preflight.CanInstall)
         {
-            MessageBox.Show(this, preflight.Summary, "Arkive mesh mod installation",
+            ArkiveDialog.Show(this, preflight.Summary, "Arkive mesh mod installation",
                 MessageBoxButton.OK, MessageBoxImage.Information);
             await RefreshSelectedSkeletalMeshDeploymentAsync("install preflight refused");
             return;
         }
-        if (MessageBox.Show(this,
+        if (ArkiveDialog.Show(this,
                 $"Install '{preflight.Bundle.DisplayName}'?\n\n" +
                 $"Arkive will modify this game package:\n{preflight.TargetPath}\n\n" +
                 $"A byte-exact original will be retained at:\n{preflight.BackupPath}\n\n" +
@@ -439,7 +439,7 @@ public partial class MainWindow : Window
             foreach (var check in result.Receipt.Checks)
                 Log($"Mesh mod install check: status={check.Status}, code={check.Code}, message={check.Message}");
             StatusText.Text = "Mesh mod installed and verified; Restore original is ready.";
-            MessageBox.Show(this,
+            ArkiveDialog.Show(this,
                 $"{result.Receipt.DisplayName} is installed.\n\n" +
                 $"Original backup:\n{result.Receipt.BackupPath}\n\n" +
                 "Use Restore original before a client repair or update.",
@@ -452,7 +452,7 @@ public partial class MainWindow : Window
             StatusText.Text = "Mesh mod installation was refused or failed; review the session log.";
             Log($"Controlled mesh mod install failed: bundle={request.BundleManifestPath}, " +
                 $"target={preflight.TargetPath}, backup={preflight.BackupPath}, error={exception}");
-            MessageBox.Show(this, exception.Message, "Arkive mesh mod installation",
+            ArkiveDialog.Show(this, exception.Message, "Arkive mesh mod installation",
                 MessageBoxButton.OK, MessageBoxImage.Error);
         }
         finally
@@ -481,18 +481,18 @@ public partial class MainWindow : Window
                 ArgumentException or JsonException)
         {
             Log($"Mesh original restore preflight failed: bundle={edit.MeshBundleManifestPath}, error={exception}");
-            MessageBox.Show(this, exception.Message, "Arkive mesh original restore",
+            ArkiveDialog.Show(this, exception.Message, "Arkive mesh original restore",
                 MessageBoxButton.OK, MessageBoxImage.Error);
             return;
         }
         if (!preflight.CanRestore)
         {
-            MessageBox.Show(this, preflight.Summary, "Arkive mesh original restore",
+            ArkiveDialog.Show(this, preflight.Summary, "Arkive mesh original restore",
                 MessageBoxButton.OK, MessageBoxImage.Information);
             await RefreshSelectedSkeletalMeshDeploymentAsync("restore preflight refused");
             return;
         }
-        if (MessageBox.Show(this,
+        if (ArkiveDialog.Show(this,
                 $"Restore the original package for '{preflight.Bundle.DisplayName}'?\n\n" +
                 $"Installed mesh-mod package:\n{preflight.TargetPath}\n\n" +
                 $"Verified original backup:\n{preflight.BackupPath}\n\n" +
@@ -519,7 +519,7 @@ public partial class MainWindow : Window
             foreach (var check in result.Receipt.Checks)
                 Log($"Mesh original restore check: status={check.Status}, code={check.Code}, message={check.Message}");
             StatusText.Text = "The original mesh package was restored and verified.";
-            MessageBox.Show(this,
+            ArkiveDialog.Show(this,
                 $"The original package was restored byte-for-byte.\n\n{result.Receipt.TargetPath}\n\n" +
                 "The verified backup and receipt were retained for audit and future reinstall use.",
                 "Arkive mesh original restored", MessageBoxButton.OK, MessageBoxImage.Information);
@@ -531,7 +531,7 @@ public partial class MainWindow : Window
             StatusText.Text = "Mesh original restore was refused or failed; review the session log.";
             Log($"Controlled mesh original restore failed: bundle={request.BundleManifestPath}, " +
                 $"target={preflight.TargetPath}, backup={preflight.BackupPath}, error={exception}");
-            MessageBox.Show(this, exception.Message, "Arkive mesh original restore",
+            ArkiveDialog.Show(this, exception.Message, "Arkive mesh original restore",
                 MessageBoxButton.OK, MessageBoxImage.Error);
         }
         finally
@@ -657,7 +657,7 @@ public partial class MainWindow : Window
         var rows = SkeletalMeshEditedGlbsGrid.SelectedItems.OfType<SkeletalMeshEditedGlbRow>().ToArray();
         if (rows.Length == 0) return;
         if (!await MeshEditArtifactsCanBeDeletedAsync(rows.Select(row => row.Entry))) return;
-        if (MessageBox.Show(
+        if (ArkiveDialog.Show(
                 this,
                 $"Delete {rows.Length:N0} selected edited GLB registration(s)?\n\n" +
                 "The clean export, reconnaissance evidence, and source UPK will remain untouched.",
@@ -681,7 +681,7 @@ public partial class MainWindow : Window
                 InvalidOperationException)
         {
             Log($"Edited SkeletalMesh deletion failed: error={exception}");
-            MessageBox.Show(this, exception.Message, "Delete edited GLBs",
+            ArkiveDialog.Show(this, exception.Message, "Delete edited GLBs",
                 MessageBoxButton.OK, MessageBoxImage.Error);
         }
         finally
@@ -782,7 +782,7 @@ public partial class MainWindow : Window
         var names = string.Join("\n", rows.Take(10).Select(row =>
             $"  • {row.PackageAlias}.{row.ObjectName} — {row.Created}"));
         if (rows.Length > 10) names += $"\n  • …and {rows.Length - 10:N0} more";
-        if (MessageBox.Show(
+        if (ArkiveDialog.Show(
                 this,
                 $"Permanently delete {rows.Length:N0} selected editable mesh export(s)?\n\n" +
                 $"{names}\n\n" +
@@ -822,7 +822,7 @@ public partial class MainWindow : Window
                 InvalidOperationException)
         {
             Log($"Editable SkeletalMesh export deletion failed: error={exception}");
-            MessageBox.Show(this, exception.Message, "Delete editable mesh exports",
+            ArkiveDialog.Show(this, exception.Message, "Delete editable mesh exports",
                 MessageBoxButton.OK, MessageBoxImage.Error);
         }
         finally
@@ -848,7 +848,7 @@ public partial class MainWindow : Window
                 if (inspection.CanInstall) continue;
                 Log($"Mesh edit deletion refused: editId={entry.Manifest.EditId}, " +
                     $"bundle={bundlePath}, state={inspection.State}, summary={inspection.Summary}");
-                MessageBox.Show(this,
+                ArkiveDialog.Show(this,
                     $"Arkive cannot delete '{entry.Manifest.DisplayName}' while its deployment state " +
                     $"requires attention.\n\n{inspection.Summary}\n\n" +
                     "Restore the original package first if the mesh mod is installed.",
@@ -861,7 +861,7 @@ public partial class MainWindow : Window
             {
                 Log($"Mesh edit deletion safety inspection failed: editId={entry.Manifest.EditId}, " +
                     $"bundle={bundlePath}, error={exception}");
-                MessageBox.Show(this,
+                ArkiveDialog.Show(this,
                     "Arkive cannot verify whether this mesh bundle is installed, so it will not delete " +
                     $"the edit automatically.\n\n{exception.Message}",
                     "Delete edited mesh", MessageBoxButton.OK, MessageBoxImage.Error);

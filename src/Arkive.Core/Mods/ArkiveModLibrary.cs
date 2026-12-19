@@ -1,6 +1,7 @@
 using System.Collections.Concurrent;
 using System.Security.Cryptography;
 using System.Text.Json;
+using Arkive.Core.Tweaks;
 
 namespace Arkive.Core.Mods;
 
@@ -168,7 +169,8 @@ public sealed class ArkiveModLibrary
     /// <summary>One parsed library is handed to every caller, so its lists are arrays no caller can add to.</summary>
     private static ArkiveModLibraryManifest Freeze(ArkiveModLibraryManifest manifest) => manifest with
     {
-        Mods = (manifest.Mods ?? []).Select(mod => mod with { Bindings = (mod.Bindings ?? []).ToArray() }).ToArray(),
+        Mods = (manifest.Mods ?? []).Where(mod => !TweakAudioLimits.IsLegacyMod(mod.Manifest))
+            .Select(mod => mod with { Bindings = (mod.Bindings ?? []).ToArray() }).ToArray(),
     };
 
     public async Task<ArkiveModLibraryManifest> UpdateAsync(
@@ -241,6 +243,7 @@ public sealed class ArkiveModLibrary
             try
             {
                 read = await ArkiveModFileService.ReadAsync(path, true, cancellationToken).ConfigureAwait(false);
+                if (TweakAudioLimits.IsLegacyMod(read.Manifest)) continue;
             }
             catch (Exception exception) when (exception is ArkiveModRefusalException or IOException or UnauthorizedAccessException)
             {
@@ -317,6 +320,8 @@ public sealed class ArkiveModLibrary
         string arkivePath, bool replace, CheckReplacement? check, CancellationToken cancellationToken)
     {
         var read = await ArkiveModFileService.ReadAsync(arkivePath, true, cancellationToken).ConfigureAwait(false);
+        if (TweakAudioLimits.IsLegacyMod(read.Manifest))
+            Refuse("LIB014", "Audio Limits is now managed in Customise → Tweaks. No mod import is needed.");
         Directory.CreateDirectory(ModsDirectory);
         await using var libraryLock = await AcquireLockAsync(cancellationToken).ConfigureAwait(false);
         var library = await LoadAsync(cancellationToken).ConfigureAwait(false);
@@ -324,10 +329,15 @@ public sealed class ArkiveModLibrary
         if (existing is not null && !replace && !Path.GetFullPath(read.Path).Equals(
                 GetModFilePath(existing), StringComparison.OrdinalIgnoreCase))
         {
+            // Use the already verified manifest and the locked library snapshot for the comparison dialog.
+            ArkiveModRefusalException Conflict(string reason) => new("LIB012", reason)
+            {
+                ImportConflict = new(existing.FileName, existing.Manifest.Version, read.Manifest.Version)
+            };
             if (existing.Origin != ArkiveModOrigin.Imported)
-                Refuse("LIB012", $"{existing.Manifest.Name} was made on this computer. Importing would replace your copy.");
+                throw Conflict($"{existing.Manifest.Name} was made on this computer. Importing would replace your copy.");
             if (read.Manifest.UpdatedAt < existing.Manifest.UpdatedAt)
-                Refuse("LIB012", $"The library already has a newer {existing.Manifest.Name} ({existing.Manifest.Version}).");
+                throw Conflict($"The library already has a newer {existing.Manifest.Name} ({existing.Manifest.Version}).");
         }
         if (existing is not null && check is not null)
         {

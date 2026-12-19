@@ -6,6 +6,7 @@
     <InternalsVisibleTo Include="Arkive.SmokeTests" />
     <PackageReference Include="BouncyCastle.Cryptography" Version="2.7.0" />
     <PackageReference Include="Microsoft.Data.Sqlite" Version="10.0.12" />
+    <PackageReference Include="Snappier" Version="1.3.3" />
   </ItemGroup>
   <ItemGroup>
     <EmbeddedResource Include="Viewer/material-recipes.json" LogicalName="Arkive.Core.Viewer.material-recipes.json" />

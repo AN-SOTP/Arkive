@@ -7,6 +7,7 @@ using Arkive.Core.Databases;
 using Arkive.Core.Languages;
 using Arkive.Core.Mods;
 using Arkive.Core.Skills;
+using Arkive.Core.Tweaks;
 
 namespace Arkive.Core.GameData;
 
@@ -15,7 +16,8 @@ public sealed record GameDataTarget(string? Language, IReadOnlyList<GameDataCell
 {
     public static GameDataTarget GameOwn { get; } = new(null, []);
 
-    public bool IsGameOwn => Language is null && Edits.Count == 0;
+    public bool AudioLimits { get; internal init; }
+    public bool IsGameOwn => Language is null && Edits.Count == 0 && !AudioLimits;
 }
 
 /// <summary>A database Arkive has changed in data2.lpk: the game's copy, kept to undo the change, and what was written.</summary>
@@ -25,7 +27,10 @@ public sealed record GameDataEntryBackup(string Entry, string BackupPath, string
 public sealed record GameDataArchiveState(
     int Version, string ArchivePath, string OriginalSha256, long OriginalLength, DateTime OriginalWriteTimeUtc, string AppliedSha256,
     long AppliedLength, DateTime AppliedWriteTimeUtc, IReadOnlyList<GameDataEntryBackup> Entries, string? Language,
-    int LanguageLines, IReadOnlyList<GameDataCellEdit> Edits, DateTimeOffset AppliedAt);
+    int LanguageLines, IReadOnlyList<GameDataCellEdit> Edits, DateTimeOffset AppliedAt)
+{
+    public bool AudioLimits { get; init; }
+}
 
 public sealed record GameDataWriteResult(int LanguageLines, int Cells, IReadOnlyList<string> Databases);
 
@@ -80,7 +85,7 @@ public sealed class GameDataArchive
 
     /// <summary>What data2.lpk holds now: Arkive's change while it is installed, else the game's own.</summary>
     public GameDataTarget Current() =>
-        LoadState() is { } state ? new GameDataTarget(state.Language, state.Edits) : GameDataTarget.GameOwn;
+        LoadState() is { } state ? new GameDataTarget(state.Language, state.Edits) { AudioLimits = state.AudioLimits } : GameDataTarget.GameOwn;
 
     /// <summary>The table databases in data2.lpk (EFTable_Item.db, and the jss/... variants), by name.</summary>
     public IReadOnlyList<string> Databases()
@@ -161,14 +166,20 @@ public sealed class GameDataArchive
 
     /// <summary>
     /// Makes data2.lpk hold <paramref name="target"/>: the game's databases with the chosen language written over the
-    /// English text and every edit applied. <see cref="GameDataTarget.GameOwn"/> puts back the game's own file.
+    /// English text and every edit applied. Language and mod writes preserve the separate Audio Limits tweak.
     /// </summary>
-    public async Task<GameDataWriteResult> WriteAsync(GameDataTarget target, CancellationToken cancellationToken = default)
+    public Task<GameDataWriteResult> WriteAsync(GameDataTarget target, CancellationToken cancellationToken = default) =>
+        WriteAsync(target, null, null, cancellationToken);
+
+    internal Task<GameDataWriteResult> WriteAudioLimitsAsync(GameDataTarget target, string expected, string? output) =>
+        WriteAsync(target, expected, output, CancellationToken.None);
+
+    private async Task<GameDataWriteResult> WriteAsync(GameDataTarget target, string? expected, string? output, CancellationToken cancellationToken)
     {
         await Writing.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
-            return await WriteLockedAsync(target, cancellationToken).ConfigureAwait(false);
+            return await WriteLockedAsync(target, expected, output, cancellationToken).ConfigureAwait(false);
         }
         finally
         {
@@ -176,7 +187,7 @@ public sealed class GameDataArchive
         }
     }
 
-    private async Task<GameDataWriteResult> WriteLockedAsync(GameDataTarget target, CancellationToken cancellationToken)
+    private async Task<GameDataWriteResult> WriteLockedAsync(GameDataTarget target, string? expected, string? output, CancellationToken cancellationToken)
     {
         RefuseWhileRunning();
         if (!File.Exists(ArchivePath)) throw new FileNotFoundException("The game's data2.lpk was not found.", ArchivePath);
@@ -186,6 +197,8 @@ public sealed class GameDataArchive
 
         var state = ReadState(writing: true);
         var current = await HashAsync(ArchivePath, cancellationToken).ConfigureAwait(false);
+        if (expected != null && current != expected)
+            throw new InvalidDataException("The settings archive changed while preparing Audio Limits.");
         if (state is not null && Replaced(state, current))
         {
             // The game wrote a new data2.lpk over Arkive's: that file is the game's own now.
@@ -195,6 +208,9 @@ public sealed class GameDataArchive
         if (state is not null && !current.Equals(state.AppliedSha256, StringComparison.OrdinalIgnoreCase))
             throw new InvalidDataException("data2.lpk was changed outside Arkive since Arkive last wrote it. Verify the game files in Steam, then try again.");
 
+        if (expected == null) target = target with { AudioLimits = state?.AudioLimits == true };
+        if (target.AudioLimits && TweakAudioLimits.Overlaps(target.Edits))
+            throw new InvalidOperationException(TweakAudioLimits.Conflict);
         var wanted = Wanted(target);
         var installed = state?.Entries.ToDictionary(item => item.Entry, StringComparer.OrdinalIgnoreCase) ??
                         new Dictionary<string, GameDataEntryBackup>(StringComparer.OrdinalIgnoreCase);
@@ -254,6 +270,8 @@ public sealed class GameDataArchive
         {
             LostArkDatabaseArchive.Replace(ArchivePath, replacements, staged, cancellationToken);
             var applied = await HashAsync(staged, cancellationToken).ConfigureAwait(false);
+            if (output != null && applied != output)
+                throw new InvalidDataException("Audio Limits settings verification failed before replacement.");
             if (target.IsGameOwn)
             {
                 if (!applied.Equals(originalSha, StringComparison.OrdinalIgnoreCase))
@@ -285,7 +303,8 @@ public sealed class GameDataArchive
                 ArchiveCommit.Replace(staged, ArchivePath, _statePath, JsonSerializer.Serialize(new GameDataArchiveState(
                     StateVersion, ArchivePath, originalSha, originalLength, originalWritten, applied, length, written,
                     backups.Values.OrderBy(item => item.Entry, StringComparer.OrdinalIgnoreCase).ToArray(), target.Language,
-                    target.Language is null ? 0 : languageLines, target.Edits, DateTimeOffset.UtcNow), JsonOptions));
+                    target.Language is null ? 0 : languageLines, target.Edits, DateTimeOffset.UtcNow)
+                    { AudioLimits = target.AudioLimits }, JsonOptions));
             }
         }
         finally
@@ -302,7 +321,8 @@ public sealed class GameDataArchive
     private static Dictionary<string, EntryChange> Wanted(GameDataTarget target)
     {
         var wanted = new Dictionary<string, EntryChange>(StringComparer.OrdinalIgnoreCase);
-        var groups = target.Edits.GroupBy(edit => GameDataValues.Entry(edit.Database), StringComparer.OrdinalIgnoreCase)
+        var combined = target.AudioLimits ? target.Edits.Concat(TweakAudioLimits.Limits) : target.Edits;
+        var groups = combined.GroupBy(edit => GameDataValues.Entry(edit.Database), StringComparer.OrdinalIgnoreCase)
             .ToDictionary(group => group.Key, group => (IReadOnlyList<GameDataCellEdit>)group.ToArray(), StringComparer.OrdinalIgnoreCase);
         if (target.Language is not null && !groups.ContainsKey(GameLanguageService.TextEntry)) groups[GameLanguageService.TextEntry] = [];
         foreach (var (entry, edits) in groups)
@@ -318,6 +338,8 @@ public sealed class GameDataArchive
     {
         MigrateLanguageState();
         var state = ArchiveCommit.Read<GameDataArchiveState>(ArchivePath, _statePath, writing, JsonOptions, item => item.AppliedSha256);
+        if (state is { Version: StateVersion, AudioLimits: false } && TweakAudioLimits.IsLegacyInstall(state))
+            return state with { Edits = [], AudioLimits = true };
         return state is null || state.Version == StateVersion ? state : throw new InvalidDataException("Unrecognized data2.lpk restore record.");
     }
 

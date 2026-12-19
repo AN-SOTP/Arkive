@@ -1,5 +1,6 @@
 using System.Text.Json;
 using Arkive.Core.Mods;
+using Arkive.Core.Tweaks;
 
 namespace Arkive.Core.GameData;
 
@@ -139,9 +140,10 @@ public sealed class GameDataModService
             needUpdate.Add(check.Mod.ModId);
             problems.Add($"{check.Mod.Manifest.Name}: {check.Message} Select the mod and choose 'Update for this game version'.");
         }
-        var target = new GameDataTarget(Archive.Current().Language,
-            resolution.Cells.Select(cell => cell.Winner.Edit).ToArray());
-        return new GameDataPlan(target, !Same(Archive.Current(), target), resolution, checks, problems.Distinct().ToArray(), needUpdate);
+        var current = Archive.Current();
+        var target = current with { Edits = resolution.Cells.Select(cell => cell.Winner.Edit).ToArray() };
+        if (current.AudioLimits && TweakAudioLimits.Overlaps(target.Edits)) problems.Add(TweakAudioLimits.Conflict);
+        return new GameDataPlan(target, !Same(current, target), resolution, checks, problems.Distinct().ToArray(), needUpdate);
     }
 
     /// <summary>Compares <paramref name="edits"/> with the game's own databases (Arkive's backups where it has changed them).</summary>

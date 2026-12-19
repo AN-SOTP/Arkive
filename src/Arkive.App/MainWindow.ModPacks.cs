@@ -106,13 +106,13 @@ public partial class MainWindow : Window
     }
 
     /// <summary>The overlap warning's lines: overlaps between the same two sides (a pack counts as one side) are summed.</summary>
-    private ModOverlapRow[] OverlapRows()
+    private ModOverlapRow[] OverlapRows(IReadOnlyList<ArkiveModOverlap>? overlaps = null)
     {
         ModOverlapSide Side(string modId, string name, int priority, string otherModId) =>
             _modPackManifest.PackOf(modId) is { } pack && !pack.Contains(otherModId)
                 ? new ModOverlapSide(modId, name, priority, pack)
                 : new ModOverlapSide(modId, name, priority, null);
-        return _modOverlaps
+        return (overlaps ?? _modOverlaps)
             .Select(overlap => (Overlap: overlap,
                 Winner: overlap.Tied ? new ModOverlapSide(overlap.WinnerModId, overlap.WinnerName, overlap.WinnerPriority, null)
                     : Side(overlap.WinnerModId, overlap.WinnerName, overlap.WinnerPriority, overlap.OtherModId),
@@ -362,8 +362,12 @@ public partial class MainWindow : Window
     /// <summary>Selects the mod that loses the overlap and opens its Conflicts tab, which lists the shared assets.</summary>
     private void ModOverlapShow_Click(object sender, RoutedEventArgs e)
     {
-        if ((sender as FrameworkElement)?.DataContext is not ModOverlapRow overlap ||
-            _modLibraryRows.FirstOrDefault(row =>
+        if ((sender as FrameworkElement)?.DataContext is ModOverlapRow overlap) ShowOverlap(overlap);
+    }
+
+    private void ShowOverlap(ModOverlapRow overlap)
+    {
+        if (_modLibraryRows.FirstOrDefault(row =>
                 row.Entry.ModId.Equals(overlap.Other.ModId, StringComparison.OrdinalIgnoreCase)) is not { } row) return;
         RevealMod(row);
         if (row.Group is { IsPack: true, IsExpanded: false } group)

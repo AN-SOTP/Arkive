@@ -411,11 +411,14 @@ public sealed partial class NativeParticleRenderer : IDisposable
             {
                 if (skipped.Count != 0) return new(null, summary, drawn, 0);
                 _compositor ??= new NativeSceneCompositor(device, context);
+                ID3D11Buffer? adjustments = null;
+                if (arena == null && frame.Scene is { Lighting: { Channel: 0, Grade: { } grade } } && (_flags & 7) == 0)
+                    adjustments = Buffer(new[] { new Vector4(MathF.Pow(2, grade.X), grade.Y, grade.Z, 1) }, BindFlags.ConstantBuffer, 41);
                 var readback = _compositor.Draw(_target!, _textures[(ParticleShaderPlanner.SceneColour, false)], width, height, output,
                     offsets > 0 ? _offsets : null, frame.Scene == null || _mapView?.Environment == -1 ? null : _zoneGrade, _zoneLut,
                     _modulated ? _transmission : null, _hdrScene && arena != null ? (_mapEnvironment ?? arena.Lighting).PostProcess.BloomKernelSize : 0,
                     slot, frame.Output == NativeOutput.Live,
-                    frame.Scene is { Lighting.Channel: 0 } && arena == null && (_flags & 7) == 0, frame.Resolve2x);
+                    frame.Scene is { Lighting.Channel: 0 } && arena == null && (_flags & 7) == 0, frame.Resolve2x, adjustments);
                 return new(null, summary, drawn, 0, true, _hdrScene && arena != null ? _floorFound : null, readback);
             }
             using var staging = device.CreateTexture2D(Hdr, width, height, mipLevels: 1,

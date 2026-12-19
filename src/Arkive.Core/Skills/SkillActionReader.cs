@@ -328,7 +328,7 @@ public static class SkillActionReader
 
     // Combat notifies (hits, stage moves, ground warnings) hold two strings after their 40-byte header: a note the
     // developers may leave (usually empty) and the notify's name ("notify"); their values follow the name.
-    private static int? CombatValuesStart(ReadOnlySpan<byte> data, int headEnd)
+    internal static int? CombatValuesStart(ReadOnlySpan<byte> data, int headEnd)
     {
         var at = headEnd + 40;
         for (var text = 0; text < 2; text++)
@@ -486,6 +486,12 @@ public static class SkillActionReader
         while (position + 6 <= data.Length)
         {
             var length = BinaryPrimitives.ReadInt32LittleEndian(data[position..]);
+            // A field ending in 2 before a 32-byte class name looks like the string " " and swallows its length.
+            if (length == 2 && position + 8 <= data.Length && data[(position + 8)..].StartsWith("CEFActionNotify_"u8))
+            {
+                position += 4;
+                continue;
+            }
             if (length is >= 2 and <= 512 && position + 4 + length <= data.Length && data[position + 3 + length] == 0 &&
                 IsPrintable(data.Slice(position + 4, length - 1)))
             {

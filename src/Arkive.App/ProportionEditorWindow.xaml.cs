@@ -215,11 +215,19 @@ public partial class ProportionEditorWindow : Window
         var follow = _follow;
         var models = await Task.Run(async () =>
         {
-            var built = new List<BodyProportionModel>();
-            foreach (var piece in _pieces)
-                built.Add(BodyProportionEngine.Build(await File.ReadAllBytesAsync(piece.EditableGlbPath, token), follow, piece.Profile,
-                    piece.Request.ObjectName));
-            return built;
+            var built = new BodyProportionModel[_pieces.Count];
+            foreach (var group in BodyProportionPairs.Group(_pieces.Select(piece => piece.Request).ToArray()))
+            {
+                (byte[] Glb, BodyProportionModel Model)? lower = null;
+                foreach (var index in group.Where(i => i != group.Key).Prepend(group.Key))
+                {
+                    var piece = _pieces[index];
+                    var bytes = await File.ReadAllBytesAsync(piece.EditableGlbPath, token);
+                    built[index] = BodyProportionEngine.Build(bytes, follow, piece.Profile, piece.Request.ObjectName, lower);
+                    if (index == group.Key) lower = (bytes, built[index]);
+                }
+            }
+            return built.ToList();
         }, token);
         var layout = new List<object>();
         var file = Path.Combine(_workDirectory!, $"bases-{++_basesVersion}.bin");

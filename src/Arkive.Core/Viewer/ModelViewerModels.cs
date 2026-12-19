@@ -13,6 +13,7 @@ public sealed record ModelViewerRequest(
     string ObjectName)
 {
     public IReadOnlyList<ModelViewerRequest>? LookMaterials { get; init; }
+    public IReadOnlyList<ModelViewerRequest> LookTextures { get; init; } = [];
 }
 
 public sealed record ModelViewerProgress(string Stage, string Detail);

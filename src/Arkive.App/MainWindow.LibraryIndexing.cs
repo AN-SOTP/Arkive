@@ -139,7 +139,7 @@ public partial class MainWindow : Window
         {
             StatusText.Text = "Library indexing failed.";
             Log($"Library index failed: {exception}");
-            MessageBox.Show(
+            ArkiveDialog.Show(
                 this,
                 exception.Message,
                 "Arkive library index error",

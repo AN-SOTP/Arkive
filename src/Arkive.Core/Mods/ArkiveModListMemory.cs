@@ -31,7 +31,10 @@ public sealed record RememberedMod(
     bool AuthoringPending,
     ArkiveModGameDataStatus? GameData,
     ArkiveModGameDataStatus? Looks,
-    IReadOnlyList<RememberedAsset> Assets);
+    IReadOnlyList<RememberedAsset> Assets)
+{
+    public bool WarningsInstalled { get; init; }
+}
 
 /// <param name="LibrarySha256">The mod library file the list was worked out from.</param>
 /// <param name="OutsideChangeCount">Game files found changed outside this Arkive.</param>
@@ -90,7 +93,7 @@ public static class ArkiveModListMemory
                     asset.Edit is not { } edit ? null : new RememberedEdit(
                         edit.Kind, edit.EditId, edit.ManifestPath, edit.DisplayName, edit.SourcePackagePath,
                         edit.ObjectName, edit.Included, ArkiveModApplyService.ChangesNothing(edit))))
-                    .ToArray()))
+                    .ToArray()) { WarningsInstalled = status.WarningsInstalled })
                 .ToArray());
     }
 
@@ -175,6 +178,7 @@ public static class ArkiveModListMemory
                 OutsideChange = remembered.OutsideChange,
                 GameData = remembered.GameData,
                 Looks = remembered.Looks,
+                WarningsInstalled = remembered.WarningsInstalled,
             });
         }
         return new RecalledModList(statuses, pending, list.OutsideChangeCount);

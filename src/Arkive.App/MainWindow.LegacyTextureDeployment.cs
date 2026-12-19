@@ -101,7 +101,7 @@ public partial class MainWindow : Window
             exception is IOException or UnauthorizedAccessException or NotSupportedException or ArgumentException)
         {
             Log($"Mod install preflight failed: bundle={_selectedModBundlePath}, error={exception}");
-            MessageBox.Show(
+            ArkiveDialog.Show(
                 this, exception.Message, "Arkive mod installation",
                 MessageBoxButton.OK, MessageBoxImage.Error);
             return;
@@ -109,13 +109,13 @@ public partial class MainWindow : Window
 
         if (!preflight.CanInstall)
         {
-            MessageBox.Show(
+            ArkiveDialog.Show(
                 this, preflight.Summary, "Arkive mod installation",
                 MessageBoxButton.OK, MessageBoxImage.Information);
             return;
         }
 
-        var confirmation = MessageBox.Show(
+        var confirmation = ArkiveDialog.Show(
             this,
             $"Install '{preflight.Bundle.DisplayName}'?\n\n" +
             $"Arkive will modify this game package:\n{preflight.TargetPath}\n\n" +
@@ -163,7 +163,7 @@ public partial class MainWindow : Window
             StatusText.Text = result.RecoveredInterruptedOperation
                 ? "The interrupted installation was recovered and verified. Restore remains available."
                 : "Mod installed and verified. The original package backup and restore receipt are ready.";
-            MessageBox.Show(
+            ArkiveDialog.Show(
                 this,
                 $"{result.Receipt.DisplayName} is installed.\n\n" +
                 $"Original backup:\n{result.Receipt.BackupPath}\n\n" +
@@ -180,7 +180,7 @@ public partial class MainWindow : Window
             Log(
                 $"Controlled mod install failed: bundle={request.BundleManifestPath}, " +
                 $"target={preflight.TargetPath}, backup={preflight.BackupPath}, error={exception}");
-            MessageBox.Show(
+            ArkiveDialog.Show(
                 this, exception.Message, "Arkive mod installation",
                 MessageBoxButton.OK, MessageBoxImage.Error);
         }
@@ -217,7 +217,7 @@ public partial class MainWindow : Window
             exception is IOException or UnauthorizedAccessException or NotSupportedException or ArgumentException)
         {
             Log($"Mod restore preflight failed: bundle={_selectedModBundlePath}, error={exception}");
-            MessageBox.Show(
+            ArkiveDialog.Show(
                 this, exception.Message, "Arkive original-package restore",
                 MessageBoxButton.OK, MessageBoxImage.Error);
             return;
@@ -225,13 +225,13 @@ public partial class MainWindow : Window
 
         if (!preflight.CanRestore)
         {
-            MessageBox.Show(
+            ArkiveDialog.Show(
                 this, preflight.Summary, "Arkive original-package restore",
                 MessageBoxButton.OK, MessageBoxImage.Information);
             return;
         }
 
-        var confirmation = MessageBox.Show(
+        var confirmation = ArkiveDialog.Show(
             this,
             $"Restore the original package for '{preflight.Bundle.DisplayName}'?\n\n" +
             $"Installed mod package:\n{preflight.TargetPath}\n\n" +
@@ -274,7 +274,7 @@ public partial class MainWindow : Window
                     $"Mod restore check: status={check.Status}, code={check.Code}, message={check.Message}");
             }
             StatusText.Text = "The original package was restored and verified. This mod can be installed again.";
-            MessageBox.Show(
+            ArkiveDialog.Show(
                 this,
                 $"The original package was restored and verified.\n\n{result.Receipt.TargetPath}\n\n" +
                 "Arkive retained the content-addressed backup and receipt for audit and future reinstall use.",
@@ -290,7 +290,7 @@ public partial class MainWindow : Window
             Log(
                 $"Controlled original restore failed: bundle={request.BundleManifestPath}, " +
                 $"target={preflight.TargetPath}, backup={preflight.BackupPath}, error={exception}");
-            MessageBox.Show(
+            ArkiveDialog.Show(
                 this, exception.Message, "Arkive original-package restore",
                 MessageBoxButton.OK, MessageBoxImage.Error);
         }
@@ -408,7 +408,7 @@ public partial class MainWindow : Window
                 $"Staged-UPK UModel inspection failed: mode={action}, " +
                 $"manifest={_selectedReplacementUpkBuildPath}, " +
                 $"output={_selectedReplacementUpkOutputPath ?? "none"}, error={exception}");
-            MessageBox.Show(
+            ArkiveDialog.Show(
                 this,
                 exception.Message,
                 "Arkive staged-UPK inspection",

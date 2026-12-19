@@ -19,21 +19,38 @@ public sealed partial class NativeParticleRenderer
         private void DrawShadows(NativeSceneFrame scene, Vector4[] frame, NativeParticleFrame particles,
             ParticleEditorAssets assets, CancellationToken token)
         {
-            if (arena == null) return;
-            bool directional = (_mapEnvironment ?? arena.Lighting).SunBrightness > 0 && frame[75].Y > 0;
-            if (_shadowCamera == null || _mapShadowDirty)
+            bool portrait = arena == null;
+            if (portrait && (LegacyMaterials || (_flags & 15) != 0 || scene.Lighting.Channel != 0 ||
+                scene.Lighting.Mode is 1 or 2 || _sections.Length == 0 ||
+                frame[76].X + frame[76].Y + frame[76].Z <= 0 || new Vector3(frame[75].X, frame[75].Y, frame[75].Z).LengthSquared() < 1e-6f)) return;
+            bool directional = portrait || (_mapEnvironment ?? arena!.Lighting).SunBrightness > 0 && frame[75].Y > 0;
+            if (portrait || _shadowCamera == null || _mapShadowDirty)
             {
                 _mapShadowDirty = false;
                 var centre = _mapView == null ? Vector3.Zero : Rgb(_mapView.Focus);
+                float extent = 72;
+                if (portrait)
+                {
+                    // Use the posed character, including attached parts, to fit the map independently of the camera.
+                    Vector3 min = new(float.PositiveInfinity), max = new(float.NegativeInfinity);
+                    for (int i = 0; i < _sections.Length; i++)
+                        if (scene.Poses[i] is { } pose)
+                            SampleSection(_sections[i], pose, Matrix4x4.Identity, ref min, ref max);
+                    if (!float.IsFinite(min.X)) return;
+                    centre = (min + max) * .5f;
+                    extent = Math.Max(.25f, Vector3.Distance(min, max) * 1.35f);
+                    frame[83].Y = extent / ShadowSize;
+                }
                 var light = directional ? Vector3.Normalize(new Vector3(frame[75].X, frame[75].Y, frame[75].Z)) : Vector3.UnitY;
                 var up = MathF.Abs(light.Y) > .98f ? Vector3.UnitZ : Vector3.UnitY;
-                var vp = Matrix4x4.CreateLookAt(centre + light * 80, centre, up) *
-                         Matrix4x4.CreateOrthographic(72, 72, .1f, 160);
+                float distance = extent * (80f / 72);
+                var vp = Matrix4x4.CreateLookAt(centre + light * distance, centre, up) *
+                         Matrix4x4.CreateOrthographic(extent, extent, distance / 800, 2 * distance);
                 var data = (Vector4[])frame.Clone();
                 var matrices = System.Runtime.InteropServices.MemoryMarshal.Cast<Vector4, Matrix4x4>(data.AsSpan(0, 8));
                 matrices[0] = vp;
                 Matrix4x4.Invert(vp, out matrices[1]);
-                data[8] = new(centre + light * 80, 1);
+                data[8] = new(centre + light * distance, 1);
                 if (_shadowCamera == null) _shadowCamera = Keep(device.CreateBuffer<Vector4>(data, BindFlags.ConstantBuffer));
                 else context.UpdateSubresource(data, _shadowCamera);
                 // The game mesh factories take centimetres; the scene and its light projection use metres.
@@ -53,7 +70,7 @@ public sealed partial class NativeParticleRenderer
                 sampler.Filter = Filter.ComparisonMinMagLinearMipPoint;
                 sampler.ComparisonFunc = ComparisonFunction.LessEqual;
                 _shadowSampler ??= Keep(device.CreateSamplerState(sampler));
-                if (directional)
+                if (directional && !portrait)
                 {
                     _staticShadow ??= Keep(device.CreateTexture2D(Format.D32_Float, ShadowSize, ShadowSize, mipLevels: 1, bindFlags: BindFlags.DepthStencil));
                     using var depth = device.CreateDepthStencilView(_staticShadow);
@@ -81,7 +98,12 @@ public sealed partial class NativeParticleRenderer
             if (directional && _staticShadow != null) context.CopyResource(_dynamicShadow!, _staticShadow);
             else context.ClearDepthStencilView(_shadowView!, DepthStencilClearFlags.Depth, 1, 0);
             SetShadowTarget(_shadowView!);
-            DrawSections(scene, SurfacePass.Opaque);
+            DrawSections(scene, SurfacePass.Shadow);
+            if (portrait)
+            {
+                context.ClearState();
+                return;
+            }
             var budget = (_verticesLeft, _drawsLeft, _submittedLeft);
             DrawSolidEmitters(particles, assets, null, token, _shadowParticleCamera);
             (_verticesLeft, _drawsLeft, _submittedLeft) = budget;

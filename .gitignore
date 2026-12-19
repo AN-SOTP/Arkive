@@ -24,6 +24,8 @@ __pycache__/
 outputs/
 *.upk
 *.arkive
+*.cus
+/character-presets/
 *.glb
 *.gltf
 *.psk

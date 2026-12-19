@@ -332,7 +332,7 @@ public partial class MainWindow
             SoundStatusText.Text = "You have not replaced any sounds, so there is nothing to restore.";
             return;
         }
-        if (MessageBox.Show(this,
+        if (ArkiveDialog.Show(this,
                 $"Put the game's original audio back for all {records.Count:N0} clip(s) you replaced?",
                 "Restore all sounds", MessageBoxButton.YesNo, MessageBoxImage.Question) != MessageBoxResult.Yes)
             return;

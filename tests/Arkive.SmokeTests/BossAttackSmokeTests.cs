@@ -1,5 +1,6 @@
 using System.Numerics;
 using Arkive.Core.BossAttacks;
+using Arkive.Core.Mods;
 using Arkive.Core.Skills;
 
 namespace Arkive.SmokeTests;
@@ -15,6 +16,7 @@ internal static class BossAttackSmokeTests
         new("boss attacks read a monster action's hits, ground warnings and conditional stage moves", TestAttack),
         new("boss attacks continue held casts via stage links without overriding timed moves", TestStageLinks),
         new("boss attack variants keep their own branch targets and Just Guard warnings", TestVariants),
+        new("boss attack Nightmare warnings preserve modes and only copy matching casts", TestNightmareWarnings),
         new("boss attack difficulty evidence separates names, changes and unknown modes", TestDifficulties),
         new("boss attacks read a projectile's timers, repeats and flight and place its hits where it lands", TestProjectile),
         new("boss attacks place timed nested particle systems in the projectile frame", TestProjectileEffects),
@@ -188,6 +190,31 @@ internal static class BossAttackSmokeTests
         var shadow = new BossDifficultyIndex([new(10, 0, 1, 0, 0, hit.Id, 99), new(10, 0, 1, 1, 0, hit.Id, 77)], [(10, "Nightmare")]);
         Assert(shadow.Catalogue(boss, [attack]).Single().Difficulties.Any(d => d is { Mode: "Nightmare", Evidence: "candidate" }),
             "missed a possible base effect");
+    }
+
+    private static void TestNightmareWarnings()
+    {
+        var writer = new Writer().Text("CEFActionObject").Ints(0, 4306515).Wide("grab").Zeros(20);
+        void Stage(string animation, int count) =>
+            writer.Text("CEFActionStage").Zeros(48).Text("Main").Floats(2, 1).Zeros(28).Ints(-1).Zeros(12).Ints(count)
+                .Notify("Anim", 0, 2).Text("Anim").Zeros(8).Text(animation).Zeros(24);
+
+        writer.Ints(3, 1, 1);
+        Stage("Cast", 2);
+        writer.Combat("Effect", 1, .1f, 1, 1, 430630601).Ints(1, 2, 1);
+        Stage("Cast", 3);
+        writer.Notify("PlayDecalEffect", .3f, .7f).Zeros(4).Text("notify").Ints(100, 6002).Zeros(56)
+            .Ints(430630601).Zeros(24).Ints(2, 0, 4);
+        writer.Combat("Effect", 1, .1f, 1, 1, 430630601).Ints(1, 3, 1);
+        Stage("Different", 2);
+        writer.Combat("Effect", 1, .1f, 1, 1, 430630601);
+        var bytes = NightmareWarnings.Build(writer.Bytes);
+        var stages = SkillActionReader.Read(bytes).Single().Stages;
+        Assert(stages[0].Notifies.Single(n => n.Decal != null) is { Start: .3f, Decal.Modes: [2] } &&
+            stages[1].Notifies.Single(n => n.Decal != null).Decal!.Modes is [0, 4, 2] &&
+            stages[2].Notifies.All(n => n.Decal == null), "warning leaked between casts or difficulties");
+        Assert(stages.All(s => s.Notifies.Single(n => n.SkillEffectId == 430630601).Start == 1), "hit changed");
+        Assert(NightmareWarnings.Build(bytes).SequenceEqual(bytes), "repeated application changed warnings");
     }
 
     private static void TestVariants()

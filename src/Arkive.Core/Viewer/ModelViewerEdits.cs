@@ -16,7 +16,9 @@ public sealed record ModelViewerEdits(
     IReadOnlyDictionary<string, ModelViewerMaterialEdit> Materials,
     IReadOnlyList<string> WatchedFiles)
 {
-    public bool IsEmpty => MeshGlbPath is null && TextureImages.Count == 0 && Materials.Count == 0;
+    internal bool IsStudio { get; init; }
+    internal Outfits.FaceShape? FaceShape { get; init; }
+    public bool IsEmpty => MeshGlbPath is null && TextureImages.Count == 0 && Materials.Count == 0 && FaceShape is null;
 
     /// <summary>Every file the edits read, for watching.</summary>
     public IEnumerable<string> Files =>

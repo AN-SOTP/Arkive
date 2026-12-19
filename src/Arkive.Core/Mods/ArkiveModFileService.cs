@@ -447,7 +447,14 @@ public static class ArkiveModFileService
                 $"This mod targets game profile '{manifest.GameProfile}'. Arkive supports {ArkiveModBundleService.WesternGlobalProfile}.");
         if (manifest.UpdatedAt < manifest.CreatedAt)
             Refuse("ARK029", "The mod's update time precedes its creation time.");
-        if (manifest.Assets is null || manifest.Assets.Count == 0 && manifest.GameData is null ||
+        if (manifest.NightmareWarnings is { } recipe)
+        {
+            if (manifest.FormatVersion != ArkiveModFileFormat.NightmareFormatVersion ||
+                manifest.Assets is not { Count: 0 } || manifest.GameData is not null || manifest.Looks is not null ||
+                !NightmareWarningArchive.Supports(recipe))
+                Refuse("ARK049", "This mod requests unsupported data3.lpk changes or mixes them with other edits.");
+        }
+        if (manifest.Assets is null || manifest.Assets.Count == 0 && manifest.GameData is null && manifest.NightmareWarnings is null ||
             manifest.Assets.Count > ArkiveModFileFormat.MaximumAssets)
             Refuse("ARK030",
                 $"A mod must contain between 1 and {ArkiveModFileFormat.MaximumAssets:N0} assets.");

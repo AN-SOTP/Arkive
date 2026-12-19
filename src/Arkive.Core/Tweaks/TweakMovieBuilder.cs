@@ -27,7 +27,13 @@ public static class TweakCode
     /// The code blocks to add to a movie, one per class as the Haxe compiler's SWC holds them, with the chosen tweaks
     /// and options (JSON) written into Options, and every typed null made untyped (see AbcInstructions.UntypeNulls).
     /// </summary>
-    public static IReadOnlyList<GfxTag> ForSettings(byte[] swf, TweakSettings settings) => ForSettings(swf, settings.ToGameJson());
+    public static IReadOnlyList<GfxTag> ForSettings(byte[] swf, TweakSettings settings)
+    {
+        var tables = new Dictionary<string, Dictionary<string, JsonElement>>();
+        if (settings.Enabled.ContainsKey(BuffPriorities.Tweak))
+            tables[BuffPriorities.Tweak] = new() { ["supportIds"] = JsonSerializer.SerializeToElement(BuffPriorities.SupportIds) };
+        return ForSettings(swf, settings.ToGameJson(), Tables(tables));
+    }
 
     /// <summary>
     /// The code blocks with this settings JSON (the shape Options.hx reads) and these game tables (<see cref="Tables"/>)

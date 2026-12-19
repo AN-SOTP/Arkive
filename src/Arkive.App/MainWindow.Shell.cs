@@ -89,6 +89,11 @@ public partial class MainWindow : Window
             PackageAliasText.Text = "Mod Library";
             PathText.Text = "Enable mods and set priorities; Apply changes updates the game.";
         }
+        else if (MainTabControl.SelectedItem == CharacterStudioTab)
+        {
+            PackageAliasText.Text = "Character Studio";
+            PathText.Text = "Combine wardrobe pieces and preview your mods without changing the game.";
+        }
         else if (MainTabControl.SelectedItem == OutfitSwapTab)
         {
             PackageAliasText.Text = "Outfit Swap";

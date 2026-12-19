@@ -171,7 +171,8 @@ internal ref struct NativeFrameReader(ReadOnlySpan<byte> data)
             overlays[i] = new(kind, vertices);
         }
         var lights = Floats(Count(32) * 8);
-        var mode = Count(0xCFF);
+        var mode = Count(0x70FF);
+        if ((mode >> 8 & 31) > 16) throw new InvalidDataException("Invalid shader output.");
         if ((mode >> 2 & 7) > 5) throw new InvalidDataException("Invalid material mode.");
         var backdrop = Count(2);
         var blur = Float();
@@ -179,10 +180,18 @@ internal ref struct NativeFrameReader(ReadOnlySpan<byte> data)
         var colour = Floats(3);
         if (!float.IsFinite(blur) || blur is < 0 or > 1 || !sun.All(float.IsFinite) || !colour.All(float.IsFinite))
             throw new InvalidDataException("Invalid scene lighting.");
+        Vector3? grade = null;
+        if ((mode & 0x4000) != 0)
+        {
+            var adjustments = new Vector3(Float(), Float(), Float());
+            if (!float.IsFinite(adjustments.LengthSquared())) throw new InvalidDataException("Invalid image adjustments.");
+            grade = Vector3.Clamp(adjustments, new(-3, 0, 0), new(3, 2, 3));
+        }
         var lighting = new NativeLighting(mode & 3, backdrop, blur, sun, colour, ReadMap(), ReadMap())
         {
-            Flags = mode >> 2 & 31,
-            Channel = mode >> 8,
+            Flags = (mode >> 2 & 31) | ((mode & 0x2000) != 0 ? NativeLighting.Legacy : 0),
+            Channel = mode >> 8 & 31,
+            Grade = grade,
             Map = (mode & 128) == 0 ? null : ReadMapOptions()
         };
         return new(ground, background, streams, sections, poses, overlays, lights, lighting);
@@ -219,9 +228,11 @@ internal sealed record NativeProbe(int Kind, int Width, int Height, float[] Valu
 internal sealed record NativeLighting(int Mode, int Background, float Blur, float[] Sun, float[] Colour,
     NativeProbe? Environment, NativeProbe? Sky)
 {
+    public const int Legacy = 32;
     public const int Width = 768, Height = 1024;
     public int Flags { get; init; }
     public int Channel { get; init; }
+    public Vector3? Grade { get; init; }
     public NativeMapOptions? Map { get; init; }
 }
 

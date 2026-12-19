@@ -265,7 +265,7 @@ public static class TweakCatalog
                 new TweakChoice("accept", "Auto-Accept (tick and press OK)"),
             ], Single: true),
         ]),
-        new("buffstack", "Buff Icon Stacking", "Places support buff icons in a separate row above other buffs.", TweakRisk.Display,
+        new(BuffPriorities.Tweak, "Buff Icon Stacking", "Places support buffs and buffs you choose in a separate row above other buffs.", TweakRisk.Display,
         [
             H(Components, "components", "ark.controls.BaseList", "updateAlign", "arkive.tweaks.BuffStack.onUpdateAlign", AbcHookKind.Before),
             H("efui_quickslot", "quickslot", "ark.ui.quickSlot.QuickSLotBuffSlotManager", "configUI", "arkive.tweaks.BuffStack.onBarConfigUI"),

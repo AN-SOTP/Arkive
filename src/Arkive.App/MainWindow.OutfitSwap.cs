@@ -186,11 +186,16 @@ public partial class MainWindow
                 return new OutfitSwapClass(GameClassNames.Label(name), item.Code!, body, family);
             })
             .DistinctBy(item => item.Code).OrderBy(item => item.Label, StringComparer.CurrentCultureIgnoreCase).ToArray();
-        foreach (var box in new[] { OutfitSwapWearClassBox, OutfitSwapReplaceClassBox })
+        foreach (var box in new[] { OutfitSwapWearClassBox, OutfitSwapReplaceClassBox, StudioClassBox })
         {
             var selected = (box.SelectedItem as OutfitSwapClass)?.Code;
             box.ItemsSource = new object[] { "All classes" }.Concat(_outfitSwapClasses).ToArray();
             box.SelectedItem = _outfitSwapClasses.FirstOrDefault(item => item.Code == selected) ?? box.Items[0];
+        }
+        if (_studioPreset is not null)
+        {
+            UpdateStudioAppearance();
+            RefreshStudio();
         }
     }
 

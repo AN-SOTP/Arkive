@@ -99,31 +99,16 @@ public partial class MainWindow
         var rows = SelectedModRows();
         if (rows.Length == 0 || !ModLibraryIdle) return;
         var input = new TextBox { Text = rows[0].Priority.ToString() };
-        var confirm = new Button { Content = "Set priority", IsDefault = true, Style = (Style)FindResource("PrimaryButtonStyle") };
-        var buttons = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right };
-        buttons.Children.Add(new Button { Content = "Cancel", IsCancel = true });
-        buttons.Children.Add(confirm);
-        var dialog = new Window
-        {
-            Owner = this, Title = "Mod priority", WindowStartupLocation = WindowStartupLocation.CenterOwner,
-            Width = 410, SizeToContent = SizeToContent.Height, ResizeMode = ResizeMode.NoResize,
-            Background = Background, Foreground = Foreground,
-            Content = new StackPanel
-            {
-                Margin = new Thickness(18),
-                Children =
-                {
-                    new TextBlock { Text = $"Priority for {rows.Length} selected mod(s)", FontWeight = FontWeights.SemiBold },
-                    new TextBlock { Text = $"Enter {ArkiveModLibrary.MinimumPriority} to {ArkiveModLibrary.MaximumPriority}. Higher wins. Equal priorities may conflict.",
-                        TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 6, 0, 12) },
-                    input, buttons
-                }
-            }
-        };
-        confirm.Click += (_, _) => dialog.DialogResult = true;
+        var dialog = new DialogWindow(this, "Set mod priority", symbol: "sort");
+        dialog.Add(DialogWindow.Text($"Priority for {rows.Length:N0} selected mod(s)", 16, bold: true));
+        dialog.Add(DialogWindow.Text($"Enter {ArkiveModLibrary.MinimumPriority} to {ArkiveModLibrary.MaximumPriority}. Higher wins. Equal priorities may conflict.",
+            14, "TextSecondaryBrush"), 6);
+        dialog.Add(input);
+        dialog.Choice("Cancel", MessageBoxResult.Cancel);
+        var confirm = dialog.Choice("Set priority", MessageBoxResult.Yes, true, isDefault: true);
         input.TextChanged += (_, _) => confirm.IsEnabled = ReadPriority(input.Text) is not null;
-        dialog.Loaded += (_, _) => { input.Focus(); input.SelectAll(); };
-        if (dialog.ShowDialog() == true && ReadPriority(input.Text) is { } priority && ModLibraryIdle)
+        dialog.ContentRendered += (_, _) => { input.Focus(); input.SelectAll(); };
+        if (dialog.Ask() == MessageBoxResult.Yes && ReadPriority(input.Text) is { } priority && ModLibraryIdle)
             await SaveGroupPriorityAsync(rows, priority, relative: false);
     }
 

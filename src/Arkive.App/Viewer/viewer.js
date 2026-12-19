@@ -12,7 +12,7 @@ const $ = (id) => document.getElementById(id);
 // Shown in a frame of another Arkive page (Boss Attacks' 3D view), the viewer talks to Arkive through that page and
 // shows only its 3D view: the page around it has the controls.
 import { createEffectPreview } from './native-playback.js';
-import { createViewport, studio, environmentProbe } from './viewport.js';
+import { createViewport, studio, environmentProbe, prepareCubePixels } from './viewport.js';
 
 const embeddedHost = window.parent !== window ? window.parent.arkiveEmbeddedHost ?? null : null;
 if (embeddedHost) document.documentElement.classList.add('embedded');
@@ -238,7 +238,7 @@ function recipeMaterial(info, plan, game, bake = false, part = null) {
         material.userData.nativeConstants = (_, baking) => {
           material.onBeforeRender();
           vectors.forEach((v, i) => v.toArray(values, i * 4));
-          if (baking) {
+          if (baking || (!state.legacyMaterials && (game.directional || game.realPbr))) {
             if (game.rimIntensitySlot != null) values[game.rimIntensitySlot] = original[game.rimIntensitySlot];
             if (game.emissiveIntensitySlot != null) values[game.emissiveIntensitySlot] = original[game.emissiveIntensitySlot];
           }
@@ -460,18 +460,26 @@ function focus() {
   for (const mesh of meshes) if (!mesh.userData.summoned) box.expandByObject(mesh);
   if (box.isEmpty()) return;
   state.bounds.copy(box);
+  const portrait = state.studioAngle !== undefined && /_face_sk$/i.test(state.scene?.parts?.[0]?.objectName);
+  if (portrait) {
+    const head = new THREE.Box3();
+    for (const mesh of meshes) if (mesh.userData.part === 0) head.expandByObject(mesh);
+    if (!head.isEmpty()) box.copy(head);
+  }
   const center = box.getCenter(new THREE.Vector3());
   const radius = box.getSize(new THREE.Vector3()).length() / 2;
   const distance = radius / Math.sin(THREE.MathUtils.degToRad(camera.fov / 2));
   camera.near = Math.max(0.001, radius / 500);
-  camera.far = radius * 100;
+  camera.far = state.studioAngle ? Math.max(800, radius * 100) : radius * 100;
   camera.updateProjectionMatrix();
-  camera.position.copy(center).add(new THREE.Vector3(1, 0.15, 0.35).normalize().multiplyScalar(distance * 1.05));
+  const view = new THREE.Vector3(1, portrait ? 0 : 0.15, state.studioAngle === undefined ? 0.35 : 0).normalize();
+  if (state.studioAngle) view.applyAxisAngle(new THREE.Vector3(0, 1, 0), state.studioAngle);
+  camera.position.copy(center).add(view.multiplyScalar(distance * 1.05));
   controls.target.copy(center);
   controls.update();
   // Boss attacks and arena geometry share the spawn origin. The rest-pose bounds may
   // include hanging cloth or weapons well below the collision plane.
-  grid.position.set(center.x, embeddedHost ? 0 : box.min.y, center.z);
+  grid.position.set(center.x, embeddedHost ? 0 : state.bounds.min.y, center.z);
   grid.scale.setScalar(Math.max(0.25, radius));
   requestRender();
 }
@@ -1038,6 +1046,17 @@ async function load(message) {
   $('loading').textContent = `Loading ${message.scene.object.objectName}…`;
   if (message.remember === false) preferences.remember = false;
   if (!preferences.restored) restorePreferences();
+  if (Number.isFinite(message.studioYaw)) {
+    const previous = state.studioAngle ?? 0;
+    state.studioAngle = -message.studioYaw * Math.PI / 32768;
+    window.arkiveViewer.arena = message.studioYaw !== 0;
+    document.querySelector('[data-toggle="grid"]').disabled = window.arkiveViewer.arena;
+    if (keep && previous !== state.studioAngle) {
+      const up = new THREE.Vector3(0, 1, 0);
+      keep.position.applyAxisAngle(up, state.studioAngle - previous);
+      keep.target.applyAxisAngle(up, state.studioAngle - previous);
+    }
+  }
   if (!window.arkivePalette && message.theme) document.documentElement.dataset.theme = message.theme;
   for (const t of state.textures.values()) t.dispose();
   for (const m of state.materialCache.values()) m.dispose();
@@ -1066,6 +1085,10 @@ async function load(message) {
   $('uvSelect').innerHTML = Array.from({ length: uvSets }, (_, i) => `<option value="${i}">${i}</option>`).join('');
   try {
     await loadModel();
+    if (state.studioAngle && state.model) {
+      state.model.rotation.y += state.studioAngle;
+      state.model.updateMatrixWorld(true);
+    }
     for (const option of $('lodSelect').options) option.disabled = !state.lods.has(Number(option.value));
     applyMaterials();
     applyLighting();
@@ -1107,6 +1130,7 @@ async function load(message) {
 host?.addEventListener('message', (event) => {
   const message = event.data;
   if (message?.type === 'load') load(message);
+  if (message?.type === 'studioReflection') arenaLighting(message.name, message.angle);
   if (message?.type === 'progress') { $('loading').hidden = false; $('loading').textContent = message.text; }
   if (message?.type === 'error') { $('loading').hidden = false; $('loading').textContent = message.text; }
 });
@@ -1638,6 +1662,7 @@ host?.addEventListener('message', (event) => skillPreview.handle(event.data));
 // dimmed. Shift-drag in the view moves the sun. One of the game's skies (lv_dynamicsky: each texture wraps once around
 // the horizon, zenith at the top) can be shown behind the model and, optionally, light it.
 const lighting = {
+  exposure: 0, saturation: 1, bloom: 1,
   environments: [], base: '', name: '', background: false, blur: 0.35, rotation: 0, brightness: 1,
   sunAzimuth: 45, sunElevation: 40, sunIntensity: 1.7, sunColour: '#fff4e6', texture: null, cubes: new Map(), pending: 0,
   skies: [], skyBase: '', sky: '', skyLight: false, skyHorizon: -8, skyTextures: new Map(), skyReady: false,
@@ -1646,7 +1671,7 @@ const lighting = {
 };
 // The lighting settings remembered between sessions.
 const rememberedLighting = ['name', 'background', 'blur', 'rotation', 'brightness', 'sunAzimuth', 'sunElevation', 'sunIntensity',
-  'sunColour', 'sky', 'skyLight', 'skyHorizon', 'skyAuto'];
+  'sunColour', 'sky', 'skyLight', 'skyHorizon', 'skyAuto', 'exposure', 'saturation', 'bloom'];
 let pmrem;
 const environmentScene = new THREE.Scene();
 const environmentMaterial = new THREE.ShaderMaterial({
@@ -1659,7 +1684,8 @@ const environmentMaterial = new THREE.ShaderMaterial({
       vec3 d = normalize(vDirection);
       float c = cos(rotation), s = sin(rotation);
       d = vec3(c * d.x - s * d.z, d.y, s * d.x + c * d.z);
-      gl_FragColor = vec4(textureCube(map, d).rgb * brightness, 1.0);
+      vec4 encoded = textureCube(map, d);
+      gl_FragColor = vec4(encoded.rgb * (6.0 * encoded.a * brightness), 1.0);
     }`,
 });
 environmentScene.add(new THREE.Mesh(new THREE.SphereGeometry(10, 64, 32), environmentMaterial));
@@ -1700,15 +1726,15 @@ function cubeFor(name) {
   if (lighting.cubes.has(name)) return Promise.resolve(lighting.cubes.get(name));
   const entry = lighting.environments.find((item) => item.name === name);
   if (!entry) return Promise.resolve(null);
-  return new Promise((resolve, reject) => {
-    const texture = new THREE.CubeTextureLoader().setCrossOrigin('anonymous').load(entry.faces.map((face) => lighting.base + face), () => {
+  return new THREE.CubeTextureLoader().setCrossOrigin('anonymous').loadAsync(entry.faces.map(face => lighting.base + face))
+    .then(async texture => {
+      texture.colorSpace = THREE.SRGBColorSpace;
+      await prepareCubePixels(texture);
       lighting.cubes.set(name, texture);
       const colour = cubeColour(texture);
       if (colour) lighting.cubeColours.set(name, colour);
-      resolve(texture);
-    }, undefined, reject);
-    texture.colorSpace = THREE.SRGBColorSpace;
-  });
+      return texture;
+    });
 }
 
 // The average colour of a cube map (its faces' pixels), for picking a sky that suits it.
@@ -1840,7 +1866,7 @@ function restoreStudioKey() {
 
 function setLighting(changes, source) {
   Object.assign(lighting, changes);
-  if (state.light !== 'game') {
+  if (state.light !== 'game' && Object.keys(changes).some(key => !['exposure', 'saturation', 'bloom'].includes(key))) {
     state.light = 'game';
     $('lightSelect').value = 'game';
   }
@@ -1878,6 +1904,7 @@ function renderLighting(source) {
     <div class="proportionActions">${Object.entries(lightingPresets).map(([id, preset]) => `<button data-preset="${id}">${preset.label}</button>`).join('')}
       <button data-preset="studio">Studio</button>${embeddedHost ? '<button data-preset="headlight">Headlight</button><button data-preset="flat">Unlit</button>' : ''}</div>
     <div role="status" class="muted"></div>
+    <label class="row"><input type="checkbox" data-legacy-materials ${state.legacyMaterials ? 'checked' : ''}> Compare previous D3D11 shading</label>
     <label class="row">Environment <select data-light="name">${options}</select></label>
     <label class="row"><input type="checkbox" data-light="background" ${lighting.background ? 'checked' : ''}> Show a background</label>
     <div class="muted">The environment maps are small reflection captures; the background is one of the backdrops below.</div>
@@ -1895,7 +1922,16 @@ function renderLighting(source) {
     ${slider('sunAzimuth', 'Direction', 0, 360, 1, 'degrees')}
     ${slider('sunElevation', 'Height', -10, 90, 1, 'degrees')}
     ${slider('sunIntensity', 'Brightness', 0, 6, 0.05)}
-    <label class="row">Colour <input type="color" data-light="sunColour" value="${lighting.sunColour}"></label>`;
+    <label class="row">Colour <input type="color" data-light="sunColour" value="${lighting.sunColour}"></label>
+    <h3>D3D11 image adjustments</h3>
+    ${slider('exposure', 'Exposure', -3, 3, 0.1, 'EV')}
+    ${slider('saturation', 'Saturation', 0, 2, 0.05)}
+    ${slider('bloom', 'Bloom', 0, 3, 0.05)}`;
+  tab.querySelector('[data-legacy-materials]').addEventListener('change', (event) => {
+    state.legacyMaterials = event.target.checked;
+    state.lightingRevision = (state.lightingRevision ?? 0) + 1;
+    requestRender();
+  });
   tab.querySelectorAll('[data-light]').forEach((input) => {
     const key = input.dataset.light;
     const read = () => input.type === 'checkbox' ? input.checked : input.type === 'range' || input.type === 'number' ? Number(input.value) : input.value;
@@ -1992,6 +2028,7 @@ function nativeLighting() {
     target, sky: sky && !lighting.skyLight ? lighting.skyProbe : null,
     background: sky ? (lighting.skyLight ? 1 : 2) : game && lighting.background && lighting.probe ? 1 : 0,
     blur: lighting.blur,
+    grade: [lighting.exposure, lighting.saturation, lighting.bloom],
     sun: lights.key.position.clone().normalize().toArray(),
     colour: lights.key.color.clone().multiplyScalar(lights.key.intensity).toArray(),
   };

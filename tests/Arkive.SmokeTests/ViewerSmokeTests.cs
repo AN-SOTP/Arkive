@@ -13,6 +13,7 @@ internal static class ViewerSmokeTests
         new("compiles colour recipes to GLSL and evaluates them identically on the CPU", TestRecipeLanguage),
         new("matches shipped colour recipes to master materials and falls back to stored textures", TestRecipeCatalog),
         new("reads and evaluates a shader map's uniform expressions", TestUniformExpressions),
+        new("identifies character shader opacity switches and roughness floors", TestCharacterShader),
         new("keys shader permutations by their static parameter set", TestStaticParameterSet),
         new("translates pixel shader disassembly to GLSL with D3D register semantics", TestDxbcTranslation),
         new("pairs particle shaders with the factory following each counted list", TestShaderFactories),
@@ -24,6 +25,35 @@ internal static class ViewerSmokeTests
         new("rebuilds a viewer scene when any package it read changes", TestPackageStamps),
         new("binds boss and NPC skill stages to the right form and skeleton across packages", TestSkillAnimations),
     ];
+
+    private static void TestCharacterShader()
+    {
+        const string code = """
+            eq r2.y, cb0[41].x, l(0.000000)
+            not r3.w, r2.y
+            discard_nz r3.w
+            movc o0.w, r2.y, r1.w, r2.w
+            """;
+        Assert(CharacterShaderLayout.SortingSlot(code) == 164 &&
+            CharacterShaderLayout.SortingSlot(code.Replace("].x,", "].xxxx,")) == 164 &&
+            CharacterShaderLayout.SortingSlot(code.Replace("o0.w", "o0.x")) == null &&
+            CharacterShaderLayout.SortingSlot(code + "\n" + code) == null, "ambiguous opacity switch");
+        const string floor = """
+            max r1.w, r1.w, cb0[1].x
+            min r9.z, r1.w, l(1.000000)
+            mov r9.xy, r1.xyxx
+            mov o2.zw, r9.zzzw
+            """;
+        Assert(CharacterShaderLayout.RoughnessFloor(floor, 2) == 4 &&
+            CharacterShaderLayout.RoughnessFloor(floor, 1) == null &&
+            CharacterShaderLayout.RoughnessFloor(floor.Replace("r9.xy", "r9.xz"), 2) == null &&
+            CharacterShaderLayout.RoughnessFloor(floor.Replace("o2.zw", "o3.zw"), 2) == null,
+            "roughness changed outside the engine prefix or without reaching the surface");
+        var animated = new UniformMath(2, new UniformTime(false), new UniformScalarParameter("scale", 1));
+        var bound = new UniformAnimation(0, 1, UniformAnimation.Bind(animated, _ => null, _ => 2));
+        Assert(UniformExpressionEvaluator.Evaluate(bound.ToExpression(), _ => null, _ => null, 3)[0] == 6,
+            "light-only expression lost its bound value");
+    }
 
     private static void TestSkillAnimations()
     {

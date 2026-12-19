@@ -14,7 +14,59 @@ internal static class ProportionSmokeTests
         new("keeps a body-wide upscale mod's description within the mod file's limit", TestLongDescription),
         new("holds back reshaping that would fold the surface onto itself", TestFoldGuard),
         new("makes the buttocks taller or shorter without pushing them out", TestButtocksHeight),
+        new("keeps close rear fabric over thigh-weighted skin without moving the skin", TestSeatFit),
+        new("pairs numbered Simple Upscale tops without crossing unrelated outfits", TestPairs),
     ];
+
+    private static void TestPairs()
+    {
+        BodyProportionPieceRequest Piece(string name) => new(name, "", name);
+        var groups = BodyProportionPairs.Group([
+            Piece("pc_wr_f_00_upper2_sk"), Piece("pc_wr_f_00_lower_sk"), Piece("pc_wr_f_00_lower2_sk"),
+            Piece("pc_wr_f_00-1_upper_sk"), Piece("pc_wr_f_34_upper_sk"), Piece("pc_wr_f_00_head_sk")
+        ]).ToDictionary(group => group.Key, group => group.ToArray());
+        Assert(groups.Count == 4 && groups[2].SequenceEqual([0, 2]) && groups[1].SequenceEqual([1, 3]) &&
+               groups[4].Length == 1 && groups[5].Length == 1, "unrelated pieces paired or numbered match ignored");
+    }
+
+    private static void TestSeatFit()
+    {
+        var bones = new (string, Vector3)[] {
+            ("bip001-pelvis", new(0, .734f, 0)), ("bip001-head", new(0, 1.152f, 0)),
+            ("bip001-r-thigh", new(-.070f, .734f, .05f)), ("bip001-r-calf", new(-.070f, .45f, .05f)),
+            ("skirt01", new(0, .734f, .05f))
+        };
+        byte[] Pair(int bone, float x) => BuildMesh(bones,
+            [(new(-.080f,.71f,.02f),2), (new(-.080f,.71f,.08f),2), (new(-.080f,.77f,.05f),2),
+             (new(x,.72f,.04f),bone), (new(x,.72f,.06f),bone), (new(x,.75f,.05f),bone)], withSeatClothing: true);
+        var mesh = Pair(0, -.083f);
+        var baseline = Positions(mesh);
+        var model = BodyProportionEngine.Build(mesh, default);
+        var offsets = model.Meshes[0].Offsets;
+        Assert(offsets["thighDepth"][9] < -.005f, "pelvis-weighted clothing did not follow thigh depth");
+        Assert(offsets["thighs"][9] == offsets["thighDepth"][9], "thigh size and depth disagree");
+        var settings = new Dictionary<string, double> { ["thighDepth"] = 35 };
+        var result = Positions(BodyProportionEngine.Apply(mesh, model, settings));
+        Assert(Math.Abs(result[0].X - (baseline[0].X - .0035f)) < 1e-6f, "the fit changed body depth");
+        Assert(result[3].X < result[0].X, "skin broke through the rear fabric");
+        Assert(result[3].X < baseline[3].X && result[3].Y == baseline[3].Y && result[3].Z == baseline[3].Z,
+            "the fit should only add rear clearance");
+        Assert(BodyProportionEngine.Build(Pair(0, -.15f), default).Meshes[0].Offsets["thighs"][9] == 0,
+            "a distant drape should be left alone");
+        Assert(BodyProportionEngine.Build(Pair(4, -.083f), default).Meshes[0].Offsets["thighs"][9] == 0,
+            "the loose clothing opt-out should be respected");
+
+        var separate = mesh.ToArray();
+        var material = "pc_wr_f_av_basebody_lower_mi"u8;
+        "pc_wr_f_av_basebody_upper_mi"u8.CopyTo(separate.AsSpan(separate.AsSpan().IndexOf(material)));
+        var detached = BodyProportionEngine.Build(separate, default);
+        Assert(detached.Meshes[0].Offsets["thighDepth"][9] == 0, "invented a lower surface");
+        var lower = BuildMesh(bones,
+            [(new(-.080f,.71f,.02f),2), (new(-.080f,.71f,.08f),2), (new(-.080f,.77f,.05f),2)]);
+        var fitted = BodyProportionEngine.Build(separate, default, lower: (lower, BodyProportionEngine.Build(lower, default)));
+        Assert(fitted.Meshes[0].Offsets["thighDepth"][9] == offsets["thighDepth"][9],
+            "separate lower piece and integrated skin produced different fits");
+    }
 
     private static void TestButtocksHeight()
     {
@@ -208,8 +260,9 @@ internal static class ProportionSmokeTests
             BinaryPrimitives.ReadSingleLittleEndian(glb.AsSpan(bin + vertex * 12 + 8)))).ToArray();
     }
 
-    /// <summary>A one-triangle skinned GLB; each vertex is fully weighted to one bone.</summary>
-    internal static byte[] BuildMesh((string Name, Vector3 Position)[] bones, (Vector3 Position, int Bone)[] vertices)
+    /// <summary>A skinned triangle, optionally with a second material over it.</summary>
+    internal static byte[] BuildMesh((string Name, Vector3 Position)[] bones, (Vector3 Position, int Bone)[] vertices,
+        bool withSeatClothing = false)
     {
         var bin = new MemoryStream();
         var writer = new BinaryWriter(bin);
@@ -223,6 +276,10 @@ internal static class ProportionSmokeTests
         foreach (var _ in vertices) { writer.Write(1f); writer.Write(0f); writer.Write(0f); writer.Write(0f); }
         var indices = (int)bin.Length;
         writer.Write((ushort)0); writer.Write((ushort)1); writer.Write((ushort)2); writer.Write((ushort)0);
+        if (withSeatClothing)
+        {
+            writer.Write((ushort)3); writer.Write((ushort)4); writer.Write((ushort)5); writer.Write((ushort)0);
+        }
         var length = (int)bin.Length;
         var nodes = new JsonArray(bones.Select(bone => (JsonNode)new JsonObject { ["name"] = bone.Name }).ToArray());
         nodes.Add(new JsonObject { ["name"] = "mesh", ["mesh"] = 0, ["skin"] = 0 });
@@ -248,6 +305,20 @@ internal static class ProportionSmokeTests
             ["accessors"] = new JsonArray(Accessor(0, 5126, "MAT4", bones.Length), Accessor(1, 5126, "VEC3", vertices.Length),
                 Accessor(2, 5123, "VEC4", vertices.Length), Accessor(3, 5126, "VEC4", vertices.Length), Accessor(4, 5123, "SCALAR", 3)),
         };
+        if (withSeatClothing)
+        {
+            json["materials"] = new JsonArray(new JsonObject { ["name"] = "pc_wr_f_av_basebody_lower_mi" },
+                new JsonObject { ["name"] = "dress" });
+            var primitives = json["meshes"]![0]!["primitives"]!.AsArray();
+            primitives[0]!["material"] = 0;
+            var garment = primitives[0]!.DeepClone();
+            garment["material"] = 1;
+            garment["indices"] = 5;
+            primitives.Add(garment);
+            var triangle = Accessor(4, 5123, "SCALAR", 3);
+            triangle["byteOffset"] = 8;
+            json["accessors"]!.AsArray().Add(triangle);
+        }
         var jsonBytes = Encoding.UTF8.GetBytes(json.ToJsonString());
         var jsonPadded = (jsonBytes.Length + 3) & ~3;
         var binPadded = (length + 3) & ~3;

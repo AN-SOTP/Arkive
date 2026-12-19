@@ -142,6 +142,15 @@ internal static class ArkiveModSmokeTests
         ExpectRefusal(noManifest, "ARK003", "archive without a manifest");
 
         ExpectManifestRefusal(written.Manifest with { GameProfile = "lost-ark-korea" }, "ARK028", "foreign game profile");
+        var unsupported = written.Manifest with
+        {
+            FormatVersion = ArkiveModFileFormat.NightmareFormatVersion,
+            Assets = [],
+            NightmareWarnings = new(new string('A', 64), ["unknown"]),
+        };
+        ExpectManifestRefusal(unsupported, "ARK049", "unrecognised data3.lpk changes");
+        ExpectManifestRefusal(unsupported with { FormatVersion = 1 }, "ARK049", "action changes in a legacy format");
+        Assert(ArkiveModFileFormat.VersionFor(written.Manifest) == 1, "a texture-only mod requires a newer reader");
         ExpectManifestRefusal(written.Manifest with
         {
             Assets = [written.Manifest.Assets[0], written.Manifest.Assets[0] with { AssetId = NewId() }],

@@ -46,6 +46,10 @@ public sealed record ArkiveModPackagePlan(
     IReadOnlyList<ArkiveModPendingSetup> Setups,
     string Reason)
 {
+    // Display metadata from the resolved targets. It does not participate in the reviewed fingerprint.
+    [System.Text.Json.Serialization.JsonIgnore]
+    public int? TargetEntryCount { get; init; }
+
     public string ContentFingerprint { get; init; } = string.Empty;
 
     public string Describe => Action switch
@@ -54,6 +58,8 @@ public sealed record ArkiveModPackagePlan(
         ArkiveModPackageAction.Restore when PhysicalPackageName == ArkiveModApplyService.GameDataPackageName => "Put back the game's tables",
         ArkiveModPackageAction.Rebuild when PhysicalPackageName == ArkiveModApplyService.LooksPackageName => "Write the item look changes",
         ArkiveModPackageAction.Restore when PhysicalPackageName == ArkiveModApplyService.LooksPackageName => "Put back the game's item looks",
+        ArkiveModPackageAction.Rebuild when PhysicalPackageName == ArkiveModApplyService.WarningPackageName => "Apply changes to data3.lpk",
+        ArkiveModPackageAction.Restore when PhysicalPackageName == ArkiveModApplyService.WarningPackageName => "Restore the original data3.lpk",
         ArkiveModPackageAction.None => "Up to date",
         ArkiveModPackageAction.Install => "Install existing verified build",
         ArkiveModPackageAction.Rebuild => RestoreFirst ? "Restore, rebuild, and reinstall" : "Rebuild and install",
@@ -100,14 +106,27 @@ public sealed record ArkiveModApplyPlan(
     }
 }
 
-public sealed record ArkiveModApplyProgress(int Step, int TotalSteps, string Package, string Message);
+public enum ArkiveModApplyStage { Checking, Restoring, Setup, Priorities, Rebuilding, Installing, Tables, Looks, Warnings, Finishing }
+
+public sealed record ArkiveModApplyProgress(int Step, int TotalSteps, string Package, string Message)
+{
+    [System.Text.Json.Serialization.JsonIgnore]
+    public ArkiveModApplyStage Stage { get; init; }
+}
 
 public sealed record ArkiveModPackageOutcome(
     string PhysicalPackageName,
     ArkiveModPackageAction Action,
     bool Succeeded,
     string Message,
-    string? RevisionId = null);
+    string? RevisionId = null)
+{
+    // Never infer verification from a successful intermediate step or the wording of a message.
+    [System.Text.Json.Serialization.JsonIgnore]
+    public bool Finalised { get; init; } = true;
+    [System.Text.Json.Serialization.JsonIgnore]
+    public bool Verified { get; init; }
+}
 
 public sealed record ArkiveModApplyResult(
     ArkiveModApplyPlan Plan,
@@ -118,7 +137,7 @@ public sealed record ArkiveModApplyResult(
     int RestoredPackageCount,
     TimeSpan Duration)
 {
-    public bool Succeeded => Packages.All(package => package.Succeeded);
+    public bool Succeeded => Packages.All(package => package.Succeeded && package.Finalised);
 
     /// <summary>Where the time went, one line per step, for the log.</summary>
     public IReadOnlyList<string> Timings { get; init; } = [];
@@ -162,7 +181,10 @@ public sealed record ArkiveModStatus(
     /// <summary>How the mod's item look changes stand, for a mod that has them.</summary>
     public ArkiveModGameDataStatus? Looks { get; init; }
 
-    public int WinningCount => Assets.Count(asset => asset.Outcome == ArkiveModAssetOutcome.Winning) + (GameData?.Winning ?? 0) + (Looks?.Winning ?? 0);
+    public bool WarningsInstalled { get; init; }
+
+    public int WinningCount => Assets.Count(asset => asset.Outcome == ArkiveModAssetOutcome.Winning) + (GameData?.Winning ?? 0) +
+        (Looks?.Winning ?? 0) + (Mod.Enabled && Mod.Manifest.NightmareWarnings != null ? 1 : 0);
 
     public int OverriddenCount => Assets.Count(asset => asset.Outcome == ArkiveModAssetOutcome.Overridden) + (GameData?.Overridden ?? 0) +
                                   (Looks?.Overridden ?? 0);
@@ -180,7 +202,8 @@ public sealed record ArkiveModStatus(
     public bool InGame => !FileMissing && Mod.Enabled && TiedCount == 0 && WinningCount > 0 &&
                           Winners.All(asset => asset.Setup == ArkiveModSetupState.Ready && asset.InGame == true) &&
                           (GameData is not { Winning: > 0 } data || data.InGame) &&
-                          (Looks is not { Winning: > 0 } looks || looks.InGame);
+                          (Looks is not { Winning: > 0 } looks || looks.InGame) &&
+                          (Mod.Manifest.NightmareWarnings == null || WarningsInstalled);
 
     /// <summary>
     /// Something this mod changes is in the game files now, enabled or not: a disabled mod stays in until Apply changes
@@ -188,7 +211,7 @@ public sealed record ArkiveModStatus(
     /// </summary>
     public bool StillInGame => Assets.Any(asset => asset.InGame == true && asset.Edit is { } edit &&
                                                    !ArkiveModApplyService.ChangesNothing(edit)) ||
-                               GameData?.InGame == true || Looks?.InGame == true;
+                               GameData?.InGame == true || Looks?.InGame == true || WarningsInstalled;
 
     public string State
     {
@@ -247,6 +270,10 @@ public sealed record ArkiveModApplyContext(
             ? new OutfitLookModService(new OutfitLookArchive(efGame, GameDataRoot, GameProcessGuard))
             : null;
     }
+
+    public NightmareWarningArchive? WarningsFor(ArkiveModLibraryManifest library) =>
+        GameDataRoot != null && library.GamePackagesDirectory is { } packages
+            ? new NightmareWarningArchive(packages, GameDataRoot, GameProcessGuard) : null;
 
     public ArkiveModDeploymentRequest DeploymentRequest(string bundleManifestPath) => new(
         bundleManifestPath, Path.GetFullPath(BackupRootDirectory), Path.GetFullPath(InstallationStateRoot));
@@ -358,7 +385,8 @@ public sealed class ArkiveModApplyService
         CancellationToken cancellationToken = default,
         IReadOnlyCollection<string>? outsideChangedPackages = null,
         GameDataTarget? installedGameData = null,
-        IReadOnlyList<OutfitLookEdit>? installedLooks = null)
+        IReadOnlyList<OutfitLookEdit>? installedLooks = null,
+        bool warningsInstalled = false)
     {
         ArgumentNullException.ThrowIfNull(library);
         ArgumentNullException.ThrowIfNull(manifest);
@@ -426,6 +454,7 @@ public sealed class ArkiveModApplyService
                 GameData = mod.Manifest.GameData is null ? null
                     : gameData.StatusFor(mod.ModId, installedGameData ?? GameDataTarget.GameOwn),
                 Looks = mod.Manifest.Looks is null ? null : looks.StatusFor(mod.ModId, installedLooks ?? []),
+                WarningsInstalled = mod.Manifest.NightmareWarnings != null && warningsInstalled,
             };
 
             HashSet<string> ContentOf(GuidedTexturePackageRevision revision)
@@ -728,6 +757,19 @@ public sealed class ArkiveModApplyService
             plans.Add(tables);
         if (PlanLooks(library, problems, needClientUpdate, cancellationToken) is { } looks)
             plans.Add(looks);
+        var warningMods = library.Mods.Where(m => m.Enabled && m.Manifest.NightmareWarnings != null).ToArray();
+        if (warningMods.Length > 1) problems.Add("Enable only one mod that changes data3.lpk at a time.");
+        if (warningMods.Any(m => !NightmareWarningArchive.Supports(m.Manifest.NightmareWarnings!)))
+            problems.Add("Unsupported data3.lpk changes.");
+        if (_context.WarningsFor(library) is { } archive)
+        {
+            if (archive.Plan(warningMods.FirstOrDefault()) is { } warningPlan)
+            {
+                plans.Add(warningPlan);
+                if (warningPlan.Action == ArkiveModPackageAction.Blocked) problems.Add(warningPlan.Reason);
+            }
+        }
+        else if (warningMods.Length > 0) problems.Add("Choose the game's Packages folder before modifying data3.lpk.");
         return new ArkiveModApplyPlan(resolution, plans, problems.Distinct().ToArray(), warnings)
         {
             ModsNeedingClientUpdate = needClientUpdate,
@@ -736,6 +778,7 @@ public sealed class ArkiveModApplyService
 
     /// <summary>The name the plan gives the game's table archive, beside the packages it changes.</summary>
     public const string GameDataPackageName = "data2.lpk";
+    public const string WarningPackageName = "data3.lpk";
 
     // data2.lpk joins the plan as one more "package" whenever a mod changes game tables or Arkive's changes are installed.
     private async Task<ArkiveModPackagePlan?> PlanGameDataAsync(
@@ -776,6 +819,7 @@ public sealed class ArkiveModApplyService
         return new ArkiveModPackagePlan(GameDataPackageName, "Game tables", service.Archive.ArchivePath, null, action, false, null,
             contributors, [], reason)
         {
+            TargetEntryCount = plan.Target.Edits.Count,
             ContentFingerprint = string.Join(",", plan.Target.Edits.Select(edit => edit.CellKey + "=" + GameDataValues.Describe(edit.Value))),
         };
     }
@@ -820,6 +864,7 @@ public sealed class ArkiveModApplyService
         return new ArkiveModPackagePlan(LooksPackageName, "Item looks", service.Archive.ArchivePath, null, action, false, null,
             contributors, [], reason)
         {
+            TargetEntryCount = plan.Resolution.Looks.Count,
             ContentFingerprint = string.Join(",", plan.Target.OrderBy(edit => edit.Key, StringComparer.Ordinal)
                 .Select(edit => $"{edit.Key}={edit.Material}|{edit.DyeMaterial}")),
         };
@@ -849,15 +894,18 @@ public sealed class ArkiveModApplyService
                                                              package.Action != ArkiveModPackageAction.None);
         var looks = plan.Packages.FirstOrDefault(package => package.PhysicalPackageName == LooksPackageName &&
                                                             package.Action != ArkiveModPackageAction.None);
-        var changing = plan.Packages.Where(package => package.Action != ArkiveModPackageAction.None && package != tables && package != looks)
+        var warnings = plan.Packages.FirstOrDefault(package => package.PhysicalPackageName == WarningPackageName &&
+                                                               package.Action != ArkiveModPackageAction.None);
+        var changing = plan.Packages.Where(package => package.Action != ArkiveModPackageAction.None && package != tables && package != looks && package != warnings)
             .ToArray();
         var totalSteps = Math.Max(1,
             changing.Count(package => package.RestoreFirst || package.Action == ArkiveModPackageAction.Restore) +
             changing.Sum(package => package.Setups.Count) +
-            changing.Count(package => package.Action == ArkiveModPackageAction.Rebuild) + (tables is null ? 0 : 1) + (looks is null ? 0 : 1) + 3);
+            changing.Count(package => package.Action == ArkiveModPackageAction.Rebuild) + (tables is null ? 0 : 1) + (looks is null ? 0 : 1) +
+            (warnings is null ? 0 : 1) + 3);
         var step = 0;
-        void Report(string package, string message) =>
-            progress?.Report(new ArkiveModApplyProgress(Interlocked.Increment(ref step), totalSteps, package, message));
+        void Report(ArkiveModApplyStage stage, string package, string message) =>
+            progress?.Report(new ArkiveModApplyProgress(Interlocked.Increment(ref step), totalSteps, package, message) { Stage = stage });
 
         var restored = 0;
         var restoredForRebuild = new List<ArkiveModPackagePlan>();
@@ -866,7 +914,7 @@ public sealed class ArkiveModApplyService
                      package.RestoreFirst || package.Action == ArkiveModPackageAction.Restore))
         {
             cancellationToken.ThrowIfCancellationRequested();
-            Report(package.PhysicalPackageName, "Restoring the verified original package...");
+            Report(ArkiveModApplyStage.Restoring, package.PhysicalPackageName, "Restoring the verified original package...");
             try
             {
                 await _context.Deployment.RestoreAsync(
@@ -911,7 +959,7 @@ public sealed class ArkiveModApplyService
                     foreach (var pending in package.Setups)
                     {
                         token.ThrowIfCancellationRequested();
-                        Report(package.PhysicalPackageName, $"Setting up {pending.Asset.DisplayName} from {pending.ModName}...");
+                        Report(ArkiveModApplyStage.Setup, package.PhysicalPackageName, $"Setting up {pending.Asset.DisplayName} from {pending.ModName}...");
                         try
                         {
                             var mod = library.Find(pending.ModId) ??
@@ -938,7 +986,7 @@ public sealed class ArkiveModApplyService
             phase.Dispose();
         }
 
-        Report("Mods", "Applying priorities to the package selections...");
+        Report(ArkiveModApplyStage.Priorities, "Mods", "Applying priorities to the package selections...");
         ArkiveModEditSnapshot selected;
         using (timings.Start("apply-priorities"))
             selected = (await ArkiveModSelectionService.SynchronizeWithSnapshotAsync(
@@ -965,7 +1013,7 @@ public sealed class ArkiveModApplyService
                     if (textured) await textureBuilds.WaitAsync(token).ConfigureAwait(false);
                     try
                     {
-                        Report(rebuilds[index].PhysicalPackageName, "Rebuilding the package from the clean client...");
+                        Report(ArkiveModApplyStage.Rebuilding, rebuilds[index].PhysicalPackageName, "Rebuilding the package from the clean client...");
                         builds[index] = await RebuildAsync(rebuilds[index], selected, token).ConfigureAwait(false);
                         if (builds[index].Failure is { } failure)
                             errorDetails.Enqueue($"{rebuilds[index].PhysicalPackageName}: rebuild failed: {failure}");
@@ -976,7 +1024,8 @@ public sealed class ArkiveModApplyService
                         {
                             await Task.Delay(TimeSpan.FromSeconds(1), token).ConfigureAwait(false);
                             progress?.Report(new ArkiveModApplyProgress(Volatile.Read(ref step), totalSteps,
-                                rebuilds[index].PhysicalPackageName, "Rebuilding the package again after a file access error..."));
+                                rebuilds[index].PhysicalPackageName, "Rebuilding the package again after a file access error...")
+                            { Stage = ArkiveModApplyStage.Rebuilding });
                             builds[index] = await RebuildAsync(rebuilds[index], selected, token).ConfigureAwait(false);
                             errorDetails.Enqueue(builds[index].Failure is { } again
                                 ? $"{rebuilds[index].PhysicalPackageName}: second rebuild also failed: {again}"
@@ -1015,13 +1064,13 @@ public sealed class ArkiveModApplyService
             installable.Add(built.Package!);
             outcomes[package.PhysicalPackageName] = new ArkiveModPackageOutcome(
                 package.PhysicalPackageName, package.Action, true, "Rebuilt; awaiting installation.",
-                built.Package!.Manifest.LatestRevisionId);
+                built.Package!.Manifest.LatestRevisionId) { Finalised = false };
         }
 
         var installed = 0;
         if (installable.Count > 0)
         {
-            Report("Mods", $"Installing {installable.Count:N0} package(s) as one transaction...");
+            Report(ArkiveModApplyStage.Installing, "Mods", $"Installing {installable.Count:N0} package(s) as one transaction...");
             using var installTiming = timings.Start("install");
             try
             {
@@ -1069,7 +1118,7 @@ public sealed class ArkiveModApplyService
         if (tables is not null)
         {
             using var tablesTiming = timings.Start("game-tables");
-            Report(GameDataPackageName, tables.Action == ArkiveModPackageAction.Restore
+            Report(ArkiveModApplyStage.Tables, GameDataPackageName, tables.Action == ArkiveModPackageAction.Restore
                 ? "Putting back the game's own tables..."
                 : "Writing the table changes into data2.lpk...");
             try
@@ -1093,7 +1142,7 @@ public sealed class ArkiveModApplyService
         if (looks is not null)
         {
             using var looksTiming = timings.Start("item-looks");
-            Report(LooksPackageName, looks.Action == ArkiveModPackageAction.Restore
+            Report(ArkiveModApplyStage.Looks, LooksPackageName, looks.Action == ArkiveModPackageAction.Restore
                 ? "Putting back the game's own item looks..."
                 : "Writing the item look changes into data4.lpk...");
             try
@@ -1119,9 +1168,26 @@ public sealed class ArkiveModApplyService
                     $"Could not finish data4.lpk. Review the plan before retrying: {exception.Message}");
             }
         }
+        if (warnings != null)
+        {
+            var restore = warnings.Action == ArkiveModPackageAction.Restore;
+            Report(ArkiveModApplyStage.Warnings, WarningPackageName, warnings.Reason);
+            try
+            {
+                var archive = _context.WarningsFor(library) ?? throw new InvalidDataException("Missing game directory.");
+                await archive.WriteAsync(restore, warnings.ContentFingerprint, cancellationToken).ConfigureAwait(false);
+                outcomes[WarningPackageName] = new(WarningPackageName, warnings.Action, true,
+                    restore ? "Original data3.lpk restored." : "Changes to data3.lpk written and verified.") { Verified = true };
+                if (restore) restored++;
+            }
+            catch (Exception exception) when (IsOperational(exception))
+            {
+                outcomes[WarningPackageName] = new(WarningPackageName, warnings.Action, false, exception.Message);
+            }
+        }
         // Priorities, install and finish are the three fixed steps; install is skipped when nothing was rebuilt.
         step = totalSteps - 1;
-        Report("Mods", "Apply finished.");
+        Report(ArkiveModApplyStage.Finishing, "Mods", "Apply finished.");
         watch.Stop();
 
         void RecordInstallOutcomes(bool succeeded, string message)
@@ -1132,14 +1198,15 @@ public sealed class ArkiveModApplyService
                 var action = changing.First(item => item.PhysicalPackageName.Equals(
                     physical, StringComparison.OrdinalIgnoreCase)).Action;
                 outcomes[physical] = new ArkiveModPackageOutcome(
-                    physical, action, succeeded, message, succeeded ? package.Manifest.LatestRevisionId : null);
+                    physical, action, succeeded, message, succeeded ? package.Manifest.LatestRevisionId : null)
+                { Verified = succeeded };
             }
         }
         return new ArkiveModApplyResult(
             plan,
-            changing.Concat(tables is null ? [] : [tables]).Concat(looks is null ? [] : [looks]).Select(package => outcomes.GetValueOrDefault(package.PhysicalPackageName) ??
+            plan.Packages.Where(package => package.Action != ArkiveModPackageAction.None).Select(package => outcomes.GetValueOrDefault(package.PhysicalPackageName) ??
                                        new ArkiveModPackageOutcome(package.PhysicalPackageName, package.Action, true,
-                                           "Completed.")).ToArray(),
+                                           "No final outcome reported.") { Finalised = false }).ToArray(),
             setUp, rebuilt, installed, restored, watch.Elapsed)
         {
             Timings = timings.Describe(),

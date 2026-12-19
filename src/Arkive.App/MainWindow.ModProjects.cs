@@ -230,7 +230,7 @@ public partial class MainWindow : Window
                 $"duration={report.DurationSeconds:N3}s, report={entry.ManifestPath}, summary={report.Summary}");
             if (showResult)
             {
-                MessageBox.Show(this,
+                ArkiveDialog.Show(this,
                     $"State: {report.State}\n\n{report.Summary}\n\n" +
                     $"Exact packages: {report.ExactPackageCount:N0}\n" +
                     $"Safely rebaseable: {report.SafeRebasePackageCount:N0}\n" +
@@ -256,7 +256,7 @@ public partial class MainWindow : Window
         {
             ClientUpdateProgressText.Text = "The compatibility check failed safely. See the session log.";
             Log($"Client-wide update audit failed: trigger={trigger}, error={exception}");
-            MessageBox.Show(this, exception.Message, "Arkive game-update compatibility",
+            ArkiveDialog.Show(this, exception.Message, "Arkive game-update compatibility",
                 MessageBoxButton.OK, MessageBoxImage.Error);
         }
         finally
@@ -281,7 +281,7 @@ public partial class MainWindow : Window
     {
         if (!CanRebaseSafeClientProjects) return;
         var count = _latestClientUpdateAudit!.Report.SafeRebasePackageCount;
-        if (MessageBox.Show(this,
+        if (ArkiveDialog.Show(this,
                 $"Rebase {count:N0} package project(s) proven safe by the full audit?\n\n" +
                 "Arkive will refresh native source evidence while preserving editable PNG and GLB files. " +
                 "Existing project manifests are restored if any package fails. Game UPKs are never changed.",
@@ -330,7 +330,7 @@ public partial class MainWindow : Window
             await RefreshModSetsAsync("client-wide safe rebase");
             rerun = true;
             rebased = result.Packages.Count;
-            if (showResult) MessageBox.Show(this,
+            if (showResult) ArkiveDialog.Show(this,
                 $"Rebased {result.Packages.Count:N0} package project(s), " +
                 $"{result.TextureProjectCount:N0} texture project(s), and " +
                 $"{result.MaterialProjectCount:N0} material project(s), and {result.MeshProjectCount:N0} mesh project(s).\n\n" +
@@ -340,7 +340,7 @@ public partial class MainWindow : Window
         catch (OperationCanceledException)
         {
             Log("Client-wide safe rebase cancelled. Existing project manifests were restored by the transaction guard.");
-            if (showResult) MessageBox.Show(this,
+            if (showResult) ArkiveDialog.Show(this,
                 "The bulk rebase was cancelled. Arkive restored the pre-operation project manifests and did not change game files.",
                 "Arkive game-update rebase", MessageBoxButton.OK, MessageBoxImage.Information);
         }
@@ -349,7 +349,7 @@ public partial class MainWindow : Window
                 InvalidDataException or NotSupportedException or ArgumentException)
         {
             Log($"Client-wide safe rebase failed and rolled back: auditId={audit.Report.AuditId}, error={exception}");
-            MessageBox.Show(this,
+            ArkiveDialog.Show(this,
                 exception.Message + "\n\nArkive restored the snapshotted project manifests. Game files were not changed.",
                 "Arkive game-update rebase", MessageBoxButton.OK, MessageBoxImage.Error);
         }
@@ -436,7 +436,7 @@ public partial class MainWindow : Window
             Log($"Client-update compatibility completed: packageId={report.PackageProjectId}, " +
                 $"state={report.State}, autoRebase={report.CanAutomaticallyRebase}, " +
                 $"assets={report.Assets.Count}, report={reportPath}, summary={report.Summary}");
-            MessageBox.Show(this,
+            ArkiveDialog.Show(this,
                 $"State: {report.State}\n\n{report.Summary}\n\n" +
                 $"Unchanged assets: {report.Assets.Count(asset => asset.State == ClientAssetCompatibilityState.Unchanged):N0}\n" +
                 $"Assets needing review: {report.Assets.Count(asset => asset.State != ClientAssetCompatibilityState.Unchanged):N0}\n\n" +
@@ -450,7 +450,7 @@ public partial class MainWindow : Window
         {
             _selectedClientCompatibility = null;
             Log($"Client-update compatibility failed: package={package.Entry.ManifestPath}, error={exception}");
-            MessageBox.Show(this, exception.Message, "Arkive client-update check",
+            ArkiveDialog.Show(this, exception.Message, "Arkive client-update check",
                 MessageBoxButton.OK, MessageBoxImage.Error);
         }
         finally
@@ -466,7 +466,7 @@ public partial class MainWindow : Window
             GuidedPackagesGrid.SelectedItem is not GuidedTexturePackageRow package ||
             _selectedClientCompatibility?.PackageProjectId != package.Entry.Manifest.PackageProjectId ||
             !_selectedClientCompatibility.CanAutomaticallyRebase) return;
-        if (MessageBox.Show(this,
+        if (ArkiveDialog.Show(this,
                 "Arkive will refresh native source evidence from the updated client UPK. Editable PNG and GLB files are retained unchanged. Continue?",
                 "Rebase unchanged assets", MessageBoxButton.YesNo, MessageBoxImage.Question) != MessageBoxResult.Yes) return;
         _guidedTextureModInProgress = true;
@@ -491,7 +491,7 @@ public partial class MainWindow : Window
             await RefreshGuidedTextureModsAsync("client update rebased");
             await RefreshMaterialProjectsAsync("client update rebased");
             await RefreshModSetsAsync("client update rebased");
-            MessageBox.Show(this,
+            ArkiveDialog.Show(this,
                 $"Rebased {result.Textures.Count:N0} texture, {result.Materials.Count:N0} material, and {result.Meshes.Count:N0} mesh project(s).\n\n" +
                 "Your editable files were preserved. Rebuild the affected package project before installing it.",
                 "Arkive client update", MessageBoxButton.OK, MessageBoxImage.Information);
@@ -500,7 +500,7 @@ public partial class MainWindow : Window
                                            NotSupportedException or ArgumentException)
         {
             Log($"Client-update rebase failed: package={package.Entry.ManifestPath}, error={exception}");
-            MessageBox.Show(this, exception.Message, "Arkive client-update rebase",
+            ArkiveDialog.Show(this, exception.Message, "Arkive client-update rebase",
                 MessageBoxButton.OK, MessageBoxImage.Error);
         }
         finally

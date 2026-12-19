@@ -735,7 +735,7 @@ public partial class MainWindow : Window
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
         {
             Log($"Guided texture package selection failed: project={row.Entry.ManifestPath}, error={exception}");
-            MessageBox.Show(this, exception.Message, "Select package asset", MessageBoxButton.OK, MessageBoxImage.Error);
+            ArkiveDialog.Show(this, exception.Message, "Select package asset", MessageBoxButton.OK, MessageBoxImage.Error);
         }
     }
 
@@ -770,7 +770,7 @@ public partial class MainWindow : Window
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
         {
             Log($"Guided mesh package selection failed: edit={row.Entry.ManifestPath}, error={exception}");
-            MessageBox.Show(this, exception.Message, "Select package mesh",
+            ArkiveDialog.Show(this, exception.Message, "Select package mesh",
                 MessageBoxButton.OK, MessageBoxImage.Error);
         }
     }
@@ -798,7 +798,7 @@ public partial class MainWindow : Window
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
         {
             Log($"Guided material package selection failed: edit={row.Entry.DocumentPath}, error={exception}");
-            MessageBox.Show(this, exception.Message, "Select package material",
+            ArkiveDialog.Show(this, exception.Message, "Select package material",
                 MessageBoxButton.OK, MessageBoxImage.Error);
         }
     }
@@ -826,7 +826,7 @@ public partial class MainWindow : Window
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
         {
             Log($"Guided StaticMesh selection failed: edit={row.Entry.ManifestPath}, error={exception}");
-            MessageBox.Show(this, exception.Message, "Select package StaticMesh",
+            ArkiveDialog.Show(this, exception.Message, "Select package StaticMesh",
                 MessageBoxButton.OK, MessageBoxImage.Error);
         }
     }
@@ -869,7 +869,7 @@ public partial class MainWindow : Window
                 selected.Entry.Manifest.SourceExportId, StringComparison.OrdinalIgnoreCase));
         if (source is null)
         {
-            MessageBox.Show(this,
+            ArkiveDialog.Show(this,
                 "The editable source export for this mesh is unavailable. Refresh Mesh recon or export the clean mesh again.",
                 "Go to mesh edit", MessageBoxButton.OK, MessageBoxImage.Information);
             return;
@@ -1000,7 +1000,7 @@ public partial class MainWindow : Window
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
         {
             Log($"Guided visible project selection failed: included={included}, error={exception}");
-            MessageBox.Show(this, exception.Message, "Update checked projects", MessageBoxButton.OK, MessageBoxImage.Error);
+            ArkiveDialog.Show(this, exception.Message, "Update checked projects", MessageBoxButton.OK, MessageBoxImage.Error);
         }
         finally
         {

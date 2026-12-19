@@ -19,6 +19,7 @@ public partial class MainWindow
             new("Mods", "Manage", "Mod sets", ModSetsTab, "ModSets"),
             new("Workshop", "Projects", "Edit mods", WorkshopTab),
             new("Workshop", "Projects", "Create mod", CreateModTab),
+            new("Workshop", "Authoring", "Character Studio", CharacterStudioTab),
             new("Workshop", "Authoring", "Simple upscale", BodyProportionsTab),
             new("Workshop", "Authoring", "Outfit swap", OutfitSwapTab),
             new("Workshop", "Authoring", "Materials", MaterialEditorTab, "Materials"),

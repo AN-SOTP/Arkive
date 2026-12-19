@@ -332,7 +332,7 @@ public partial class MainWindow
     {
         var minutes = pieces * ProportionSecondsPerPiece / 60;
         var gigabytes = pieces * ProportionMegabytesPerPiece / 1024;
-        var answer = MessageBox.Show(owner,
+        var answer = ArkiveDialog.Show(owner,
             $"{what}\n\n" +
             $"It takes a long time: about {Duration(minutes)} on this PC, " +
             "since every piece gets a working copy and is checked against the game's skeleton and animations. " +
@@ -343,15 +343,16 @@ public partial class MainWindow
         if (answer != MessageBoxResult.Yes) return null;
         if (ProportionParallelism <= 1) return 1;
         var together = ProportionParallelism;
-        var faster = MessageBox.Show(owner,
-            $"Reshape {together} pieces at once?\n\n" +
+        var choice = new DialogWindow(owner, "Choose how to reshape pieces", "Simple upscale", "Tools", 674);
+        choice.Add(DialogWindow.Text(
             $"Working on {together} pieces at the same time takes about {Duration(minutes / ProportionSpeedUp(together))} " +
             $"instead of {Duration(minutes)}. It is more taxing on this PC: it keeps {together} of its " +
             $"{Environment.ProcessorCount} processor threads busy and uses about twice the memory (around 1 GB), so the PC " +
-            "and other programs (and the game, if it is open) may feel slower and its fans louder until it finishes.\n\n" +
-            $"Yes: {together} at once. No: one piece at a time.",
-            title, MessageBoxButton.YesNo, MessageBoxImage.Question, MessageBoxResult.No);
-        return faster == MessageBoxResult.Yes ? together : 1;
+            "and other programs (and the game, if it is open) may feel slower and its fans louder until it finishes."));
+        choice.Choice("Cancel", MessageBoxResult.Cancel, isDefault: true);
+        choice.Choice("One at a time", MessageBoxResult.No);
+        choice.Choice($"{together} at once", MessageBoxResult.Yes, true);
+        return choice.Ask() switch { MessageBoxResult.Yes => together, MessageBoxResult.No => 1, _ => null };
     }
 
     /// <summary>
@@ -441,32 +442,38 @@ public partial class MainWindow
         if (request.Pieces.Count > 1) Report(0);
         try
         {
-            await Parallel.ForEachAsync(Enumerable.Range(0, request.Pieces.Count),
+            await Parallel.ForEachAsync(BodyProportionPairs.Group(request.Pieces),
                 new ParallelOptions { MaxDegreeOfParallelism = request.Parallelism, CancellationToken = request.Cancellation },
-                async (index, token) =>
+                async (group, token) =>
                 {
-                    var piece = request.Pieces[index];
-                    if (request.Parallelism == 1 && request.Pieces.Count > 1)
-                        _ = Dispatcher.InvokeAsync(() => ProportionStatusText.Text =
-                            $"Reshaping piece {index + 1:N0} of {request.Pieces.Count:N0}: {piece.ObjectName}…");
-                    var created = await _modMaterializer.CreateEditableAsync(
-                        new ArkiveModAssetSelection(piece.CleanPackagePath, piece.PackageAlias, "SkeletalMesh", piece.ObjectName), token);
-                    var glb = EditablePath(created) ?? throw new InvalidDataException($"{piece.ObjectName} has no working GLB.");
-                    var bytes = await File.ReadAllBytesAsync(glb, token);
-                    var model = BodyProportionEngine.Build(bytes, request.Follow, request.Profile, piece.ObjectName);
-                    var reshaped = BodyProportionEngine.Apply(bytes, model, request.Settings);
-                    physics?.Add(piece.ObjectName, bytes, reshaped);
-                    if (request.Pieces.Count > 1 && reshaped.AsSpan().SequenceEqual(bytes)) unchanged.Add(created.EditId);
-                    else
+                    (byte[] Glb, BodyProportionModel Model)? lower = null;
+                    foreach (var index in group.Where(i => i != group.Key).Prepend(group.Key))
                     {
-                        await File.WriteAllBytesAsync(glb, reshaped, token);
-                        editIds[index] = created.EditId;
+                        token.ThrowIfCancellationRequested();
+                        var piece = request.Pieces[index];
+                        if (request.Parallelism == 1 && request.Pieces.Count > 1)
+                            _ = Dispatcher.InvokeAsync(() => ProportionStatusText.Text =
+                                $"Reshaping piece {finished + 1:N0} of {request.Pieces.Count:N0}: {piece.ObjectName}…");
+                        var created = await _modMaterializer.CreateEditableAsync(
+                            new ArkiveModAssetSelection(piece.CleanPackagePath, piece.PackageAlias, "SkeletalMesh", piece.ObjectName), token);
+                        var glb = EditablePath(created) ?? throw new InvalidDataException($"{piece.ObjectName} has no working GLB.");
+                        var bytes = await File.ReadAllBytesAsync(glb, token);
+                        var model = BodyProportionEngine.Build(bytes, request.Follow, request.Profile, piece.ObjectName, lower);
+                        if (index == group.Key) lower = (bytes, model);
+                        var reshaped = BodyProportionEngine.Apply(bytes, model, request.Settings);
+                        physics?.Add(piece.ObjectName, bytes, reshaped);
+                        if (request.Pieces.Count > 1 && reshaped.AsSpan().SequenceEqual(bytes)) unchanged.Add(created.EditId);
+                        else
+                        {
+                            await File.WriteAllBytesAsync(glb, reshaped, token);
+                            editIds[index] = created.EditId;
+                        }
+                        var count = Interlocked.Increment(ref finished);
+                        if (request.Parallelism > 1)
+                            _ = Dispatcher.InvokeAsync(() => ProportionStatusText.Text =
+                                $"Reshaped {count:N0} of {request.Pieces.Count:N0} pieces ({request.Parallelism} at a time)…");
+                        if (request.Pieces.Count > 1) _ = Dispatcher.InvokeAsync(() => Report(count));
                     }
-                    var count = Interlocked.Increment(ref finished);
-                    if (request.Parallelism > 1)
-                        _ = Dispatcher.InvokeAsync(() => ProportionStatusText.Text =
-                            $"Reshaped {count:N0} of {request.Pieces.Count:N0} pieces ({request.Parallelism} at a time)…");
-                    if (request.Pieces.Count > 1) _ = Dispatcher.InvokeAsync(() => Report(count));
                 });
         }
         finally

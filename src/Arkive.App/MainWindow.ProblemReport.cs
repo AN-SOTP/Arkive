@@ -39,7 +39,7 @@ public partial class MainWindow
             }
             Process.Start(new ProcessStartInfo("explorer.exe", $"/select,\"{path}\"") { UseShellExecute = true });
             Log($"Problem report created: {path}, copied={copied}.");
-            MessageBox.Show(this,
+            ArkiveDialog.Show(this,
                 (copied ? "The problem report is copied: paste it (Ctrl+V) into Discord, an email or a GitHub issue. " : "") +
                 $"It is also saved as {Path.GetFileName(path)}, shown in Explorer.\n\n" +
                 "It holds Arkive's recent logs, your mod list and the checks of the meshes you're editing, with file paths " +
@@ -49,7 +49,7 @@ public partial class MainWindow
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or InvalidOperationException)
         {
             Log($"The problem report could not be created: {exception}");
-            MessageBox.Show(this, $"The problem report could not be created: {exception.Message}", "Problem report",
+            ArkiveDialog.Show(this, $"The problem report could not be created: {exception.Message}", "Problem report",
                 MessageBoxButton.OK, MessageBoxImage.Warning);
         }
     }

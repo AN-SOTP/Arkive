@@ -30,6 +30,7 @@ public sealed class TweakState
     public string? ModId { get; set; }
     public Dictionary<string, Dictionary<string, JsonElement>> Kept { get; set; } = [];
     public List<string> Built { get; set; } = [];
+    public bool BuiltBuffPriorities { get; set; }
 
     /// <summary>The tweaks that were on when Remove All Tweaks took them out, switched on again by Install All Tweaks.</summary>
     public List<string> OnBeforeRemove { get; set; } = [];
@@ -92,6 +93,16 @@ public sealed class TweakModService(
         // Big tables go in the tables text, which the code reads only when a tweak asks: the settings are parsed by every
         // movie as the game builds it, on every trip to character select (0.7.2's 228 KB froze the game there).
         var tables = new Dictionary<string, Dictionary<string, JsonElement>>();
+        if (tweaks.TryGetValue(BuffPriorities.Tweak, out var buffOptions))
+        {
+            // Keep large lists out of the JSON parsed by every movie. Only BuffStack reads this section.
+            tables[BuffPriorities.Tweak] = new()
+            {
+                ["supportIds"] = JsonSerializer.SerializeToElement(BuffPriorities.SupportIds),
+                [BuffPriorities.Selection] = buffOptions.Remove(BuffPriorities.Selection, out var ids)
+                    ? ids : JsonSerializer.SerializeToElement(Array.Empty<int>()),
+            };
+        }
         if (pricedBy is not null && File.Exists(data2))
         {
             tweaks.TryAdd(pricedBy, []);
@@ -251,6 +262,25 @@ public sealed class TweakModService(
     /// choice). Updates the saved state and live.json; returns what changed, or null for a message it can't take.
     /// </summary>
     public string? ApplyInGameChange(string text)
+    {
+        lock (_settingsLock) return ApplyPanelChange(text);
+    }
+
+    // The in-game settings bus runs on a background thread. Merge into the latest state at Save, not
+    // the snapshot from when the picker opened, including when the tweak has since been switched off.
+    private readonly Lock _settingsLock = new();
+
+    public void SaveBuffPriorities(BuffPriorities priorities)
+    {
+        lock (_settingsLock)
+        {
+            var state = LoadState();
+            priorities.Write(state);
+            SaveState(state);
+        }
+    }
+
+    private string? ApplyPanelChange(string text)
     {
         var parts = text.Split('\t');
         if (parts.Length != 4 || TweakCatalog.Find(parts[1]) is not { Available: true, RestartOnly: false } tweak || tweak.Id == SettingsTweak)
@@ -459,6 +489,7 @@ public sealed class TweakModService(
         }
         state.ModId = null;
         state.Built = [];
+        state.BuiltBuffPriorities = false;
         // Tweaks taken out keep their options, and Remove All remembers which were on, so installing again brings the
         // player's choices back.
         foreach (var (id, options) in state.Settings.Enabled)
@@ -560,6 +591,7 @@ public sealed class TweakModService(
                 .ConfigureAwait(false);
             state.ModId = mod.ModId;
             state.Built = [.. built.Select(tweak => tweak.Id)];
+            state.BuiltBuffPriorities = state.Built.Contains(BuffPriorities.Tweak);
             SaveState(state);
             packages.UnionWith(PackagesOf(mod));
             return new TweakBuildResult(mod, missing, movies, packages);

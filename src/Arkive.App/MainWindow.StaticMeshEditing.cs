@@ -75,7 +75,7 @@ public partial class MainWindow : Window
         {
             StatusText.Text = "Native StaticMesh reconnaissance failed; see Diagnostics.";
             Log($"StaticMesh reconnaissance failed: trigger={trigger}, package={packagePath}, object={objectName}, error={exception}");
-            MessageBox.Show(this, exception.Message, "Arkive StaticMesh reconnaissance error",
+            ArkiveDialog.Show(this, exception.Message, "Arkive StaticMesh reconnaissance error",
                 MessageBoxButton.OK, MessageBoxImage.Error);
         }
         finally
@@ -121,7 +121,7 @@ public partial class MainWindow : Window
                 $"sha={result.Manifest.GlbSha256}, glb={result.GlbPath}, manifest={result.ManifestPath}.");
             await RefreshStaticMeshWorkspaceAsync("editable export completed", result.Manifest.ExportId);
             StatusText.Text = $"Editable StaticMesh GLB created for {entry.Report.ObjectName}.";
-            MessageBox.Show(this,
+            ArkiveDialog.Show(this,
                 $"Editable StaticMesh GLB created and structurally reopened.\n\n{result.GlbPath}\n\n" +
                 "Edit render geometry in Blender. Do not apply object transforms or rename material slots.",
                 "Arkive editable StaticMesh export", MessageBoxButton.OK, MessageBoxImage.Information);
@@ -130,7 +130,7 @@ public partial class MainWindow : Window
                                              InvalidDataException or NotSupportedException)
         {
             Log($"Editable StaticMesh export failed: recon={entry.JsonPath}, error={exception}");
-            MessageBox.Show(this, exception.Message, "Export editable StaticMesh",
+            ArkiveDialog.Show(this, exception.Message, "Export editable StaticMesh",
                 MessageBoxButton.OK, MessageBoxImage.Error);
         }
         finally
@@ -241,7 +241,7 @@ public partial class MainWindow : Window
                 $"collisionRetained={entry.Manifest.Preflight.CollisionWillRemainFromSource}, glb={entry.Manifest.EditedGlbPath}.");
             await RefreshStaticMeshWorkspaceAsync("edited GLB registered", entry.Manifest.EditId);
             await RefreshGuidedTextureModsAsync("StaticMesh edit registered", entry.Manifest.EditId);
-            MessageBox.Show(this,
+            ArkiveDialog.Show(this,
                 $"Edited StaticMesh registered.\n\nReadiness: {entry.Manifest.Preflight.Readiness}\n" +
                 $"Collision retained from source: {entry.Manifest.Preflight.CollisionWillRemainFromSource}",
                 "Arkive StaticMesh preflight", MessageBoxButton.OK,
@@ -252,7 +252,7 @@ public partial class MainWindow : Window
                                              InvalidDataException or NotSupportedException)
         {
             Log($"StaticMesh edit registration failed: source={source.ManifestPath}, error={exception}");
-            MessageBox.Show(this, exception.Message, "Register edited StaticMesh",
+            ArkiveDialog.Show(this, exception.Message, "Register edited StaticMesh",
                 MessageBoxButton.OK, MessageBoxImage.Error);
         }
         finally
@@ -283,7 +283,7 @@ public partial class MainWindow : Window
                                              InvalidDataException or NotSupportedException)
         {
             Log($"StaticMesh compilation failed: edit={row.Entry.ManifestPath}, error={exception}");
-            MessageBox.Show(this, exception.Message, "Compile StaticMesh",
+            ArkiveDialog.Show(this, exception.Message, "Compile StaticMesh",
                 MessageBoxButton.OK, MessageBoxImage.Error);
         }
         finally
@@ -351,7 +351,7 @@ public partial class MainWindow : Window
                                              InvalidDataException or NotSupportedException or CryptographicException)
         {
             Log($"StaticMesh staged UPK failed: edit={row.Entry.ManifestPath}, error={exception}");
-            MessageBox.Show(this, exception.Message, "Build staged StaticMesh UPK",
+            ArkiveDialog.Show(this, exception.Message, "Build staged StaticMesh UPK",
                 MessageBoxButton.OK, MessageBoxImage.Error);
         }
         finally
@@ -390,7 +390,7 @@ public partial class MainWindow : Window
                                              NotSupportedException or System.ComponentModel.Win32Exception)
         {
             Log($"Staged StaticMesh UModel preview failed: edit={row.Entry.ManifestPath}, error={exception}");
-            MessageBox.Show(this, exception.Message, "Preview staged StaticMesh",
+            ArkiveDialog.Show(this, exception.Message, "Preview staged StaticMesh",
                 MessageBoxButton.OK, MessageBoxImage.Error);
         }
     }
@@ -405,7 +405,7 @@ public partial class MainWindow : Window
     {
         var rows = StaticMeshEditsGrid.SelectedItems.OfType<StaticMeshEditRow>().ToArray();
         if (_staticMeshWorkspaceBusy || rows.Length == 0) return;
-        if (MessageBox.Show(this, $"Delete {rows.Length:N0} selected StaticMesh edit project(s)?\n\n" +
+        if (ArkiveDialog.Show(this, $"Delete {rows.Length:N0} selected StaticMesh edit project(s)?\n\n" +
                                   "Clean exports, source UPKs, package revisions, and backups remain untouched.",
                 "Delete StaticMesh edits", MessageBoxButton.YesNo, MessageBoxImage.Warning,
                 MessageBoxResult.No) != MessageBoxResult.Yes) return;

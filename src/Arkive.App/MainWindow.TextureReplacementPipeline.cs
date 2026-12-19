@@ -173,7 +173,7 @@ public partial class MainWindow : Window
                     $"error={cleanupException}");
             }
 
-            MessageBox.Show(
+            ArkiveDialog.Show(
                 this,
                 exception.Message,
                 "Arkive texture import preflight",
@@ -260,7 +260,7 @@ public partial class MainWindow : Window
             Log(
                 $"Texture layout confirmation failed: parentExportId={sourceRow.Entry.Manifest.ExportId}, " +
                 $"nativeManifest={nativeManifestPath}, output={outputDirectory}, error={exception}");
-            MessageBox.Show(
+            ArkiveDialog.Show(
                 this, exception.Message, "Arkive replacement layout verification",
                 MessageBoxButton.OK, MessageBoxImage.Error);
         }
@@ -359,7 +359,7 @@ public partial class MainWindow : Window
             Log(
                 $"Texture replacement payload build failed: candidateExportId={candidateRow.Entry.Manifest.ExportId}, " +
                 $"candidateManifest={candidateManifestPath}, output={outputDirectory}, error={exception}");
-            MessageBox.Show(
+            ArkiveDialog.Show(
                 this, exception.Message, "Arkive native texture payloads",
                 MessageBoxButton.OK, MessageBoxImage.Error);
         }
@@ -448,7 +448,7 @@ public partial class MainWindow : Window
             Log(
                 $"Texture export assembly failed: payloadExportId={payloadRow.Entry.Manifest.ExportId}, " +
                 $"payloadManifest={payloadManifestPath}, output={outputDirectory}, error={exception}");
-            MessageBox.Show(
+            ArkiveDialog.Show(
                 this, exception.Message, "Arkive Texture2D export assembly",
                 MessageBoxButton.OK, MessageBoxImage.Error);
         }
@@ -558,7 +558,7 @@ public partial class MainWindow : Window
             Log(
                 $"Package rewrite dry run failed: assemblyExportId={assemblyRow.Entry.Manifest.ExportId}, " +
                 $"assemblyManifest={assemblyManifestPath}, output={outputDirectory}, error={exception}");
-            MessageBox.Show(
+            ArkiveDialog.Show(
                 this, exception.Message, "Arkive package rewrite dry run",
                 MessageBoxButton.OK, MessageBoxImage.Error);
         }
@@ -663,7 +663,7 @@ public partial class MainWindow : Window
             Log(
                 $"Logical package image build failed: planExportId={planRow.Entry.Manifest.ExportId}, " +
                 $"planManifest={planManifestPath}, output={outputDirectory}, error={exception}");
-            MessageBox.Show(
+            ArkiveDialog.Show(
                 this, exception.Message, "Arkive logical package image",
                 MessageBoxButton.OK, MessageBoxImage.Error);
         }
@@ -772,7 +772,7 @@ public partial class MainWindow : Window
             Log(
                 $"Physical package planning failed: logicalImageExportId={imageRow.Entry.Manifest.ExportId}, " +
                 $"logicalImageManifest={imageManifestPath}, output={outputDirectory}, error={exception}");
-            MessageBox.Show(
+            ArkiveDialog.Show(
                 this, exception.Message, "Arkive physical package plan",
                 MessageBoxButton.OK, MessageBoxImage.Error);
         }
@@ -869,7 +869,7 @@ public partial class MainWindow : Window
             Log(
                 $"No-op UPK reconstruction failed: physicalPlanExportId={physicalRow.Entry.Manifest.ExportId}, " +
                 $"physicalPlanManifest={physicalPlanPath}, output={outputDirectory}, error={exception}");
-            MessageBox.Show(
+            ArkiveDialog.Show(
                 this, exception.Message, "Arkive no-op UPK reconstruction",
                 MessageBoxButton.OK, MessageBoxImage.Error);
         }
@@ -980,7 +980,7 @@ public partial class MainWindow : Window
             Log(
                 $"Replacement staging-UPK build failed: noOpExportId={noOpRow.Entry.Manifest.ExportId}, " +
                 $"noOpManifest={noOpManifestPath}, output={outputDirectory}, error={exception}");
-            MessageBox.Show(
+            ArkiveDialog.Show(
                 this, exception.Message, "Arkive staged mod UPK",
                 MessageBoxButton.OK, MessageBoxImage.Error);
         }
@@ -1075,7 +1075,7 @@ public partial class MainWindow : Window
             Log(
                 $"Mod-bundle rehearsal failed: replacementExportId={replacementRow.Entry.Manifest.ExportId}, " +
                 $"replacementManifest={replacementManifestPath}, output={outputDirectory}, error={exception}");
-            MessageBox.Show(
+            ArkiveDialog.Show(
                 this,
                 exception.Message,
                 "Arkive mod-bundle rehearsal",

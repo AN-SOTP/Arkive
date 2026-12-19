@@ -77,7 +77,7 @@ public partial class MainWindow : Window
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
         {
             Log($"Package viewer launch failed: {exception}");
-            MessageBox.Show(
+            ArkiveDialog.Show(
                 this,
                 exception.Message,
                 "Arkive preview error",
@@ -104,7 +104,7 @@ public partial class MainWindow : Window
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
         {
             Log($"Selected-asset viewer launch failed: {exception}");
-            MessageBox.Show(
+            ArkiveDialog.Show(
                 this,
                 exception.Message,
                 "Arkive selected-asset preview error",

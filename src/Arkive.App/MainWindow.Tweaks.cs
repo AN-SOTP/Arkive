@@ -13,6 +13,8 @@ public sealed class TweakRow(TweakDefinition tweak, bool? on)
 {
     public TweakDefinition Tweak { get; } = tweak;
     public string Name => Tweak.Name;
+    public Visibility BuffPickerVisibility => Tweak.Id == BuffPriorities.Tweak ? Visibility.Visible : Visibility.Collapsed;
+    public string? BuffSummary { get; init; }
     public string Description => Tweak.Description;
     public string? Note => Tweak.Note;
     public Visibility NoteVisibility => string.IsNullOrEmpty(Note) ? Visibility.Collapsed : Visibility.Visible;
@@ -62,22 +64,84 @@ public partial class MainWindow
     {
         var state = Tweaks.LoadState();
         var installed = state.ModId is not null;
+        var buffs = BuffPriorities.Read(state);
+        var count = buffs.Ids.Length;
+        var summary = count == 0 ? (buffs.KeepSupport ? "Support buffs only" : "No priority buffs")
+            : (buffs.KeepSupport ? "Support buffs + " : "") + $"{count:N0} selected ID{(count == 1 ? "" : "s")}";
         var rows = TweakCatalog.All.Where(tweak => tweak.Available && !tweak.RestartOnly)
-            .Select(tweak => new TweakRow(tweak, installed ? state.Settings.Enabled.ContainsKey(tweak.Id) : null))
+            .Select(tweak => new TweakRow(tweak, installed ? state.Settings.Enabled.ContainsKey(tweak.Id) : null)
+                { BuffSummary = tweak.Id == BuffPriorities.Tweak ? summary : null })
             .ToArray();
         TweakList.ItemsSource = rows;
         TweaksEscapeMenuImage.Source ??= EscapeMenuPicture;
-        TweakListHeader.Text = $"All Tweaks ({rows.Length:N0})";
+        TweakListHeader.Text = $"Interface Tweaks ({rows.Length:N0})";
         var on = rows.Count(row => row.On == true);
         TweaksStatusText.Text = status ?? (!installed
-            ? "No tweaks are installed."
-            : $"All tweaks are installed; {on:N0} of {rows.Length:N0} are enabled. Enable, disable and change them in game.");
+            ? "No interface tweaks are installed."
+            : $"Interface tweaks installed · {on:N0} of {rows.Length:N0} enabled. Change them in game.");
         var launch = FasterLaunchInstalled;
         FasterLaunchStateText.Text = launch ? "Installed" : "Not Installed";
         FasterLaunchState.Background = (System.Windows.Media.Brush)FindResource(launch ? "SuccessSurfaceBrush" : "SurfaceAltBrush");
         FasterLaunchStateText.Foreground = (System.Windows.Media.Brush)FindResource(launch ? "SuccessTextBrush" : "TextSecondaryBrush");
         TweaksFasterLaunchButton.Content = launch ? "Remove Faster Launch" : "Install Faster Launch";
+        RefreshAudioLimits();
         UpdateTweakActions();
+    }
+
+    private TweakAudioLimits AudioLimits => new(_arkiveModLibrary, _projectRoot, new LostArkProcessGuard());
+
+    private void RefreshAudioLimits()
+    {
+        try
+        {
+            var state = AudioLimits.Inspect(_arkiveModLibraryManifest);
+            AudioLimitsInstall.Visibility = state.Installed ? Visibility.Collapsed : Visibility.Visible;
+            AudioLimitsRemove.Visibility = state.HasChanges ? Visibility.Visible : Visibility.Collapsed;
+            AudioLimitsInstall.Content = state.HasChanges ? "Repair Audio Limits" : "Install Audio Limits";
+            AudioLimitsStatus.Text = !state.Supported ? "Requires a supported Western game installation."
+                : state.Installed ? "Installed · Sliders and mixer at 140%"
+                : state.HasChanges ? "Partial installation · Repair or remove both changes here."
+                : "Not installed";
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException)
+        {
+            AudioLimitsStatus.Text = ex.Message;
+            AudioLimitsInstall.Visibility = AudioLimitsRemove.Visibility = Visibility.Collapsed;
+        }
+    }
+
+    private async void AudioLimits_Click(object sender, RoutedEventArgs e)
+    {
+        if (_tweaksBusy || !ModLibraryIdle) return;
+        var install = sender == AudioLimitsInstall;
+        var title = install ? "Set playback limits to 140%" : "Restore playback limits to 100%";
+        if (ArkiveDialog.Show(this,
+                "This changes the settings archive and audio mixer together. Close Lost Ark first. " +
+                "Other pending mod changes will not be applied. Continue?", title,
+                MessageBoxButton.YesNo, MessageBoxImage.Question, MessageBoxResult.No) != MessageBoxResult.Yes) return;
+        _tweaksBusy = _modLibraryBusy = true;
+        UpdateTweakActions();
+        string status;
+        try
+        {
+            await EnsureGamePackagesDirectoryAsync();
+            var limits = AudioLimits;
+            using (ShowBusy(title, "Verifying the game files, slider limits and mixer…"))
+                await Task.Run(() => limits.ApplyAsync(install));
+            status = install ? "Audio Limits installed and verified." : "Original playback limits restored and verified.";
+        }
+        catch (Exception ex) when (ex is IOException or InvalidDataException or UnauthorizedAccessException or
+                                        InvalidOperationException or ArkiveModRefusalException)
+        {
+            Log($"Audio Limits failed: {ex}");
+            status = "Audio Limits: " + ex.Message;
+        }
+        finally
+        {
+            _tweaksBusy = _modLibraryBusy = false;
+        }
+        RefreshTweaks(status);
+        UpdateModLibraryActionState();
     }
 
     private TweakIntroMovies IntroMovies => new(Path.Combine(_projectRoot, "backups", "tweaks"), new LostArkProcessGuard());
@@ -134,11 +198,51 @@ public partial class MainWindow
     {
         TweaksInstallAllButton.IsEnabled = !_tweaksBusy && ModLibraryIdle;
         TweaksFasterLaunchButton.IsEnabled = !_tweaksBusy && ModLibraryIdle;
+        AudioLimitsInstall.IsEnabled = AudioLimitsRemove.IsEnabled = !_tweaksBusy && ModLibraryIdle;
         TweaksRemoveAllButton.IsEnabled = !_tweaksBusy && ModLibraryIdle &&
                                            (Tweaks.LoadState().ModId is not null || _arkiveModLibraryManifest?.Mods.Any(TweakModService.IsTweakMod) == true);
     }
 
     private async void TweaksInstallAllButton_Click(object sender, RoutedEventArgs e) => await BuildTweaksAsync(Tweaks.EveryTweak());
+
+    private async void ChooseBuffs_Click(object sender, RoutedEventArgs e)
+    {
+        if (_tweaksBusy || !ModLibraryIdle) return;
+        _tweaksBusy = true;
+        UpdateTweakActions();
+        try
+        {
+            await EnsureGamePackagesDirectoryAsync();
+            if ((await _arkiveModLibrary.LoadAsync()).GamePackagesDirectory is not { } packages)
+            {
+                RefreshTweaks("Choose the game's Packages folder in Library setup before choosing buffs.");
+                return;
+            }
+            var state = Tweaks.LoadState();
+            var hint = !state.BuiltBuffPriorities || !state.Built.Contains(TweakModService.SettingsTweak)
+                ? "With Lost Ark closed, use Install All Tweaks once to add support for personal priorities."
+                : state.Settings.Enabled.ContainsKey(BuffPriorities.Tweak)
+                    ? "The game picks up saved changes within a few seconds."
+                    : "Enable Buff Icon Stacking in the game's Arkive Tweaks menu to use these choices.";
+            var data2 = Path.GetFullPath(Path.Combine(packages, "..", "..", "data2.lpk"));
+            var atlas = new GameIconAtlas(packages, _catalogReader, _textureReconnaissanceService,
+                _nativeTextureExportService, text => Dispatcher.InvokeAsync(() => Log(text)), smallIcons: true);
+            var picker = new BuffPriorityWindow(BuffPriorities.Read(state),
+                token => Task.Run(() => BuffPriorityTable.Read(data2, Path.Combine(_projectRoot, "tweaks", "cache"), token), token),
+                atlas, Tweaks.SaveBuffPriorities, hint) { Owner = this };
+            if (picker.ShowDialog() == true) RefreshTweaks($"Buff priorities saved. {hint}");
+            else RefreshTweaks();
+        }
+        catch (Exception ex) when (ex is IOException or InvalidOperationException or UnauthorizedAccessException)
+        {
+            RefreshTweaks($"Couldn't open the buff picker. {ex.Message}");
+        }
+        finally
+        {
+            _tweaksBusy = false;
+            UpdateTweakActions();
+        }
+    }
 
     private async void TweaksRemoveAllButton_Click(object sender, RoutedEventArgs e) => await BuildTweaksAsync(new TweakSettings());
 
@@ -172,6 +276,7 @@ public partial class MainWindow
         var picture = EscapeMenuPicture;
         new Window
         {
+            Style = (Style)FindResource("ArkiveWindowStyle"),
             Owner = this,
             Title = "Arkive Tweaks In The Escape Menu",
             Width = Math.Min(picture.PixelWidth + 40, SystemParameters.WorkArea.Width - 40),
@@ -258,14 +363,14 @@ public partial class MainWindow
                 (package.Contributors.Count == 0 ? string.Empty
                     : " — " + string.Join(", ", package.Contributors.Select(item => item.ModName).Distinct()))));
             var more = others.Length > 8 ? $"\n  • and {others.Length - 8:N0} more" : string.Empty;
-            if (MessageBox.Show(this,
+            if (ArkiveDialog.Show(this,
                     $"Other mods have changes waiting too:\n\n{names}{more}\n\nInstall them together with the tweaks? " +
                     "No leaves the game as it is; the tweaks go in the next time you apply.",
                     removing ? "Remove All Tweaks" : "Install All Tweaks", MessageBoxButton.YesNo, MessageBoxImage.Question, MessageBoxResult.No) !=
                 MessageBoxResult.Yes)
                 return "Nothing was changed in the game yet, because other mods have changes waiting. Click the button again, or apply from the Mods tab.";
         }
-        if (!plan.HasChanges) return removing ? "No tweaks are in the game." : "All tweaks are already in the game.";
+        if (!plan.HasChanges) return removing ? "No interface tweaks are installed." : "Interface tweaks are already installed.";
 
         ArkiveModApplyResult result;
         using (ShowBusy(title, "Arkive is writing the game's interface files. Please wait until it finishes."))
@@ -283,8 +388,8 @@ public partial class MainWindow
         if (!result.Succeeded)
             return "Some interface files could not be changed: " +
                    string.Join(" ", result.Packages.Where(item => !item.Succeeded).Take(2).Select(item => item.Message));
-        if (removing) return "Tweaks removed. The game's own windows are back as they were.";
-        var status = "All tweaks are installed. Start Lost Ark, press Esc and click Arkive Tweaks to enable the ones you want.";
+        if (removing) return "Interface tweaks removed. The game's own windows are back as they were.";
+        var status = "Interface tweaks installed. Start Lost Ark, press Esc and click Arkive Tweaks to enable the ones you want.";
         if (built.MissingHooks.Count > 0)
             status += $" This game version is missing {built.MissingHooks.Count:N0} place(s) some tweaks hook, so those may not work: " +
                       string.Join(", ", built.MissingHooks.Take(4)) + (built.MissingHooks.Count > 4 ? "…" : string.Empty);

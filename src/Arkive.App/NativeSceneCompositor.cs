@@ -20,6 +20,7 @@ internal sealed class NativeSceneCompositor(ID3D11Device device, ID3D11DeviceCon
         Texture2D transmission : register(t7);
         Texture2D outerGlow : register(t8);
         Texture2D halo : register(t9);
+        cbuffer ImageAdjustments : register(b1) { float4 adjustments; };
         cbuffer Grade : register(b0) { float4 shadows, midtones, highlights, exposure, bloom, tone, curve; };
         SamplerState linearClamp : register(s0);
         struct Quad { float4 pos : SV_Position; float2 uv : TEXCOORD; };
@@ -70,6 +71,7 @@ internal sealed class NativeSceneCompositor(ID3D11Device device, ID3D11DeviceCon
                 c += background(pixel,fx.a,extent);
                 if (!studio) threshold = tone.x;
             }
+            if (adjustments.w > 0) c *= adjustments.x;
             c = clamp(c,0,65504);
             float m = peak(c);
             if (highlights.w > 0)
@@ -139,6 +141,11 @@ internal sealed class NativeSceneCompositor(ID3D11Device device, ID3D11DeviceCon
                 mapped *= lerp(1, hdr/(hdr+.035), curve.x*saturate(1-hdr/tone.y));
                 return float4(grade(saturate(mapped)),1);
             }
+            if (adjustments.w > 0) {
+                behind *= adjustments.x;
+                fx.rgb *= adjustments.x;
+                glow *= adjustments.z;
+            }
             float3 c = clamp(fx.rgb + glow,-65504,65504);
             behind += min(c,0);
             c = max(c,0);
@@ -148,6 +155,10 @@ internal sealed class NativeSceneCompositor(ID3D11Device device, ID3D11DeviceCon
             float alpha = saturate(scene.Load(int3(p.pos.xy,0)).a);
             alpha = max(alpha + (1-alpha)*saturate(fx.a),saturate(peak(c)));
             combined /= max(alpha,.0001);
+            if (adjustments.w > 0) {
+                float grey = dot(combined,float3(.2126,.7152,.0722));
+                combined = max(0,lerp(grey,combined,adjustments.y));
+            }
             float peakValue = peak(combined);
             float value = peakValue <= .8 ? peakValue : 1-.04/(peakValue-.6);
             return float4(combined * (value/max(.0001,peakValue)),alpha);
@@ -272,7 +283,8 @@ internal sealed class NativeSceneCompositor(ID3D11Device device, ID3D11DeviceCon
 
     public double Draw(ID3D11Texture2D target, ID3D11ShaderResourceView scene, uint width, uint height, Span<byte> output,
         ID3D11ShaderResourceView? offsets, ID3D11Buffer? grade, ID3D11ShaderResourceView? lut,
-        ID3D11ShaderResourceView? transmission, float kernel, int slot, bool smooth, bool studio, bool resolve2x = false)
+        ID3D11ShaderResourceView? transmission, float kernel, int slot, bool smooth, bool studio, bool resolve2x = false,
+        ID3D11Buffer? adjustments = null)
     {
         Prepare(width, height, resolve2x);
         using var effects = device.CreateShaderResourceView(target);
@@ -280,6 +292,8 @@ internal sealed class NativeSceneCompositor(ID3D11Device device, ID3D11DeviceCon
         context.VSSetShader(_vertex);
         context.PSSetSampler(0, _sampler);
         if (grade != null) context.PSSetConstantBuffer(0, grade);
+        if (adjustments != null) context.PSSetConstantBuffer(1, adjustments);
+        else context.PSUnsetConstantBuffers(1, 1);
         void Pass(ID3D11ShaderResourceView input, ID3D11PixelShader? shader, int index)
         {
             var shift = shader == _resolve2x ? 1 : index < 0 ? 0 : 1 + index / 2;

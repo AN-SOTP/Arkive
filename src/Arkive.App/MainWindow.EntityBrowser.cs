@@ -256,7 +256,7 @@ public partial class MainWindow : Window
             Log(
                 $"Entity asset resolution failed after {watch.Elapsed.TotalSeconds:N3}s: " +
                 $"trigger={trigger}, type={entity.EntityType}, id={entity.EntityId}, error={exception}");
-            MessageBox.Show(
+            ArkiveDialog.Show(
                 this,
                 exception.Message,
                 "Arkive entity browser",
@@ -343,7 +343,7 @@ public partial class MainWindow : Window
             exception is IOException or UnauthorizedAccessException or System.ComponentModel.Win32Exception)
         {
             Log($"Entity browser asset viewer launch failed: {exception}");
-            MessageBox.Show(this, exception.Message, "Arkive entity preview", MessageBoxButton.OK,
+            ArkiveDialog.Show(this, exception.Message, "Arkive entity preview", MessageBoxButton.OK,
                 MessageBoxImage.Error);
         }
     }

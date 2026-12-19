@@ -43,13 +43,16 @@ public static partial class BodyProportionEngine
     public sealed class UnknownBodyException(string message) : Exception(message);
 
     /// <param name="objectName">The mesh's object name, which identifies tuned NPCs.</param>
-    public static BodyProportionModel Build(byte[] glb, BodyProportionFollow follow, BodyProfile? profile = null, string? objectName = null)
+    public static BodyProportionModel Build(byte[] glb, BodyProportionFollow follow, BodyProfile? profile = null, string? objectName = null,
+        (byte[] Glb, BodyProportionModel Model)? lower = null)
     {
         var container = GlbContainer.Parse(glb);
         var (bones, jointNames) = RestBones(container);
         profile ??= BodyProfiles.Detect(bones, objectName)
             ?? throw new UnknownBodyException("This mesh's skeleton is not one of the bodies Arkive has tuned.");
         var meshes = new List<BodyProportionMeshBasis>();
+        var reference = lower is { } piece && piece.Model.Profile.Id == profile.Id && piece.Model.Follow == follow
+            ? new Lazy<RearSurface?[]>(() => LowerSurfaces(piece.Glb, piece.Model)) : null;
         var seen = new HashSet<int>();
         int looseVertices = 0, hairVertices = 0;
         var meshArray = container.Json["meshes"]?.AsArray() ?? [];
@@ -73,6 +76,8 @@ public static partial class BodyProportionEngine
                 transfer?.Apply(offset);
                 offsets[zone.Id] = offset;
             }
+            if (!profile.IsNpc && bones.TryGetValue("bip001-pelvis", out var pelvis))
+                FitRearClothing(container, mesh, sets, vertices, offsets, pelvis, shaper.Height, follow, reference, meshIndex);
             meshes.Add(new BodyProportionMeshBasis(meshIndex, (string?)mesh["name"] ?? $"mesh {meshIndex}", vertices.Length, offsets));
         }
         if (meshes.Count == 0) throw new InvalidDataException("The GLB has no skinned meshes to reshape.");

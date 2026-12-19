@@ -19,7 +19,7 @@ public partial class MainWindow
     {
         if (string.IsNullOrEmpty(_libraryRootPath) || !Directory.Exists(_libraryRootPath))
         {
-            MessageBox.Show(this, ExtractionMessages.NoGameFolder, "Arkive", MessageBoxButton.OK, MessageBoxImage.Information);
+            ArkiveDialog.Show(this, ExtractionMessages.NoGameFolder, "Arkive", MessageBoxButton.OK, MessageBoxImage.Information);
             return null;
         }
         return ExportGame.Open(_libraryRootPath, _protectionProvider, _umodelBridge);

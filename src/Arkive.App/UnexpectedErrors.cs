@@ -60,9 +60,17 @@ internal static class UnexpectedErrors
     {
         var buttons = notice.OffersReport ? MessageBoxButton.YesNo : MessageBoxButton.OK;
         var image = notice.Kind == ArkiveUnexpectedErrorKind.Recovered ? MessageBoxImage.Warning : MessageBoxImage.Error;
-        var answer = owner is null
-            ? MessageBox.Show(notice.Message, notice.Title, buttons, image)
-            : MessageBox.Show(owner, notice.Message, notice.Title, buttons, image);
+        // A terminating worker thread or a failed WPF startup cannot safely show a dispatcher-owned window.
+        if (owner is { IsLoaded: true } && notice.Kind == ArkiveUnexpectedErrorKind.Recovered)
+        {
+            try
+            {
+                var result = ArkiveDialog.Show(owner, notice.Message, notice.Title, buttons, image);
+                return notice.OffersReport && result == MessageBoxResult.Yes;
+            }
+            catch (Exception exception) { SessionLog.WriteUnhandled("themed error dialog", exception); }
+        }
+        var answer = MessageBox.Show(notice.Message, notice.Title, buttons, image);
         return notice.OffersReport && answer == MessageBoxResult.Yes;
     }
 }

@@ -1,6 +1,7 @@
 using System.Runtime.InteropServices;
 using Arkive.Core.GameData;
 using Arkive.Core.Languages;
+using Arkive.Core.Tweaks;
 using Microsoft.Data.Sqlite;
 using Org.BouncyCastle.Crypto.Engines;
 using Org.BouncyCastle.Crypto.Parameters;
@@ -15,6 +16,8 @@ internal static class GameDataSmokeTests
         new("writes game table edits and a language into data2.lpk together and restores it byte for byte", TestCombinedWrite),
         new("imports a LostArkPatcher .sql patch as table cell edits and refuses anything but UPDATE", TestSqlImport),
         new("plans, applies, rebases and restores a Game Data mod through the mod library", TestModWorkflow),
+        new("keeps Audio Limits separate from table mods and language changes", TestAudioLimits),
+        new("recognises the old Audio Limits file without hiding other mods", TestLegacyAudioLimits),
     ];
 
     private const string TableFolder = "\\EFGame_Extra\\ClientData\\TableData\\";
@@ -291,13 +294,72 @@ internal static class GameDataSmokeTests
             .All(package => package.PhysicalPackageName != "data2.lpk"), "the plan still lists data2.lpk with nothing to do");
     });
 
+    private static void TestLegacyAudioLimits() => InWorkspace((_, data) =>
+    {
+        var library = ArkiveModTestFixture.CreateEnvironment(data).Library;
+        var now = DateTimeOffset.UtcNow;
+        var legacy = ArkiveModAuthoringService.CreateManifest("0da6e79eb0864df19453cff8090ef3ac",
+            new ArkiveModMetadata("Audio Limits", "1.0.0"), now, now) with { GameData = new(TweakAudioLimits.Limits) };
+        var file = ArkiveModFileService.WriteAsync(Path.Combine(library.ModsDirectory, "legacy.arkive"), legacy, [])
+            .GetAwaiter().GetResult();
+        var entry = new ArkiveModLibraryEntry(legacy.ModId, Path.GetFileName(file.Path), file.Sha256, file.Bytes,
+            file.LastWriteTimeUtc, true, 0, ArkiveModOrigin.Imported, file.Manifest, []);
+        var saved = new ArkiveModLibraryManifest(ArkiveModLibrary.CurrentSchemaVersion, now, null, [entry]);
+        Directory.CreateDirectory(library.StateDirectory);
+        File.WriteAllText(library.ManifestPath, JsonSerializer.Serialize(saved, ArkiveModFileService.JsonOptions));
+        Assert(library.LoadAsync().GetAwaiter().GetResult().Mods.Count == 0, "the saved list still contains Audio Limits");
+        var other = legacy with { ModId = Guid.NewGuid().ToString("N") };
+        ArkiveModFileService.WriteAsync(Path.Combine(library.ModsDirectory, "other.arkive"), other, []).GetAwaiter().GetResult();
+        var scan = library.ScanAsync().GetAwaiter().GetResult();
+        Assert(scan.Issues.Count == 0 && scan.Library.Mods.Single().ModId == other.ModId && File.Exists(file.Path),
+            "scan revived the legacy entry, removed the file or hid an independent mod");
+    });
+
+    private static void TestAudioLimits() => InWorkspace((efGame, data) =>
+    {
+        var path = Path.Combine(efGame, "data2.lpk");
+        CreateArchive(path, data, Items());
+        var tables = new GameDataArchive(efGame, data, new Game());
+        var mods = new GameDataModService(tables);
+        var languages = new GameLanguageService(efGame, data, new Game());
+        string Hash() => Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(path)));
+        var stock = Hash();
+        var target = GameDataTarget.GameOwn with { AudioLimits = true };
+        try
+        {
+            tables.WriteAudioLimitsAsync(target, stock, stock).GetAwaiter().GetResult();
+            throw new InvalidOperationException("accepted the wrong output hash");
+        }
+        catch (InvalidDataException) { }
+        Assert(Hash() == stock && tables.Current().IsGameOwn, "failed verification changed the settings");
+        tables.WriteAudioLimitsAsync(target, stock, null).GetAwaiter().GetResult();
+        var raised = Hash();
+        Assert(tables.Current() is { AudioLimits: true, Edits.Count: 0 } && Cell(path, "SystemOption", "Max", 1028) == "140" &&
+               !mods.PlanAsync([]).GetAwaiter().GetResult().Changes && !mods.RestoreAsync().GetAwaiter().GetResult(),
+            "Audio Limits became a mod");
+        languages.ApplyAsync("Spanish").GetAwaiter().GetResult();
+        tables.WriteAsync(new GameDataTarget("Spanish", [Edit("Grade", 100, 6L, 7L)])).GetAwaiter().GetResult();
+        Assert(Cell(path, "SystemOption", "Max", 1002) == "140" && Cell(path, "Item", "Grade", 100) == "6" &&
+               mods.RestoreAsync().GetAwaiter().GetResult(), "table changes lost the independent tweak");
+        languages.RestoreAsync().GetAwaiter().GetResult();
+        try
+        {
+            tables.WriteAsync(new GameDataTarget(null, [TweakAudioLimits.Limits[0]])).GetAwaiter().GetResult();
+            throw new InvalidOperationException("accepted a conflicting slider edit");
+        }
+        catch (InvalidOperationException e) when (e.Message == TweakAudioLimits.Conflict) { }
+        Assert(Hash() == raised, "restoring other changes lost the playback limits");
+        tables.WriteAudioLimitsAsync(GameDataTarget.GameOwn, raised, stock).GetAwaiter().GetResult();
+        Assert(Hash() == stock && tables.Current().IsGameOwn, "removing Audio Limits did not restore the original bytes");
+    });
+
     private static GameDataCellEdit Edit(string column, long key, object value, object original) => new(
         "EFTable_Item.db", "Item", new Dictionary<string, JsonElement> { ["PrimaryKey"] = GameDataValues.From(key) }, column,
         GameDataValues.From(value), GameDataValues.From(original));
 
     private static string Cell(string archive, string table, string column, object key)
     {
-        var database = table.StartsWith("GameMsg", StringComparison.Ordinal) ? "EFTable_GameMsg.db" : "EFTable_Item.db";
+        var database = table.StartsWith("GameMsg", StringComparison.Ordinal) ? "EFTable_GameMsg.db" : $"EFTable_{table}.db";
         var path = archive + ".check.db";
         File.WriteAllBytes(path, Decrypted(archive, database));
         try
@@ -371,6 +433,10 @@ internal static class GameDataSmokeTests
         (string Name, byte[] Data)[] entries =
         [
             ("EFTable_GameMsg.db", Database(scratch, Text)), ("EFTable_Item.db", Database(scratch, items)), ("EFTable_Npc.db", npc),
+            ("EFTable_SystemOption.db", Database(scratch, """
+                CREATE TABLE SystemOption ([PrimaryKey] INTEGER NOT NULL PRIMARY KEY, [Max] INTEGER NOT NULL);
+                INSERT INTO SystemOption VALUES (1002,100),(1004,100),(1006,100),(1008,100),(1010,100),(1012,100),(1028,100);
+                """)),
         ];
         var table = new byte[528 * entries.Length];
         var payloads = new List<byte[]>();

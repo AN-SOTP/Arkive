@@ -330,7 +330,7 @@ public partial class MainWindow : Window
             _usingUmodelCatalogue = false;
             Log($"Package open failed: {exception}");
             StatusText.Text = "Package could not be loaded.";
-            MessageBox.Show(
+            ArkiveDialog.Show(
                 this,
                 exception.Message,
                 "Arkive package error",
@@ -535,7 +535,7 @@ public partial class MainWindow : Window
         var selected = Path.GetFullPath(dialog.FolderName);
         if (_libraryRootPath is not null && !IsSameVolume(_libraryRootPath, selected))
         {
-            MessageBox.Show(
+            ArkiveDialog.Show(
                 this,
                 "Fast scratch must be on the same drive as the Packages folder so Arkive can create no-copy hard links.",
                 "Arkive fast scratch",
@@ -683,7 +683,7 @@ public partial class MainWindow : Window
             Log($"Game DB mapping load failed: {exception}");
             if (showErrors)
             {
-                MessageBox.Show(
+                ArkiveDialog.Show(
                     this,
                     exception.Message,
                     "Arkive game DB mapping error",
@@ -758,7 +758,7 @@ public partial class MainWindow : Window
             string.IsNullOrWhiteSpace(_gameMetadataPath) ||
             string.IsNullOrWhiteSpace(_libraryRootPath))
         {
-            MessageBox.Show(
+            ArkiveDialog.Show(
                 this,
                 "Load the game DB mapping and select an indexed Packages folder first.",
                 "Arkive verified asset links",
@@ -768,7 +768,7 @@ public partial class MainWindow : Window
         }
 
         var query = LibrarySearchTextBox.Text.Trim();
-        if (string.IsNullOrWhiteSpace(query) && MessageBox.Show(
+        if (string.IsNullOrWhiteSpace(query) && ArkiveDialog.Show(
                 this,
                 "The search box is empty. Arkive will inspect every recognized avatar item, character, NPC, vehicle, and prop model. " +
                 "This is resumable, but the first complete sweep can take a long time. Continue?",
@@ -849,7 +849,7 @@ public partial class MainWindow : Window
         {
             StatusText.Text = "Verified asset-link build failed.";
             Log($"Verified asset-link build failed: {exception}");
-            MessageBox.Show(
+            ArkiveDialog.Show(
                 this,
                 exception.Message,
                 "Arkive verified asset-link error",

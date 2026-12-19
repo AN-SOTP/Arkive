@@ -346,7 +346,7 @@ public partial class ModelViewerWindow : Window
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or TimeoutException
                                               or OperationCanceledException)
         {
-            MessageBox.Show(this, exception.Message, "Arkive Asset Viewer", MessageBoxButton.OK, MessageBoxImage.Error);
+            ArkiveDialog.Show(this, exception.Message, "Arkive Asset Viewer", MessageBoxButton.OK, MessageBoxImage.Error);
         }
     }
 
@@ -438,7 +438,7 @@ public partial class ModelViewerWindow : Window
                 _ = BakeToChosenFolderAsync();
                 break;
             case "screenshot":
-                SaveScreenshot(root.GetProperty("dataUrl").GetString(), root.GetProperty("name").GetString());
+                SaveScreenshot(this, _log, root.GetProperty("dataUrl").GetString(), root.GetProperty("name").GetString());
                 break;
             case "browse":
                 if (_browse(root.GetProperty("delta").GetInt32()) is { } next) _ = ShowObjectAsync(next);
@@ -477,13 +477,13 @@ public partial class ModelViewerWindow : Window
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or
                                               System.ComponentModel.Win32Exception or UmodelBridgeException)
         {
-            MessageBox.Show(this, exception.Message, "Arkive Asset Viewer", MessageBoxButton.OK, MessageBoxImage.Error);
+            ArkiveDialog.Show(this, exception.Message, "Arkive Asset Viewer", MessageBoxButton.OK, MessageBoxImage.Error);
         }
     }
 
     private void UnavailableUmodelButton_Click(object sender, RoutedEventArgs e) => OpenInUmodel();
 
-    private void SaveScreenshot(string? dataUrl, string? name)
+    internal static void SaveScreenshot(Window owner, Action<string> log, string? dataUrl, string? name)
     {
         const string prefix = "data:image/png;base64,";
         if (dataUrl is null || !dataUrl.StartsWith(prefix, StringComparison.Ordinal)) return;
@@ -493,8 +493,8 @@ public partial class ModelViewerWindow : Window
             Filter = "PNG image (*.png)|*.png",
             InitialDirectory = Environment.GetFolderPath(Environment.SpecialFolder.MyPictures),
         };
-        if (dialog.ShowDialog(this) != true) return;
+        if (dialog.ShowDialog(owner) != true) return;
         File.WriteAllBytes(dialog.FileName, Convert.FromBase64String(dataUrl[prefix.Length..]));
-        _log($"Model viewer screenshot saved: {dialog.FileName}");
+        log($"Model viewer screenshot saved: {dialog.FileName}");
     }
 }

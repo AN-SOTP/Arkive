@@ -201,7 +201,7 @@ public partial class MainWindow : Window
             .ToArray();
         if (packages.Length == 0)
         {
-            MessageBox.Show(this,
+            ArkiveDialog.Show(this,
                 "Select one or more Package Projects first. Use Ctrl or Shift to select multiple rows.",
                 "Rebuild selected", MessageBoxButton.OK, MessageBoxImage.Information);
             return;
@@ -231,7 +231,7 @@ public partial class MainWindow : Window
                 StatusText.Text = "Package rebuild preflight needs attention.";
                 Log($"Guided package rebuild preflight refused: requested={packages.Length}, " +
                     $"problems={string.Join(" | ", readinessProblems.Select(item => item.Package.Entry.Manifest.PackageProjectId + ":" + item.Problem))}.");
-                MessageBox.Show(this,
+                ArkiveDialog.Show(this,
                     $"Arkive did not rebuild any Package Project:\n\n{detail}\n\n" +
                     "Restore installed packages or resolve the listed project state, then try again.",
                     packages.Length > 1 ? "Rebuild selected — attention required" : "Restore before rebuilding",
@@ -245,7 +245,7 @@ public partial class MainWindow : Window
                     $"  • {package.DisplayName} — {package.IncludedAssetCount:N0} checked asset(s)"));
                 if (packages.Length > 16)
                     packageLines += $"\n  • …and {packages.Length - 16:N0} more";
-                if (MessageBox.Show(this,
+                if (ArkiveDialog.Show(this,
                         $"Rebuild {packages.Length:N0} selected Package Project(s)?\n\n{packageLines}\n\n" +
                         "Each project will run the complete native composition and validation pipeline. " +
                         "Successful independent builds are retained if a later project fails; nothing is installed automatically.",
@@ -326,7 +326,7 @@ public partial class MainWindow : Window
                     ? $"Modified UPK ready for {succeeded[0].Package.PackageAlias}."
                     : $"Rebuilt and validated {succeeded.Length:N0} Package Projects.";
                 if (batchRequested)
-                    MessageBox.Show(this, GuidedBuildStatusText.Text, "Selected projects rebuilt",
+                    ArkiveDialog.Show(this, GuidedBuildStatusText.Text, "Selected projects rebuilt",
                         MessageBoxButton.OK, MessageBoxImage.Information);
             }
             else
@@ -338,7 +338,7 @@ public partial class MainWindow : Window
                 var failureLines = string.Join("\n", failed.Take(20).Select(outcome =>
                     $"  • {outcome.Package.DisplayName}: {outcome.Error}"));
                 if (failed.Length > 20) failureLines += $"\n  • …and {failed.Length - 20:N0} more";
-                MessageBox.Show(this,
+                ArkiveDialog.Show(this,
                     $"{succeeded.Length:N0} project(s) rebuilt successfully; {failed.Length:N0} failed.\n\n" +
                     $"Failed projects:\n{failureLines}\n\nNothing was installed automatically. See Diagnostics and the session log for exact stages.",
                     "Rebuild selected — completed with errors",
@@ -375,7 +375,7 @@ public partial class MainWindow : Window
                 ArgumentException or System.ComponentModel.Win32Exception)
         {
             Log($"Guided built-UPK browser failed: package={package.Entry.ManifestPath}, error={exception}");
-            MessageBox.Show(this, exception.Message, "Inspect built UPK", MessageBoxButton.OK, MessageBoxImage.Error);
+            ArkiveDialog.Show(this, exception.Message, "Inspect built UPK", MessageBoxButton.OK, MessageBoxImage.Error);
         }
         finally
         {
@@ -439,7 +439,7 @@ public partial class MainWindow : Window
                    : "\n\nResolve the listed package state before trying again.");
     }
 
-    private async Task<bool> RunGuidedQuickDeploymentAsync(bool restoreAll, string additionalRestores = "")
+    private async Task<bool> RunGuidedQuickDeploymentAsync(bool restoreAll, int lookSlots = 0, int tableCells = 0)
     {
         if (_guidedTextureModInProgress || _modSetBusy) return false;
         var packages = restoreAll
@@ -451,7 +451,7 @@ public partial class MainWindow : Window
                 .ToArray();
         if (packages.Length == 0)
         {
-            MessageBox.Show(this,
+            ArkiveDialog.Show(this,
                 restoreAll
                     ? "No active Arkive package mods have a verified original backup to restore."
                     : "Select one or more Package Projects first. Use Ctrl or Shift to select multiple rows.",
@@ -473,7 +473,7 @@ public partial class MainWindow : Window
                     $"  • {item.Package.DisplayName}: {item.Problem}."));
                 Log($"Guided quick install refused before transactional preflight: " +
                     $"selected={packages.Length}, problems={string.Join(" | ", readinessProblems.Select(item => item.Package.Entry.Manifest.PackageProjectId + ":" + item.Problem))}.");
-                MessageBox.Show(this,
+                ArkiveDialog.Show(this,
                     $"Arkive cannot install the selected Package Projects yet:\n\n{detail}\n\nRebuild the listed projects, then try again.",
                     "Install selected",
                     MessageBoxButton.OK,
@@ -507,7 +507,7 @@ public partial class MainWindow : Window
             if (blocking)
             {
                 StatusText.Text = "Quick package deployment was blocked before any game files changed.";
-                MessageBox.Show(this,
+                ArkiveDialog.Show(this,
                     FormatQuickDeploymentConflicts(inspection),
                     restoreAll ? "Restore all active — attention required" : "Package Project conflict",
                     MessageBoxButton.OK,
@@ -517,25 +517,26 @@ public partial class MainWindow : Window
             if (restoreAll ? !inspection.CanRestore : !inspection.CanInstall)
             {
                 StatusText.Text = inspection.Summary;
-                MessageBox.Show(this, inspection.Summary,
+                ArkiveDialog.Show(this, inspection.Summary,
                     restoreAll ? "Restore all active" : "Install selected",
                     MessageBoxButton.OK, MessageBoxImage.Warning);
                 return false;
             }
 
-            var packageLines = string.Join("\n", packages.Take(16).Select(package =>
-                $"  • {package.DisplayName} — {package.PhysicalPackageName}"));
-            if (packages.Length > 16)
-                packageLines += $"\n  • …and {packages.Length - 16:N0} more";
-            var prompt = restoreAll
-                ? $"Restore the verified original for every active Arkive mod listed below?\n\n{packageLines}\n\n" +
-                  "Arkive will preflight all targets and restore them as one transaction. Close Lost Ark before continuing."
-                : $"Install {packages.Length:N0} selected Package Projects?\n\n{packageLines}\n\n" +
-                  "Arkive will install them as one transaction. If any package fails, packages changed by this operation are rolled back. Close Lost Ark before continuing.";
-            if (MessageBox.Show(this, prompt + additionalRestores,
-                    restoreAll ? "Restore all active" : "Install selected",
-                    MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.No) !=
-                MessageBoxResult.Yes) return false;
+            if (restoreAll)
+            {
+                if (!LibraryDialogs.Restore(this, packages.Select(package => new DialogRow("Explore", package.DisplayName,
+                        "Restore", "restore", package.PhysicalPackageName)).ToArray(), lookSlots, tableCells)) return false;
+            }
+            else
+            {
+                var dialog = new DialogWindow(this, $"Install {packages.Length:N0} selected projects?", symbol: "Explore");
+                dialog.Rows(packages.Select(package => new DialogRow("Explore", package.DisplayName,
+                    "Install", "down", package.PhysicalPackageName)).ToArray());
+                dialog.Hint("Arkive installs these packages as one transaction. If any package fails, Arkive rolls back the packages changed by this operation.");
+                dialog.Note("Warning", "Before installing", "Close Lost Ark, its launcher and Easy Anti-Cheat.");
+                if (!dialog.Confirm("Install selected", "down")) return false;
+            }
 
             StatusText.Text = restoreAll
                 ? "Restoring and verifying all active package mods..."
@@ -552,7 +553,7 @@ public partial class MainWindow : Window
                 $"duration={result.Duration.TotalSeconds:N3}s, receiptTransaction={result.Receipt.TransactionId}.");
             await RefreshGuidedTextureModsAsync($"quick {verb} changed package targets");
             await RefreshModSetsAsync($"quick {verb} completed");
-            MessageBox.Show(this, StatusText.Text,
+            ArkiveDialog.Show(this, StatusText.Text,
                 restoreAll ? "Originals restored" : "Package Projects installed",
                 MessageBoxButton.OK, MessageBoxImage.Information);
             return true;
@@ -561,7 +562,7 @@ public partial class MainWindow : Window
                                            InvalidDataException or NotSupportedException or ArgumentException or JsonException)
         {
             Log($"Guided quick deployment failed: action={verb}, packages={packages.Length}, error={exception}");
-            MessageBox.Show(this, exception.Message,
+            ArkiveDialog.Show(this, exception.Message,
                 restoreAll ? "Restore all active" : "Install selected",
                 MessageBoxButton.OK, MessageBoxImage.Error);
             await RefreshGuidedTextureModsAsync($"quick {verb} failed");
@@ -586,7 +587,7 @@ public partial class MainWindow : Window
         {
             Log($"Guided deployment refused for preview-only variable-size composition: " +
                 $"packageId={package.Entry.Manifest.PackageProjectId}, revision={latest.RevisionId}.");
-            MessageBox.Show(this,
+            ArkiveDialog.Show(this,
                 "This is an older preview-only topology revision. Rebuild the currently checked assets to run Arkive's second-batch controlled deployment gate; the existing revision will remain locked.",
                 "Preview-only modified UPK", MessageBoxButton.OK, MessageBoxImage.Information);
             return;
@@ -596,7 +597,7 @@ public partial class MainWindow : Window
         {
             Log($"Guided deployment refused because the variable-size gate is absent: " +
                 $"packageId={package.Entry.Manifest.PackageProjectId}, revision={latest.RevisionId}.");
-            MessageBox.Show(this,
+            ArkiveDialog.Show(this,
                 "This topology build does not retain Arkive's variable-size deployment approval. Rebuild the checked assets before installing.",
                 "Variable-size deployment gate missing", MessageBoxButton.OK, MessageBoxImage.Warning);
             return;
@@ -609,12 +610,12 @@ public partial class MainWindow : Window
                 : await _modDeploymentService.InspectAsync(request);
             if (restore ? !inspection.CanRestore : !inspection.CanInstall)
             {
-                MessageBox.Show(this, inspection.Summary, restore ? "Restore original" : "Install mod", MessageBoxButton.OK, MessageBoxImage.Information);
+                ArkiveDialog.Show(this, inspection.Summary, restore ? "Restore original" : "Install mod", MessageBoxButton.OK, MessageBoxImage.Information);
                 return;
             }
             if (!restore && package.BuildOutdated)
             {
-                MessageBox.Show(
+                ArkiveDialog.Show(
                     this,
                     "One or more checked asset projects changed since the latest UPK was built. Rebuild checked assets before installing so Arkive cannot deploy a stale mod.",
                     "Rebuild required",
@@ -674,7 +675,7 @@ public partial class MainWindow : Window
             var notes = string.IsNullOrWhiteSpace(package.Entry.Manifest.Notes)
                 ? string.Empty
                 : $"\n\nNotes:\n{package.Entry.Manifest.Notes}";
-            if (MessageBox.Show(this, $"{verb} for '{package.DisplayName}'?\n\n{detail}{notes}\n\nClose Lost Ark before continuing.",
+            if (ArkiveDialog.Show(this, $"{verb} for '{package.DisplayName}'?\n\n{detail}{notes}\n\nClose Lost Ark before continuing.",
                     verb, MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.No) != MessageBoxResult.Yes) return;
 
             _guidedTextureModInProgress = true;
@@ -696,14 +697,14 @@ public partial class MainWindow : Window
                 $"Guided package deployment completed: action={(restore ? "restore" : "install")}, " +
                 $"packageId={package.Entry.Manifest.PackageProjectId}, revision={deploymentRevision.RevisionId}, state={result.Inspection.State}, " +
                 $"receipt={result.Inspection.ReceiptPath}, changedTarget={result.ChangedTarget}.");
-            MessageBox.Show(this, StatusText.Text, restore ? "Original restored" : "Mod installed", MessageBoxButton.OK, MessageBoxImage.Information);
+            ArkiveDialog.Show(this, StatusText.Text, restore ? "Original restored" : "Mod installed", MessageBoxButton.OK, MessageBoxImage.Information);
         }
         catch (Exception exception) when (
             exception is IOException or UnauthorizedAccessException or NotSupportedException or
                 ArgumentException or System.ComponentModel.Win32Exception)
         {
             Log($"Guided package deployment failed: action={(restore ? "restore" : "install")}, package={package.Entry.ManifestPath}, error={exception}");
-            MessageBox.Show(this, exception.Message, restore ? "Restore original" : "Install mod", MessageBoxButton.OK, MessageBoxImage.Error);
+            ArkiveDialog.Show(this, exception.Message, restore ? "Restore original" : "Install mod", MessageBoxButton.OK, MessageBoxImage.Error);
         }
         finally
         {

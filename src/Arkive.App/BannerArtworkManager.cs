@@ -202,6 +202,8 @@ internal static class BannerArtworkManager
     {
         ArgumentNullException.ThrowIfNull(artwork);
         var resources = Application.Current.Resources;
+        if (resources["DialogBanner"] is not DialogHeader.Banner current || current.Definition != artwork)
+            resources["DialogBanner"] = new DialogHeader.Banner(artwork, LoadImage(artwork));
         var light = string.Equals(effectiveTheme, "Light", StringComparison.OrdinalIgnoreCase);
         var pureBlack = string.Equals(effectiveTheme, "Black", StringComparison.OrdinalIgnoreCase);
         var canvas = pureBlack ? Colors.Black : Color.FromRgb(12, 12, 13);

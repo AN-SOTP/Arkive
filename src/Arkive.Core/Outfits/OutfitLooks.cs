@@ -226,7 +226,7 @@ public static class OutfitLooks
         return part < 0 ? rest : rest[..part];
     }
 
-    private sealed record Token(int Start, int End, string Text);
+    internal sealed record Token(int Start, int End, string Text);
 
     private sealed record TokenList(int Start, IReadOnlyList<Token> Items);
 
@@ -284,7 +284,7 @@ public static class OutfitLooks
     }
 
     // Text at a place in the look: its length (with the terminator) then printable characters; a length of 0 is empty.
-    private static Token? TextAt(byte[] bytes, int at)
+    internal static Token? TextAt(byte[] bytes, int at)
     {
         if (at < 0 || at + 4 > bytes.Length) return null;
         var length = BinaryPrimitives.ReadInt32LittleEndian(bytes.AsSpan(at));

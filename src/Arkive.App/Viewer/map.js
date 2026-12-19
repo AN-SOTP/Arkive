@@ -5,7 +5,7 @@
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { createEffectPreview } from './native-playback.js';
-import { createViewport, environmentProbe } from './viewport.js';
+import { createViewport, environmentProbe, prepareCubePixels } from './viewport.js';
 
 const host = window.chrome?.webview;
 const post = (message) => host?.postMessage(message);
@@ -603,6 +603,7 @@ async function cubemap(baseUrl, faces) {
   const key = faces.join('|');
   if (!cubemapCache.has(key)) {
     const cube = await new THREE.CubeTextureLoader().loadAsync(faces.map((face) => baseUrl + face));
+    await prepareCubePixels(cube);
     // A 256px face produces the fixed CubeUV mip atlas consumed by the native lighting pass.
     if (cube.images[0].width !== 256) cube.images = cube.images.map(image => {
       const face = document.createElement('canvas');

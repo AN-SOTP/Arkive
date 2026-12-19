@@ -3,23 +3,48 @@ package arkive.tweaks;
 import flash.events.Event;
 import flash.utils.Dictionary;
 
-/**
-	Buff Icon Stacking: in the buff bars above the skill bar, buffs that supports give (their buff ids below) go in a
-	row of their own above the other buffs. The game shows as many icons as before; the group button moves to the end
-	of the bottom row.
-**/
+/** Keep the game's icon pool, stack counts and timers. Only change where each slot is drawn. */
 @:keep
 class BuffStack {
-	/** Buff ids (the first part of a buff slot's bindID, "id:…") of support skills, awakenings and identity buffs. */
-	static var SUPPORT:Array<Int> = [
-		211606, 211607, 211749, 211750, 361708, 361710, 362006, 362008, 314004, 314010, 314181, 314184, 480030, 480031, 480033,
-		480034, 210230, 210241, 210615, 211476, 212610, 212906, 310526, 312002, 314260, 314650, 360506, 360804, 361004, 361207,
-		361505, 480010, 480011, 480012, 2360110, 2360111, 2360112, 2360113, 2360114, 3367601, 362600, 212305, 319503, 319504,
-		485100, 362601, 212306, 319506, 485101, 211400, 211410, 211420, 310501, 310502, 310504, 310505, 310506, 310507, 310508,
-		310509, 313010, 313011, 313012, 480018, 480019, 480020, 214020, 214021, 214022, 214023, 214024, 214025, 214026, 214027,
-		214028, 360102, 500131, 500149, 500153, 2360031, 2360034, 2360037, 2360101, 2360104, 2360107, 2360121, 2360123, 2360125,
-		480024, 480025, 480026,
-	];
+	static inline var TWEAK = "buffstack";
+	static var listening = false;
+	static var support = new Dictionary();
+	static var personal = new Dictionary();
+	static var keepSupport = true;
+
+	static function lookup(key:String):Dictionary {
+		var ids = new Dictionary();
+		var values:Array<Dynamic> = Options.get(TWEAK, key, []);
+		for (value in values) {
+			var id:Int = Std.int(value);
+			if (id > 0)
+				untyped ids[id] = true;
+		}
+		return ids;
+	}
+
+	static function readChoices():Void {
+		keepSupport = Options.get(TWEAK, "keepSupport", true) == true;
+		personal = lookup("priorityIds");
+	}
+
+	static function changed(tweak:String, key:String):Void {
+		if (tweak != TWEAK && tweak != "*")
+			return;
+		readChoices();
+		var enabled = Options.on(TWEAK);
+		var tracked:Array<Dynamic> = untyped __keys__(bars);
+		for (bar in tracked) {
+			if (enabled) {
+				bar.addEventListener(Event.ENTER_FRAME, onFrame);
+				align(bar);
+			} else {
+				bar.removeEventListener(Event.ENTER_FRAME, onFrame);
+				align(bar, false);
+				untyped __delete__(buttonX, bar);
+			}
+		}
+	}
 
 	/** The quick slot's buff bars (QuickSLotBuffSlotManager), and where each one's group button goes. */
 	static var bars = new Dictionary(true);
@@ -28,8 +53,15 @@ class BuffStack {
 
 	/** QuickSLotBuffSlotManager.configUI: remember the bar, and keep its group button in place every frame. */
 	public static function onBarConfigUI(self:Dynamic, args:Array<Dynamic>, result:Dynamic):Void {
+		if (!listening) {
+			support = lookup("supportIds");
+			readChoices();
+			Options.listen(changed);
+			listening = true;
+		}
 		untyped bars[self] = true;
 		self.addEventListener(Event.ENTER_FRAME, onFrame);
+		align(self);
 	}
 
 	/** BaseList.updateAlign (before): lay out the quick slot's buff bars in two rows instead of the game's one. */
@@ -45,7 +77,7 @@ class BuffStack {
 		placeButton(event.currentTarget);
 	}
 
-	static function align(bar:Dynamic):Void {
+	static function align(bar:Dynamic, enabled:Bool = true):Void {
 		var pool:Dynamic = bar._pool;
 		if (bar.ignoreAlign == true || pool == null)
 			return;
@@ -64,7 +96,7 @@ class BuffStack {
 				item.width = itemWidth;
 			if (itemHeight != 0 && item.height != itemHeight)
 				item.height = itemHeight;
-			var row = rowOf(item.data);
+			var row = enabled ? rowOf(item.data, bar.name == "buffList") : 0;
 			var column = counts[row];
 			counts[row] = column + 1;
 			if (item.alpha != 1)
@@ -84,8 +116,8 @@ class BuffStack {
 		button.x = x;
 	}
 
-	/** 1 (the top row) for a support buff, 0 for the rest. */
-	static function rowOf(data:Dynamic):Int {
+	/** Personal pins apply only to the positive bar. Leave the original brand handling on deBuffList. */
+	static function rowOf(data:Dynamic, positive:Bool):Int {
 		if (!Text.has(data, "bindID"))
 			return 0;
 		var bind:String = data.bindID;
@@ -94,6 +126,11 @@ class BuffStack {
 		var parts = bind.split(":");
 		if (parts.length < 2)
 			return 0;
-		return SUPPORT.indexOf(Tooltips.leadingInt(parts[0], -1)) >= 0 ? 1 : 0;
+		var id = Tooltips.leadingInt(parts[0], -1);
+		var builtIn:Bool = untyped support[id] == true;
+		if (!positive)
+			return builtIn ? 1 : 0;
+		var selected:Bool = untyped personal[id] == true;
+		return selected || (keepSupport && builtIn) ? 1 : 0;
 	}
 }

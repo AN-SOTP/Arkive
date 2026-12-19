@@ -18,7 +18,7 @@ public partial class MainWindow
             "It is provided without warranty, including merchantability or fitness for a particular purpose.\n\n" +
             "Third-party components and Lost Ark artwork retain their own rights and notices.\n" +
             "Source and build instructions: https://github.com/AN-SOTP/Arkive\n\nView the full licence?";
-        if (MessageBox.Show(this, message, "About Arkive / licence", MessageBoxButton.YesNo, MessageBoxImage.Information) != MessageBoxResult.Yes) return;
+        if (ArkiveDialog.Show(this, message, "About Arkive / licence", MessageBoxButton.YesNo, MessageBoxImage.Information) != MessageBoxResult.Yes) return;
         try
         {
             Process.Start(new ProcessStartInfo(licence is not null && File.Exists(licence)
@@ -28,7 +28,7 @@ public partial class MainWindow
         catch (Exception exception) when (exception is IOException or System.ComponentModel.Win32Exception)
         {
             Log($"Could not open the licence: {exception.Message}");
-            MessageBox.Show(this, exception.Message, "Arkive licence", MessageBoxButton.OK, MessageBoxImage.Error);
+            ArkiveDialog.Show(this, exception.Message, "Arkive licence", MessageBoxButton.OK, MessageBoxImage.Error);
         }
     }
 }

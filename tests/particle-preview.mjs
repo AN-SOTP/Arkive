@@ -564,6 +564,14 @@ assert.ok(writeFrame(sceneBytes, captureFrame(sceneViewer, sample, true, next)) 
     assert.deepEqual(again.lighting.pixels, [null, null]);
     assert.equal(writeFrame(sceneBytes, captureFrame(sceneViewer, sample, true, again)), used - (length + 32) * 2);
   }
+  sceneViewer.state.legacyMaterials = true;
+  sceneViewer.state.debugOutput = 'o5.w';
+  const comparison = captureScene(sceneViewer, sample, lit.scene);
+  assert.equal(comparison.lighting.channel, 16);
+  assert.deepEqual(comparison.lighting.pixels, [target, sky]);
+  delete sceneViewer.state.legacyMaterials;
+  delete sceneViewer.state.debugOutput;
+  assert.deepEqual(captureScene(sceneViewer, sample, comparison.scene).lighting.pixels, [target, sky]);
   sceneViewer.nativeLighting = () => ({ target: { ...target, width: 300 } });
   assert.throws(() => captureScene(sceneViewer, sample, lit.scene), /environment map/);
   delete sceneViewer.nativeLighting;

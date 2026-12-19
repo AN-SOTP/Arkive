@@ -77,7 +77,7 @@ public sealed record AnimationSetInfo(
         }).ToArray();
 
     // An array of names: a count, then a name number and a copy number for each.
-    private static string[] Names(IReadOnlyList<LevelProperty> properties, string name, IReadOnlyList<UnrealNameEntry> names)
+    internal static string[] Names(IReadOnlyList<LevelProperty> properties, string name, IReadOnlyList<UnrealNameEntry> names)
     {
         if (properties.Find(name) is not { Type: "arrayproperty", Value.Length: >= 4 } property) return [];
         var count = BinaryPrimitives.ReadInt32LittleEndian(property.Value);

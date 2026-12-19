@@ -42,6 +42,8 @@ public partial class MainWindow : Window
                 var counts = Entry.Manifest.Assets.GroupBy(asset => asset.Kind)
                     .OrderBy(group => group.Key)
                     .Select(group => $"{group.Count():N0} {KindLabel(group.Key, group.Count())}");
+                if (Entry.Manifest.NightmareWarnings != null)
+                    counts = counts.Append("Action archive");
                 if (Entry.Manifest.GameData is { } data)
                     counts = counts.Append($"{data.Edits.Count:N0} table {(data.Edits.Count == 1 ? "cell" : "cells")}");
                 if (Entry.Manifest.Looks is { } looks &&
@@ -56,6 +58,7 @@ public partial class MainWindow : Window
             .Distinct(StringComparer.OrdinalIgnoreCase)
             .OrderBy(alias => alias, StringComparer.OrdinalIgnoreCase)
             .Concat(Entry.Manifest.GameData is null ? [] : ["Game tables (data2.lpk)"])
+            .Concat(Entry.Manifest.NightmareWarnings is null ? [] : ["Actions (data3.lpk)"])
             .Concat(Entry.Manifest.Looks is null ? [] : ["Item looks (data4.lpk)"]));
 
         public bool AuthoringPending { get; init; }

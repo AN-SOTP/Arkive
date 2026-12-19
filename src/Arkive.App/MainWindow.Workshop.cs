@@ -228,7 +228,7 @@ public partial class MainWindow : Window
                                            System.ComponentModel.Win32Exception)
         {
             Log($"Unified workshop source preview failed: package={row.SourcePath}, object={row.ObjectName}, error={exception}");
-            MessageBox.Show(this, exception.Message, "Arkive workshop preview",
+            ArkiveDialog.Show(this, exception.Message, "Arkive workshop preview",
                 MessageBoxButton.OK, MessageBoxImage.Error);
         }
     }
@@ -293,7 +293,7 @@ public partial class MainWindow : Window
     {
         if (_gameMetadataIndex is null)
         {
-            MessageBox.Show(
+            ArkiveDialog.Show(
                 this,
                 "Load the game DB mapping first. Suggestions are evidence-backed names from that database, not guessed labels.",
                 "Arkive asset discovery",
@@ -685,7 +685,7 @@ public partial class MainWindow : Window
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
         {
             Log($"Library asset viewer launch failed: {exception}");
-            MessageBox.Show(
+            ArkiveDialog.Show(
                 this,
                 exception.Message,
                 "Arkive library preview error",
