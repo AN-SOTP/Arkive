@@ -119,7 +119,7 @@ public partial class MainWindow
         Log($"Check after game update: enabled={enabled}, needRebase={rebase.Length}, canApply={plan.CanApply}, " +
             $"changes={plan.HasChanges}, audit={audit?.Report.State.ToString() ?? "none"}, safeProjects={_safeRebaseOffered}.");
         ArkiveDialog.Show(this, summary, "Check after game update", MessageBoxButton.OK,
-            warn ? MessageBoxImage.Warning : MessageBoxImage.Information);
+            warn ? MessageBoxImage.Warning : MessageBoxImage.Information, showArtwork: warn);
     }
 
     /// <summary>
@@ -231,7 +231,8 @@ public partial class MainWindow
             ? " Choose Apply changes to put your mods in the game."
             : "\n\nApply changes still puts every other enabled mod in the game.";
         ArkiveDialog.Show(this, message.Trim(), title, MessageBoxButton.OK,
-            unsaved.Count + problems.Count == 0 ? MessageBoxImage.Information : MessageBoxImage.Warning);
+            unsaved.Count + problems.Count == 0 ? MessageBoxImage.Information : MessageBoxImage.Warning,
+            showArtwork: problems.Count > 0);
         // The Apply Plan shows what Apply changes will now do.
         await RunModApplyAsync(previewOnly: true);
     }
@@ -343,13 +344,11 @@ public partial class MainWindow
                            : string.Empty) +
                        (undone.Count == 0 ? string.Empty :
                            "The update also put back the game's own:\n" + string.Join("\n", undone.Select(line => $"  • {line}")) + "\n\n");
-            if (!hasMods)
-            {
-                ArkiveDialog.Show(this, text.TrimEnd(), "Lost Ark was updated", MessageBoxButton.OK, MessageBoxImage.Information);
-                return;
-            }
-            if (ArkiveDialog.Show(this, text + "Check your mods now? Choose No to be reminded the next time you start Arkive.",
-                    "Lost Ark was updated", MessageBoxButton.YesNo, MessageBoxImage.Information) != MessageBoxResult.Yes) return;
+            var message = hasMods
+                ? text + "Check your mods now? Choose No to be reminded the next time you start Arkive."
+                : text.TrimEnd();
+            if (ArkiveDialog.Show(this, message, "Lost Ark was updated", hasMods ? MessageBoxButton.YesNo : MessageBoxButton.OK,
+                    MessageBoxImage.Information, showArtwork: true) != MessageBoxResult.Yes) return;
             MainTabControl.SelectedItem = ModifiedUpksTab;
             await CheckAfterGameUpdateAsync();
         }

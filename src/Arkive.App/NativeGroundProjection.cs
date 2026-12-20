@@ -20,7 +20,7 @@ public sealed partial class NativeParticleRenderer
         private const string ProjectionSource = SceneShader + """
             Texture2D<float> floorDepth : register(t10);
             Texture2D groundEffects : register(t11);
-            cbuffer Plane : register(b6) { float sourceY, terrain; float4 fan; };
+            cbuffer Plane : register(b6) { float sourceY, terrain; float4 fan, decalDepth; };
             float3 floorPoint(float4 screen) {
                 float z = floorDepth.Load(int3(screen.xy,0));
                 clip(z>0 ? 1 : -1);
@@ -45,12 +45,20 @@ public sealed partial class NativeParticleRenderer
                     clip(dot(d,float2(cos(fan.z),sin(fan.z)))-length(d)*cos(fan.w));
                 }
                 if (!terrain) return groundEffects.Load(int3(screen.xy,0));
+                float opacity = 1;
+                if (decalDepth.y > 0) {
+                    float depth = sourceY - world.y;
+                    float2 span = float2(depth-decalDepth.x,decalDepth.y-depth);
+                    clip(span);
+                    float2 fade = decalDepth.zw > 0 ? saturate(span / max(.0001,decalDepth.zw)) : 1;
+                    opacity = min(fade.x,fade.y);
+                }
                 world.y = sourceY;
                 float4 p = mul(float4(world,1),viewProjection);
                 clip(p.w-.0001);
                 float2 uv = p.xy/p.w*float2(.5,-.5)+.5;
                 clip(min(uv,1-uv));
-                return groundEffects.SampleLevel(filtered,uv,0);
+                return groundEffects.SampleLevel(filtered,uv,0) * opacity;
             }
             cbuffer Warning : register(b2) {
                 float4 placement, shape, lineColour, fill;
@@ -106,7 +114,7 @@ public sealed partial class NativeParticleRenderer
             context.OMSetRenderTargets(_groundFxView, terrain ? null : _depthView);
         }
 
-        private void ProjectGroundEffects(float height, Vector4? fan, bool terrain, ParticleBindings bindings)
+        private void ProjectGroundEffects(float height, Vector4? fan, Vector4? decalDepth, bool terrain, ParticleBindings bindings)
         {
             _groundFxPixel ??= Keep(device.CreatePixelShader(NativeShaders.Compile(ProjectionSource, "ProjectFx")));
             context.OMSetRenderTargets(_view!, null);
@@ -116,7 +124,7 @@ public sealed partial class NativeParticleRenderer
             context.VSSetShader(_quad);
             context.PSSetShader(_groundFxPixel);
             context.PSSetConstantBuffer(1, _sceneLighting!);
-            context.PSSetConstantBuffer(6, Buffer(new Vector4[] { new(height, terrain ? 1 : 0, 0, 0), fan ?? default }, BindFlags.ConstantBuffer, 43));
+            context.PSSetConstantBuffer(6, Buffer(new Vector4[] { new(height, terrain ? 1 : 0, 0, 0), fan ?? default, decalDepth ?? default }, BindFlags.ConstantBuffer, 43));
             if (terrain) context.PSSetShaderResource(10, _floorDepth!);
             context.PSSetShaderResource(11, _groundFxInput!);
             context.PSSetSampler(0, _filtered!);

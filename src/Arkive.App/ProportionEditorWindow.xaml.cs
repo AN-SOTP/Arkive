@@ -326,7 +326,7 @@ public partial class ProportionEditorWindow : Window
             {
                 type = "environments",
                 baseUrl = $"https://{SceneHost}/{folder}/",
-                environments = set.Environments.Select(item => new { name = item.Name, label = item.Label, faces = item.Faces }),
+                environments = set.Environments.Select(item => new { name = item.Name, label = item.Label, faces = item.Faces, probe = item.Probe }),
                 skyBaseUrl = set.Skies is null ? null
                     : $"https://{SceneHost}/{Path.GetRelativePath(SceneCacheRoot, set.Skies.Directory).Replace('\\', '/')}/",
                 skies = (set.Skies?.Skies ?? []).Select(item => new { name = item.Name, label = item.Label, file = item.File }),

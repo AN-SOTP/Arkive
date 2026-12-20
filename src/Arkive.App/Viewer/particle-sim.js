@@ -926,7 +926,10 @@ class Emitter {
         offset.z = directed(offset.z, primitive.positive_y, primitive.negative_y);
         offset.y = directed(offset.y, primitive.positive_z, primitive.negative_z);
       }
-      p.pos.add(offset);
+      // Keep the same spin basis as the native Cascade simulation.
+      const worldAxes = spin && !this.localSpace && parent && !primitive.badjustforworldspace;
+      const inverse = worldAxes && parent.getWorldQuaternion(new THREE.Quaternion()).invert();
+      p.pos.add(worldAxes ? offset.clone().applyQuaternion(inverse) : offset);
       if (primitive.velocity) {
         const vscale = scalar(shape.velocityscale, 1);
         if (cylinder && primitive.radialvelocity !== false) {
@@ -934,6 +937,7 @@ class Emitter {
           else if (primitive.heightaxis === 'pmlpc_heightaxis_y' || primitive.spinaxis === 'pmlpcs_axis_y') offset.z = 0;
           else offset.y = 0;
         }
+        if (worldAxes) offset.applyQuaternion(inverse);
         p.vel.addScaledVector(circle ? direction : offset, vscale);
       }
     }

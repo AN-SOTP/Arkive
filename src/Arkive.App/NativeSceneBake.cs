@@ -84,7 +84,7 @@ public sealed partial class NativeParticleRenderer
             context.PSSetConstantBuffer(7, Tile(0, 0));
             for (uint i = 0; i < 3; i++) context.PSSetShaderResource(i, _inputs[i]);
             context.PSSetShaderResource(3, _textures[(Arkive.Core.Particles.ParticleShaderPlanner.SceneDepth, false)]);
-            context.PSSetShaderResource(4, _environment!);
+            BindEnvironment();
             context.PSSetShaderResource(24, positions);
             context.PSSetSampler(0, _filtered!);
             context.Draw(3, 0);

@@ -25,6 +25,8 @@ public partial class ModelViewerWindow : Window
     private readonly Action<string> _log;
     private readonly string _theme;
     private ModelViewerRequest? _request;
+    internal Action<ModelViewerRequest, byte[]>? LibraryThumbnail { get; set; }
+    private int _thumbnailId;
     private Func<CancellationToken, Task<ModelViewerEdits?>>? _edits;
     private bool _showEdits = true;
     private readonly List<FileSystemWatcher> _watchers = [];
@@ -120,6 +122,7 @@ public partial class ModelViewerWindow : Window
     {
         keepView &= _request == request && _edits == edits;
         _request = request;
+        var thumbnailId = ++_thumbnailId;
         _edits = edits;
         Title = $"Arkive Asset Viewer · {request.PackageAlias}.{request.ObjectName}" + (edits is null ? "" : " · with your edits");
         _loading?.Cancel();
@@ -140,6 +143,7 @@ public partial class ModelViewerWindow : Window
             var baseUrl = $"https://{SceneHost}/{Uri.EscapeDataString(Path.GetFileName(result.Directory))}/";
             var message = $"{{\"type\":\"load\",\"theme\":\"{_theme}\",\"keepView\":{(keepView ? "true" : "false")}," +
                           $"\"nativeHandshake\":true,\"remember\":{(RememberViewSettings ? "true" : "false")}," +
+                          $"\"libraryThumbnail\":{(LibraryThumbnail is not null && edits is null ? thumbnailId : 0)}," +
                           $"\"hasEdits\":{(workingFiles is not null ? "true" : "false")}," +
                           $"\"baseUrl\":{JsonSerializer.Serialize(baseUrl)},\"scene\":{sceneJson}}}";
             _log($"Model viewer scene ready: object={request.ObjectName}, cached={result.FromCache}, " +
@@ -184,7 +188,7 @@ public partial class ModelViewerWindow : Window
         {
             type = "environments",
             baseUrl = set == null ? null : Url(set.Directory),
-            environments = (set?.Environments ?? []).Select(item => new { name = item.Name, label = item.Label, faces = item.Faces }),
+            environments = (set?.Environments ?? []).Select(item => new { name = item.Name, label = item.Label, faces = item.Faces, probe = item.Probe }),
             skyBaseUrl = set?.Skies is null ? null : Url(set.Skies.Directory),
             skies = (set?.Skies?.Skies ?? []).Select(item => new { name = item.Name, label = item.Label, file = item.File, colour = item.Colour }),
         };
@@ -436,6 +440,18 @@ public partial class ModelViewerWindow : Window
                 break;
             case "requestBake":
                 _ = BakeToChosenFolderAsync();
+                break;
+            case "libraryThumbnail":
+                if (LibraryThumbnail is not null && _request is not null && _edits is null &&
+                    root.TryGetProperty("id", out var id) && id.TryGetInt32(out var frame) && frame == _thumbnailId &&
+                    root.TryGetProperty("image", out var image) && image.GetString() is { Length: > 0 and <= 524288 } encoded)
+                {
+                    try { LibraryThumbnail(_request, Convert.FromBase64String(encoded)); }
+                    catch (Exception ex) when (ex is FormatException or IOException or NotSupportedException or ArgumentException)
+                    {
+                        _log($"Asset still unavailable: {ex.Message}");
+                    }
+                }
                 break;
             case "screenshot":
                 SaveScreenshot(this, _log, root.GetProperty("dataUrl").GetString(), root.GetProperty("name").GetString());

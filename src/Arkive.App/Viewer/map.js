@@ -396,7 +396,7 @@ async function loadScene(sceneUrl, baseUrl) {
   status.textContent = 'Loading the map…';
   description = await (await fetch(sceneUrl)).json();
   const data = await (await fetch(baseUrl + 'scene.bin')).arrayBuffer();
-  try { cubemaps = await (await fetch(baseUrl + 'cubemaps.json')).json(); } catch { cubemaps = {}; }
+  try { cubemaps = await (await fetch(baseUrl + 'cubemaps-v2.json')).json(); } catch { cubemaps = {}; }
   const textures = await Promise.all(description.textures.map(async (item) => {
     try { return loadTexture(await (await fetch(baseUrl + item.file)).arrayBuffer(), item); } catch { return null; }
   }));
@@ -566,8 +566,8 @@ async function setEnvironment(baseUrl) {
   ambient.color.copy(linear(environment.ambientColour));
   ambient.groundColor.copy(linear(environment.ambientColour)).multiplyScalar(0.45);
   // The game lights and reflects with its environment cubemap; the hemisphere fills in when it is missing.
-  const faces = environment.cubemap ? cubemaps[environment.cubemap] : null;
-  const target = faces ? await cubemap(baseUrl, faces) : null;
+  const entry = environment.cubemap ? cubemaps[environment.cubemap] : null;
+  const target = entry ? await cubemap(baseUrl, entry, THREE.MathUtils.degToRad(environment.cubemapAngle ?? 0)) : null;
   if (environment !== description.environments[environmentSelect.value === 'plain' ? description.environment : Number(environmentSelect.value)]) return;
   environmentTarget = target;
   scene.environment = target && pmrem ? filteredCube(target) : null;
@@ -599,11 +599,11 @@ async function setEnvironment(baseUrl) {
     u.hasLut.value = 1;
   }
 }
-async function cubemap(baseUrl, faces) {
-  const key = faces.join('|');
+async function cubemap(baseUrl, { faces, probe }, angle) {
+  const key = baseUrl + faces.join('|');
   if (!cubemapCache.has(key)) {
     const cube = await new THREE.CubeTextureLoader().loadAsync(faces.map((face) => baseUrl + face));
-    await prepareCubePixels(cube);
+    await prepareCubePixels(cube, probe && baseUrl + probe);
     // A 256px face produces the fixed CubeUV mip atlas consumed by the native lighting pass.
     if (cube.images[0].width !== 256) cube.images = cube.images.map(image => {
       const face = document.createElement('canvas');
@@ -612,9 +612,11 @@ async function cubemap(baseUrl, faces) {
       return face;
     });
     cube.colorSpace = THREE.SRGBColorSpace;
-    cubemapCache.set(key, { cube, probe: environmentProbe(cube, 0, 1, 0, [-1, 0, 0]) });
+    cubemapCache.set(key, { cube });
   }
-  return cubemapCache.get(key);
+  const target = cubemapCache.get(key);
+  target.probe = environmentProbe(target.cube, angle);
+  return target;
 }
 
 let base = '';

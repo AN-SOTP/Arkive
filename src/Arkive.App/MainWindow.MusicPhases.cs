@@ -72,7 +72,7 @@ public partial class MainWindow
         UpdatePhaseControls();
         try
         {
-            // Keep the existing WaveOut device and sample clock, including for 48 kHz ↔ 44.1 kHz.
+            // Keep the existing WASAPI stream and sample clock, including for 48 kHz ↔ 44.1 kHz.
             var timeline = await MusicTimeline.LoadAsync(pick.Version, pick.Plays, catalog, SoundPreview, token, output.WaveFormat.SampleRate);
             var peaks = await Task.Run(() => timeline.Peaks(800, token), token);
             token.ThrowIfCancellationRequested();
@@ -105,7 +105,7 @@ public partial class MainWindow
     private void ArmPhase(MusicOutput output, MusicPick pick, MusicTimeline timeline, double[] peaks, int start, bool fade)
     {
         var previous = output.Music;
-        var exit = output.Schedule(timeline, fade, start, atEnd: _joiningQueue);
+        var exit = output.Schedule(timeline, fade, start, atEnd: _joiningQueue, samplePeak: peaks.Max());
         if (exit < 0)
         {
             MusicCount.Text = "The exit has already passed. Play the recording again to switch phase.";
@@ -182,16 +182,11 @@ public partial class MainWindow
         PhaseStrip.Visibility = Visibility.Collapsed;
         _joiningQueue = false;
         _attemptedNext = null;
-        _playing = phase.Pick;
+        FollowQueue(phase.Pick, phase: true);
         _peaks = phase.Peaks;
-        _queueIndex = _order.FindIndex(p => ReferenceEquals(p, phase.Pick));
-        if (_queueIndex >= 0)
-        {
-            MusicQueue.SelectedIndex = _queue.FindIndex(p => ReferenceEquals(p, phase.Pick));
-            MusicQueue.ScrollIntoView(phase.Pick);
-        }
         PlayingTitle.Text = phase.Pick.Entry.Title;
         PlayingHint.Text = $"{phase.Pick.Entry.Album} · {phase.Pick.Version.Label}";
+        DescribeMusicOutput(music);
         UpdatePlayingRow();
         UpdatePhaseControls();
         DrawMusicWave();

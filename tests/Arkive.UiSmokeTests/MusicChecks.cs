@@ -14,28 +14,33 @@ internal static class MusicChecks
     private const BindingFlags Private = BindingFlags.Instance | BindingFlags.NonPublic;
     public static async Task VerifyAsync(string root, string? shots)
     {
-        MusicPhaseChecks.CheckAudio();
+        MusicPhaseChecks.CheckAudio(root);
         var sound = new SoundEvent("bgm_login_ocean", "s_bgm_all", 42, [2, 1]);
         var v = new MusicVersion("Intro → loop", sound, [new(1), new(2)], true);
         var cue = new MusicTimeline(v, [new(8000, 1, [11, 12]), new(8000, 1, [21, 22, 23])], 2);
         var audio = new MusicOutput(cue);
-        var buffer = new byte[24];
-        Check(audio.Read(buffer, 0, buffer.Length) == 16 &&
-              MemoryMarshal.Cast<byte, short>(buffer.AsSpan(0, 16)).SequenceEqual((short[])[11, 12, 21, 22, 23, 21, 22, 23]),
+        var buffer = new byte[48];
+        Check(audio.WaveFormat.BitsPerSample == 32 && audio.WaveFormat.SampleRate == 8000 &&
+              audio.Read(buffer, 0, buffer.Length) == 32 &&
+              MemoryMarshal.Cast<byte, float>(buffer.AsSpan(0, 32)).ToArray().Select(s => s * 32768)
+                .SequenceEqual((float[])[11, 12, 21, 22, 23, 21, 22, 23]),
             "Intro, loop count or end incorrect");
         audio.Frame = 1;
         audio.Repeat(1, 4);
-        Check(audio.Read(buffer, 0, buffer.Length) == 24 &&
-              MemoryMarshal.Cast<byte, short>(buffer.AsSpan()).SequenceEqual((short[])[12, 21, 22, 12, 21, 22, 12, 21, 22, 12, 21, 22]),
+        Check(audio.Read(buffer, 0, buffer.Length) == 48 &&
+              MemoryMarshal.Cast<byte, float>(buffer.AsSpan()).ToArray().Select(s => s * 32768)
+                .SequenceEqual((float[])[12, 21, 22, 12, 21, 22, 12, 21, 22, 12, 21, 22]),
             "A–B loop failed across a buffer boundary");
         audio.Repeat(-1, -1);
         audio.Frame = 6;
-        Check(audio.Read(buffer, 0, buffer.Length) == 4 && audio.Read(buffer, 0, buffer.Length) == 0, "Seek or stop failed");
+        Check(audio.Read(buffer, 0, buffer.Length) == 8 && audio.Read(buffer, 0, buffer.Length) == 0, "Seek or stop failed");
 
         var packages = Directory.CreateDirectory(Path.Combine(root, "Packages")).FullName;
         var catalog = SoundCatalog.Build(Directory.CreateDirectory(SoundCatalog.AudioRootFor(packages)).FullName, []);
         var entries = new List<MusicEntry>();
         var formats = new Dictionary<uint, WemFormat>();
+        const uint sharedLeft = 39102960;
+        formats.Add(sharedLeft, new(WemFormat.WwiseVorbis, 2, 44100, 44100 * 199));
         string[] names = ["Phantom Astalgia", "Concerto of the Abyss", "Shadow of Nightmare", "Primordial Nightmare",
             "Thaemine the Lightqueller", "Apocalypse Poem", "Thaemine, Conqueror of Stars", "Apocalypse Poem",
             "Open Seas", "Song of Valor", "Sweet Dreams, My Dear (Acoustic Guitar Ver.)"];
@@ -46,7 +51,8 @@ internal static class MusicChecks
             var variants = new[] { "2D", "3D L", "3D S" }.Select(label =>
             {
                 string name = $"bgm_global_jukebox_m{i + 71}_{label.Replace(' ', '_').ToLowerInvariant()}_play";
-                return new MusicVersion(label, new SoundEvent(name, "s_music_global3", SoundCatalog.WwiseId(name), [id]), [new(id)]);
+                var source = i < 2 && label == "3D L" ? sharedLeft : id;
+                return new MusicVersion(label, new SoundEvent(name, "s_music_global3", SoundCatalog.WwiseId(name), [source]), [new(source)]);
             }).ToArray();
             entries.Add(new(i < names.Length ? names[i] : $"Track {i}", i < 8 ? "Legion Raid" : "Main Theme",
                 "Jukebox", $"#{i + 5013}", variants, i + 5013));
@@ -98,6 +104,23 @@ internal static class MusicChecks
             window.ShowMusic(library, catalog);
             window.UpdateLayout();
             Check(window.MusicGrid.Items.Count == 351, "Music was truncated");
+            window.MusicSearch.Text = entries[0].Versions[1].Sound.Name;
+            window.MusicQueueResults.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            Check(window.MusicQueue.Items.Count == 1 && ((MusicPick)window.MusicQueue.Items[0]).Version == entries[0].Versions[1],
+                "Queue results lost the exact event version");
+            window.MusicVersions.SelectedIndex = 2;
+            window.MusicQueueResults.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            Check(((MusicPick)window.MusicQueue.Items[1]).Version == entries[0].Versions[2],
+                "Queue results ignored the manual selection");
+            Invoke("ClearQueue");
+            window.MusicSearch.Text = sharedLeft.ToString();
+            window.MusicVersions.SelectedIndex = 2;
+            window.MusicQueueResults.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            Check(window.MusicQueue.Items.OfType<MusicPick>().Select(p => p.Version)
+                .SequenceEqual([entries[0].Versions[2], entries[1].Versions[1]]),
+                "Queue results lost the manual override, the unselected source match or the search order");
+            Invoke("ClearQueue");
+            window.MusicSearch.Clear();
             Check(window.MusicHeader.Score.IsVisible, "All music lost its musical staff");
             window.MusicSearch.Text = "Apocalypse Poem";
             Check(window.MusicGrid.Items.Count == 2, "Duplicate titles were combined");
@@ -123,6 +146,10 @@ internal static class MusicChecks
             window.MusicStars.IsChecked = true;
             window.MusicStars.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
             Check(window.MusicGrid.Items.Count == 1 && window.MusicVersions.SelectedIndex == 2, "Favourite version was lost");
+            window.MusicQueueResults.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            Check(window.MusicQueue.Items.OfType<MusicPick>().Single().Version == entries[0].Versions[2],
+                "Queue results lost the favourite version");
+            Invoke("ClearQueue");
             Check(window.MusicStars.Content.ToString()!.Contains("Favourites only"), "Music favourites filter was unclear");
             window.MusicAlbum.SelectedItem = "Main Theme";
             Check(window.MusicGrid.Items.Count == 0 && window.MusicCount.Text.Contains("No favourites"), "Favourites filter ignored album or gave no guidance");
@@ -200,6 +227,20 @@ internal static class MusicChecks
             var order = (List<MusicPick>)typeof(MainWindow).GetField("_order", Private)!.GetValue(window)!;
             Check(queue.Items.Count == 9 && ReferenceEquals(order[0], queue.Items[0]) && order[0].Entry == entries[1],
                 "Play next did not insert the requested recording under shuffle");
+            var pinned = order.ToArray();
+            window.MusicQueueAdd.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            Check(order.Take(pinned.Length).SequenceEqual(pinned) && order.Distinct().Count() == 10 &&
+                queue.Items.Cast<MusicPick>().SequenceEqual(order), "Append reshuffled the order or combined duplicates");
+            void UndoEdit() => window.MusicQueueUndo.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            var beforeCleanup = order.ToArray();
+            Invoke("RemoveDuplicates_Click", button, new RoutedEventArgs());
+            Check(order.Count == 8 && order[0] == pinned[0], "Removing duplicates lost Play next or left a duplicate");
+            UndoEdit();
+            Check(window.MusicShuffle.IsChecked == true && order.SequenceEqual(beforeCleanup),
+                "Undo did not restore the exact shuffled occurrences");
+            queue.SelectedIndex = 9;
+            Invoke("MusicRemove_Click", button, new RoutedEventArgs());
+            Check(order.SequenceEqual(pinned), "Removing a duplicate changed a different occurrence");
             queue.SelectedIndex = 0;
             window.MusicShuffle.IsChecked = false;
             Invoke("MusicRemove_Click", button, new RoutedEventArgs());
@@ -280,9 +321,28 @@ internal static class MusicChecks
             window.MusicClock.Text = "1:08 / 3:19";
             if (shots != null) Capture(window, shots, "music-small.png");
             Check(window.MusicGrid.ActualHeight > 110 && window.MusicWave.ActualWidth > 100, "Library collapsed at minimum size");
+            Check(window.MusicQueueToggle.IsVisible && window.MusicPlayQueue.IsVisible &&
+                window.MusicQueueFooter.ActualWidth >= 260 && window.PlayerQueue.IsVisible,
+                "Queue controls missing at minimum size");
+            window.MusicQueueToggle.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            window.UpdateLayout();
+            Check(queue.IsVisible && queue.ActualHeight > 120 && !window.MusicDetailsScroll.IsVisible,
+                "Opening the queue did not give it the available height");
+            if (shots != null) Capture(window, shots, "music-small-queue.png");
+            window.MusicGrid.SelectedIndex = 1;
+            window.UpdateLayout();
+            Check(window.MusicDetailsScroll.IsVisible && !queue.IsVisible && window.MusicPlayQueue.IsVisible,
+                "Returning to track details hid the queue footer");
+            window.MusicGrid.SelectedIndex = 0;
             window.MainTabControl.SelectedItem = window.SoundsTab;
             window.UpdateLayout();
             Check(window.MusicBar.IsVisible, "Leaving Music hid playback");
+            window.PlayerQueue.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            window.UpdateLayout();
+            Check(window.MusicTab.IsSelected && queue.IsVisible && window.MusicPlayQueue.IsVisible,
+                "Player queue shortcut did not open the queue from another page");
+            window.MusicQueueToggle.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            window.MainTabControl.SelectedItem = window.SoundsTab;
             TogglePlayerStar();
             Check(window.PlayingFavourite.IsChecked == false && window.SoundsTab.IsSelected, "Player star switched tabs");
             TogglePlayerStar();
@@ -361,7 +421,7 @@ internal static class MusicChecks
             Check(!window.PhaseStrip.IsVisible && output.Snapshot().Exit < 0, "Cancel left a scheduled switch");
             Invoke("ArmPhase", output, targetPick, next, peaks, 0, false);
             window.PhaseNow.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
-            Check(output.Read(new byte[2200], 0, 2200) == 2200, "Device ran dry across the fade");
+            Check(output.Read(new byte[4400], 0, 4400) == 4400, "Device ran dry across the fade");
             Invoke("UpdateMusicClock");
             Check(output.Music == next && !window.PhaseStrip.IsVisible && window.PlayingTitle.Text == raid.Title &&
                 window.MusicGrid.SelectedItem is MusicRow { Activity: "Playing" }, "Transition did not update the player or marker");
@@ -399,7 +459,7 @@ internal static class MusicChecks
             window.MusicJoin.IsChecked = true;
             Set("_joiningQueue", true);
             Invoke("ArmPhase", queued, order[1], next, peaks, 0, false);
-            var stream = new byte[2 * (current.Frames - queued.Frame + 12)];
+            var stream = new byte[queued.WaveFormat.BlockAlign * (current.Frames - queued.Frame + 12)];
             Check(queued.Read(stream, 0, stream.Length) == stream.Length, "Gate cue playback stopped between entries");
             Invoke("UpdateMusicClock");
             Check(window.PlayingTitle.Text == raid.Title && window.MusicQueue.SelectedIndex == 1 && queued.Frame == 12 &&
@@ -415,8 +475,8 @@ internal static class MusicChecks
                     [new("Timed cue", evt, [new(source, ExitMs: (source - 9900) * 1000)])]);
             }
             var ending = Scene("06_m01_scene_fallingcastle", "Diaspero Collapses · Falling Castle", 10006);
-            var normal = Scene("04_m11_1_scene_clear_normal", "Raging Sandstorm Within Illusions · Normal ending", 10003);
-            var hidden = Scene("04_m12_2_scene_clear_tohiddengate", "Beyond the Storm · Hidden route", 10004);
+            var normal = Scene("04_m11_1_scene_clear_normal", "Raging Sandstorm Within Illusions · Solo / Normal", 10003);
+            var hidden = Scene("04_m12_2_scene_clear_tohiddengate", "Beyond the Storm · Hard+", 10004);
             var extra = Scene("05_m01_scene_entry", "Land of Death and Order", 10005);
             var entry = Scene("04_m01_scene_entry", "Abyssal Horn Rises", 10000);
             var meet = Scene("04_m04_scene_meetkazeroth", "Archdemon Kazeros", 10001);
@@ -428,14 +488,62 @@ internal static class MusicChecks
             window.MusicSection.SelectedItem = "Raids";
             window.MusicAlbum.SelectedItem = album;
             window.MusicGate.SelectedIndex = 1;
-            Check(window.MusicGrid.Items.OfType<MusicRow>().Select(r => r.Entry).SequenceEqual([entry, meet, change, normal, ending]),
+            Check(window.MusicGate.SelectedItem.ToString()!.Contains("Solo / Normal") &&
+                window.MusicQueueGate.Content.ToString()!.Contains("Solo / Normal"), "Missing Solo / Normal selection");
+            Check(window.MusicGrid.Items.OfType<MusicRow>().Select(r => r.Entry).SequenceEqual([entry, meet, change, normal]),
                 "Gate 2 filter included hidden-route music or lost its ending");
             window.MusicGate.SelectedIndex = 2;
+            Check(window.MusicGate.SelectedItem.ToString()!.Contains("Hard+") &&
+                window.MusicQueueGate.Content.ToString()!.Contains("Hard+"), "Missing Hard+ selection");
+            bool HasEvidence(string label) => window.MusicEvidence.Children.OfType<StackPanel>()
+                .Any(p => p.Children.OfType<TextBlock>().Any(t => t.Text == label));
+            void FollowLink(MusicDestination link) => Invoke("MusicDestination_Click", new Button { DataContext = link }, new RoutedEventArgs());
+            Check(HasEvidence("Listening arrangement") && !HasEvidence("Scene reference"),
+                "A gate arrangement implied confirmed scene timing");
+            FollowLink(window.MusicDestinations.Items.OfType<MusicDestination>().Single());
+            Check(window.MusicGate.SelectedIndex == 2 && window.MusicBack.IsVisible, "A shared gate link switched to Solo / Normal");
+            window.MusicBack.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
             window.MusicQueueGate.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
             window.UpdateLayout();
             Check(queue.Items.OfType<MusicPick>().Select(p => p.Entry).SequenceEqual([entry, meet, change, hidden, extra, ending]),
                 "Gate 2 hidden queue mixed in the normal ending or misplaced Falling Castle");
             if (shots != null) Capture(window, shots, "music-gate.png");
+            var history = order.Take(2).ToArray();
+            var successor = order[3];
+            Invoke("FollowQueue", order[2], false);
+            Check(window.MusicQueueTotal.Text == "10:18" && order[0].DurationLabel == "1:40" &&
+                window.MusicQueueProgress.Text.Contains("3 of 6") && window.MusicQueueProgress.Text.Contains("6:57 left"),
+                $"Incorrect queue duration or position {window.MusicQueueTotal.Text} {window.MusicQueueProgress.Text}");
+            Invoke("ClearPlayed_Click", button, new RoutedEventArgs());
+            Check(order.Count == 4 && order[0].Entry == change && order[0].Current && order[1] == successor,
+                "Clearing history lost the current track or changed its successor");
+            UndoEdit();
+            var restoredOrder = order.ToArray();
+            queue.SelectedIndex = 0;
+            Invoke("MusicBottom_Click", button, new RoutedEventArgs());
+            Check(order.SequenceEqual(restoredOrder.Skip(1).Append(history[0])), "Move to bottom swapped unrelated tracks");
+            Invoke("MusicTop_Click", button, new RoutedEventArgs());
+            Check(order.SequenceEqual(restoredOrder) && order.Take(2).SequenceEqual(history),
+                "Move to top or undo lost the queue history");
+            window.MusicShuffle.IsChecked = true;
+            Invoke("SyncQueue");
+            Check(order.Take(2).SequenceEqual(history) && order[2].Entry == change, "Shuffle moved history or the playing cue");
+            window.MusicShuffle.IsChecked = false;
+            Invoke("SyncQueue");
+            queue.SelectedIndex = 2;
+            Invoke("MusicRemove_Click", button, new RoutedEventArgs());
+            MusicPick? Step(int delta) => (MusicPick?)typeof(MainWindow).GetMethod("QueueStep", Private)!.Invoke(window, [delta, false]);
+            Check(Step(1) == successor && Step(-1) == history[1] && window.MusicUpNext.Text.Contains(successor.Entry.Title),
+                "Removing the playing cue lost the next cue or history");
+            Invoke("FollowQueue", new MusicPick(extra, extra.Versions[0], 1), true);
+            Check(Step(1)?.Entry == ending && queue.SelectedIndex == 3, "Library phase switch restarted the queue");
+            Invoke("StopMusic");
+            Invoke("ClearQueue");
+            Check(window.MusicQueueUndo.IsVisible && queue.Items.Count == 0, "Clearing the queue also hid Undo");
+            UndoEdit();
+            Check(order.Count == 5 && order[^1].Entry == ending && !window.MusicQueueUndo.IsVisible, "Clear queue could not be undone");
+            Invoke("ClearQueue");
+            Console.WriteLine("PASS: queue durations, history, duplicate removal, moves and undo");
             var aliased = new MusicVersion("Timed loop", new("bgm_death_03_m01_scene_entry_skipend",
                 "s_bgm_kazerothraid_finalact", 52, [10000]), [new(10000, ExitMs: 113500)], true) { PlaylistId = 28611325 };
             var restored = new MusicVersion("Resumed · Timed loop", new("bgm_death_03_m02_ready",
@@ -498,6 +606,13 @@ internal static class MusicChecks
                 [activities, formats, null], null)!, catalog);
             Check(window.MusicGate.Visibility == Visibility.Collapsed && window.MusicStage.Visibility == Visibility.Collapsed,
                 "All music should start without activity filters");
+            foreach (var term in new[] { "Thaemine G4", "Thaemine Gate 4", "gate:4 Thaemine" })
+            {
+                window.MusicSearch.Text = term;
+                Check(window.MusicGrid.Items.Count == 1 && window.MusicGrid.SelectedItem is MusicRow { Entry.Raid.Gate: 4 }
+                    && window.MusicQueueGate.IsVisible, $"Gate search did not resolve {term}");
+            }
+            window.MusicSearch.Clear();
             foreach (var name in new[] { "Legion Raid · Akkan", "Kayangel" })
             {
                 window.MusicAlbum.SelectedItem = name;
@@ -552,7 +667,39 @@ internal static class MusicChecks
                 MusicArtwork.For("Abyssal Dungeons", "Sea of Indolence").Portrait == null, "A location inherited a boss");
             Check(MusicArtwork.For("Areas", "Elgacia").Caption == "Ereonnor" &&
                 MusicArtwork.For("Areas", "New album").Scene.Length != 0, "Missing area or shared banner");
-            Console.WriteLine("PASS: Jukebox layouts, missing art, gate portraits and location fallback");
+            MusicEntry Place(string title, int zone, string place, bool scene = false)
+            {
+                var evt = new SoundEvent("bgm_" + title, "s_bgm_bern_a", 1, [10000]);
+                var link = new MusicReference(zone, place, "level", "map", evt.Set + "." + evt.Name, "object",
+                    Track: scene ? 42 : null, Seconds: scene ? 36.4 : null, Scene: scene ? "Meeting" : null);
+                return new(title, "North Vern", "Areas", "", [new("Version", evt, [new(10000)])]) { Assignments = [link] };
+            }
+            var places = new List<MusicEntry> { Place("other", 11121, "Vern Castle Plaza"), Place("office", 11102, "Vern Castle"),
+                Place("market", 11102, "Vern Castle"), Place("story", 11102, "Vern Castle", true) };
+            window.ShowMusic((MusicLibrary)Activator.CreateInstance(typeof(MusicLibrary), Private, null,
+                [places, formats, null], null)!, catalog);
+            window.MusicSection.SelectedItem = "By location";
+            window.MusicAlbum.SelectedItem = "Vern Castle · 11102";
+            window.MusicLocationType.SelectedIndex = 1;
+            Check(window.MusicGrid.Items.Count == 2 && window.MusicEvent.Text == "bgm_market" &&
+                window.MusicGrid.Items.OfType<MusicRow>().All(r => r.Place is { Zone: 11102, IsScene: false }),
+                "A shared recording lost a location or inherited a scene");
+            var before = window.MusicQueue.Items.Count;
+            window.MusicQueueResults.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            Check(window.MusicQueue.Items.Count == before + 1, "Area aliases queued the same recording twice");
+            window.MusicLocationType.SelectedIndex = 2;
+            Check(window.MusicGrid.Items.Count == 1 && window.MusicDetails.Text.Contains("Meeting") &&
+                window.MusicEvent.Text == "bgm_story", "Site filter selected a different event with the same audio");
+            Check(window.MusicWhere.IsVisible && window.MusicDestinations.Items.Count == 4 && HasEvidence("Scene reference") &&
+                !HasEvidence("Area reference"), "The scene did not distinguish shared audio from its own references");
+            FollowLink(window.MusicDestinations.Items.OfType<MusicDestination>().Single(d => d.Entry == places[0]));
+            Check(window.MusicEvent.Text == "bgm_other" && window.MusicAlbum.SelectedItem as string == "Vern Castle Plaza · 11121" &&
+                window.MusicLocationType.SelectedIndex == 1 && HasEvidence("Area reference") && !HasEvidence("Scene reference"),
+                "A shared recording link did not open the specific area event");
+            window.MusicBack.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            Check(window.MusicEvent.Text == "bgm_story" && window.MusicLocationType.SelectedIndex == 2 &&
+                window.MusicDetails.Text.Contains("Meeting") && !window.MusicBack.IsVisible, "Back lost the selected story scene");
+            Console.WriteLine("PASS: Jukebox layouts, gate portraits, area events, scene links and shared recordings");
             Set("_savedQueue", savedQueue);
             window.ShowMusic(library, catalog);
             Invoke("SaveMusicQueue");

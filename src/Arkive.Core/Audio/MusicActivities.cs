@@ -208,7 +208,7 @@ internal static class MusicActivities
         ["valhatrond_ed_03_m11_scene_expansion"] = "Area Expansion",
         ["valhatrond_ed_03_m13_scene_shadowworld"] = "The Dark Side",
         ["valhatrond_ed_03_m15_scene_ending3rd"] = "Sidereal Assembly",
-        ["valhatrond_ed_04_m03_scene_meetagainkamen"] = "Thaemine Approaches",
+        ["valhatrond_ed_04_m03_scene_meetagainkamen"] = "Thaemine Revisited",
         ["valhatrond_ed_04_m05_scene_fakeclear"] = "Thaemine, Monarch of Darkness",
         ["valhatrond_ed_04_m06_prop_startfinalkamen"] = "Thaemine, Conqueror of Stars",
         ["valhatrond_ed_04_m07_scene_2ndfakeclear"] = "Apocalyptic Poem",

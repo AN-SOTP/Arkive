@@ -532,17 +532,21 @@ public sealed partial class CascadeEmitter
             float z = (random.Next() - .5f) * op.B.Draw(_time, ref random).X;
             x *= distance;
             y *= distance;
-            offset = op.Axis switch { 0 when spinning => new(z, x, y), 0 => new(z, y, x), 1 => new(x, z, y), _ => new(x, y, z) };
+            offset = op.Axis switch { 0 => new(z, y, x), 1 => new(x, z, y), _ => new(x, y, z) };
         }
         for (int i = 0; !spinning && i < 3; i++)
         {
             int signs = (mask >> (3 + i * 2)) & 3;
             if (signs != 3) offset[i] = signs == 0 ? 0 : signs == 1 ? Math.Abs(offset[i]) : -Math.Abs(offset[i]);
         }
-        position += center + offset;
+        // A spinning cylinder can keep its axes in world space. Transform the offset
+        // and radial velocity independently, leaving the emitter's centre attached.
+        bool worldAxes = spinning && !_plan.Local && (mask & 8) == 0;
+        Vector3 Orient(Vector3 v) => worldAxes ? Axes(Vector3.TransformNormal(Axes(v) * _scale, _inverse)) : v;
+        position += center + Orient(offset);
         if ((mask & 1) == 0) return;
         if (!sphere && op.Surface == null && (mask & 4) != 0) offset[op.Axis] = 0;
-        velocity += offset * op.C.Draw(_time, ref random).X;
+        velocity += Orient(offset) * op.C.Draw(_time, ref random).X;
     }
 
     private void Snap(ref Particle p, Instruction op, bool initial)

@@ -23,6 +23,8 @@ public sealed record OutfitSwapSaveRequest(
     OutfitSwapReport Report,
     OutfitSwapUpscaleChoice Upscale)
 {
+    public (OutfitSwapSource Source, OutfitSwapMesh Mesh)? Hair { get; init; }
+
     /// <summary>Where saving reports its steps (the window's status line).</summary>
     public IProgress<string>? Progress { get; init; }
 
@@ -69,6 +71,7 @@ public partial class OutfitSwapWindow : Window
     private OutfitSwapPictureResult? _pictures;
     private IReadOnlyList<OutfitSwapMesh> _shown = [];
     private IReadOnlyList<ModelViewerSceneResult> _materialScenes = [];
+    private ModelViewerAnimationOffer? _checkedAnimations;
     private bool _shownOnce;
     private bool _busy;
 
@@ -135,7 +138,12 @@ public partial class OutfitSwapWindow : Window
     /// The outfit keeps its own materials: the replaced pieces draw it with the donor's game materials (added to their
     /// package when the mod is built) instead of repainting their own pictures. Experimental.
     /// </summary>
-    public bool OwnMaterials { get; init; }
+    public bool OwnMaterials { get; set; }
+    public bool AutoMaterials { get; init; }
+    public int HairStyle { get; init; } = -1;
+    public OutfitLookArchive? Looks { get; init; }
+    private (OutfitSwapSource Source, OutfitSwapMesh Mesh)? _hair;
+    private ModelViewerSceneResult? _hairScene;
 
     /// <summary>The replaced pieces the game wears as inner avatars (<see cref="OutfitInnerAvatars"/>); set by Arkive's main window.</summary>
     public IReadOnlySet<string> InnerAvatars { get; init; } = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -179,8 +187,19 @@ public partial class OutfitSwapWindow : Window
             // The game materials the swap can draw with: the outfit's own (when kept) and the body's skin.
             Status("Finding the outfit's materials…");
             var body = OutfitSwapBodies.Detect(_targets[0].Mesh, _targets[0].ObjectName) is { } profile ? OutfitSwapBodies.For(profile) : null;
+            if (AutoMaterials) OwnMaterials = OutfitSwapEffects.PreferOriginal(donors.Select(item => item.Piece), _targets);
             var materials = await OutfitSwapMaterialSources.ReadAsync(_library, donors.Select(item => item.Piece).ToArray(), body, token)
                 with { KeepOwn = OwnMaterials, InnerAvatarPieces = InnerAvatars };
+            var missingOriginal = AutoMaterials && OwnMaterials && donors.Select((item, i) => item.Piece.Mesh.Sections.Any(s =>
+                s.Triangles.Length > 0 && !OutfitSwapBodies.IsSkin(item.Piece.Mesh.Materials[s.Material]) &&
+                materials.Donors[i][s.Material] == null)).Any(missing => missing);
+            if (missingOriginal)
+            {
+                if (!OutfitSwapEffects.CanRepaint(_targets))
+                    throw new InvalidDataException("Missing donor materials and no safe target textures to repaint. Choose a different outfit.");
+                OwnMaterials = false;
+                materials = materials with { KeepOwn = false };
+            }
             // The preview draws added slots with these scenes' materials: the outfit's own and the body's skin.
             var materialScenes = donors.Select(item => item.Result).ToList();
             foreach (var name in body?.BaseBody ?? [])
@@ -197,6 +216,9 @@ public partial class OutfitSwapWindow : Window
             }
             _fit = await Task.Run(() => _service.FitAsync(donors.Select(item => item.Piece).ToArray(), _targets, _gameBuild, progress, token,
                 materials), token);
+
+            if (missingOriginal)
+                _fit = _fit with { Report = _fit.Report with { Notes = ["Some original materials were unavailable. Using repaint.", .. _fit.Report.Notes] } };
 
             // The donor as the game's shaders draw it: its colours, its lit colours and its roughness and metalness.
             Status("Baking the outfit's colours with the game's shaders…");
@@ -243,10 +265,63 @@ public partial class OutfitSwapWindow : Window
     private async Task FinishAsync(CancellationToken token)
     {
         var fit = _fit!;
+        if (OwnMaterials)
+        {
+            Status("Checking item variants and dye materials…");
+            var pieces = _targets.Select((p, i) => new OutfitSwapLookPiece(p.ObjectName, p.Mesh.Materials, fit.Plan.Pieces[i].Mesh)).ToArray();
+            IReadOnlyList<string> checks;
+            try
+            {
+                checks = await Task.Run(() => OutfitSwapLooks.Preview(Looks, _donorNames, pieces, token), token);
+            }
+            catch (Exception ex) when (ex is IOException or InvalidDataException or UnauthorizedAccessException)
+            {
+                checks = [$"Could not verify the item looks. Saving may fail. {ex.Message}"];
+            }
+            _fit = fit = fit with { Report = fit.Report with { Notes = [.. fit.Report.Notes, .. checks] } };
+        }
+        if (fit.Report.SeatedDetails > 0 && Animations is not null)
+        {
+            Status("Checking fingertip details against hand gestures…");
+            var notes = new List<string>();
+            try
+            {
+                _checkedAnimations = await Animations(_targetSources[0].ViewerRequest, token);
+                if (_checkedAnimations is { } offer)
+                    foreach (var piece in fit.Plan.Pieces.Where(p => !p.Hidden))
+                        if (await Task.Run(() => OutfitSwapGestures.Refine(piece.Mesh, offer, token), token) is { } check)
+                            notes.Add(check);
+                if (notes.Count == 0) notes.Add("No matching gestures available. Inspect fingertip details manually.");
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException and not OutOfMemoryException)
+            {
+                notes.Add($"Could not check fingertip gestures. {ex.Message}");
+            }
+            _fit = fit = fit with { Report = fit.Report with { Notes = [.. notes, .. fit.Report.Notes] } };
+        }
         var heads = new List<ModelViewerRequest>();
         if (OutfitSwapBodies.For(fit.Report.To) is { } body)
+        {
+            if (HairStyle is >= 0 and <= 7 && OutfitSwapBodies.For(fit.Report.From) is { } from)
+            {
+                string note;
+                try
+                {
+                    note = await PrepareHairAsync(OutfitSwapMotion.ClassCode(_donorNames[0], from.AvatarCode),
+                        OutfitSwapMotion.ClassCode(_targetNames[0], body.AvatarCode), token);
+                }
+                catch (Exception ex) when (ex is InvalidDataException or IOException or NotSupportedException)
+                {
+                    note = $"Hair unchanged. {ex.Message}";
+                }
+                _fit = fit = fit with { Report = fit.Report with { Notes = [note, .. fit.Report.Notes] } };
+            }
             foreach (var name in body.Head)
+            {
+                if (_hairScene != null && name.EndsWith("_hair_sk", StringComparison.OrdinalIgnoreCase)) continue;
                 if (await _library.LocateAsync(name, token) is { } head) heads.Add(head.ViewerRequest);
+            }
+        }
         _heads = heads;
         await ShowResultAsync(token);
         _ = OfferAnimationsAsync(_targetSources[0].ViewerRequest, token);
@@ -257,6 +332,29 @@ public partial class OutfitSwapWindow : Window
              $"{fit.Report.From.Id} -> {fit.Report.To.Id}, costumes={fit.Report.LearnedCostumes}, " +
              $"clipping={fit.Report.ClippingBeforePercent:N2}%->{fit.Report.ClippingPercent:N2}%, " +
              $"stretched={fit.Report.StretchedPercent:N2}%, notes={string.Join(" | ", fit.Report.Notes)}.");
+    }
+
+    private async Task<string> PrepareHairAsync(string from, string to, CancellationToken token)
+    {
+        if (from == to) return "Hair unchanged. Both outfits use the same hair library.";
+        var physics = await OutfitSwapMotion.LoadAsync(_library, from, to, token)
+            ?? throw new InvalidDataException("Class hair physics data is unavailable.");
+        var donor = await LoadAsync($"pc_{from}_{HairStyle:00}_hair_sk", token);
+        var target = await LoadAsync($"pc_{to}_{HairStyle:00}_hair_sk", token);
+        var source = await _library.LocateAsync(target.Piece.ObjectName, token)
+            ?? throw new InvalidDataException("Missing target hair.");
+        var path = await _library.EditableGlbAsync(target.Piece.ObjectName, token)
+            ?? throw new InvalidDataException("Missing hair mesh.");
+        var materials = await OutfitSwapMaterialSources.ReadAsync(_library, [donor.Piece], null, token);
+        var result = await Task.Run(() => OutfitSwapHair.Fit(donor.Piece, target.Piece, materials, physics), token);
+        var glb = Path.Combine(_workDirectory, "hair.glb");
+        var bytes = await File.ReadAllBytesAsync(path, token);
+        await File.WriteAllBytesAsync(glb, OutfitSwapMesh.WriteInto(bytes, result.Mesh), token);
+        var edits = new ModelViewerEdits("Hair", glb, new Dictionary<string, string>(), new Dictionary<string, ModelViewerMaterialEdit>(), []);
+        var scene = await Task.Run(() => _scenes.PrepareAsync(source.ViewerRequest, edits, null, token), token);
+        _hairScene = OutfitSwapPreview.WithDonorMaterials(scene, result.Mesh, [donor.Result]);
+        _hair = (source, result.Mesh);
+        return $"Saving also replaces shared hair {HairStyle:00} across outfits. {result.Links} moving joints mapped. Check collars and headwear.";
     }
 
     private static string Describe(OutfitSwapReport report)
@@ -293,6 +391,7 @@ public partial class OutfitSwapWindow : Window
             meshes.Add(piece.Hidden ? piece.Mesh : OutfitSwapModWriter.Reshape(await File.ReadAllBytesAsync(_targetGlbs[i], token), piece.Mesh, upscale, piece.ObjectName));
             scenes.Add(await PrepareTargetAsync(i, upscale, token, meshes[^1]));
         }
+        if (_hairScene != null) scenes.Add(_hairScene);
         foreach (var head in _heads) scenes.Add(await Task.Run(() => _scenes.PrepareAsync(head, null, token), token));
         var combined = BodyProportionSceneCombiner.Combine(scenes, SceneCacheRoot);
         await LoadSceneAsync(combined.SceneJson, keepView: _shownOnce, token);
@@ -398,6 +497,7 @@ public partial class OutfitSwapWindow : Window
                 Progress = new Progress<string>(text => Status(text + "…")),
                 OwnMaterials = OwnMaterials,
                 TargetPieces = _targets,
+                Hair = _hair,
             }));
         }
         catch (Exception exception)
@@ -496,7 +596,7 @@ public partial class OutfitSwapWindow : Window
             {
                 type = "environments",
                 baseUrl = $"https://{SceneHost}/{folder}/",
-                environments = set.Environments.Select(item => new { name = item.Name, label = item.Label, faces = item.Faces }),
+                environments = set.Environments.Select(item => new { name = item.Name, label = item.Label, faces = item.Faces, probe = item.Probe }),
                 skyBaseUrl = set.Skies is null ? null
                     : $"https://{SceneHost}/{Path.GetRelativePath(SceneCacheRoot, set.Skies.Directory).Replace('\\', '/')}/",
                 skies = (set.Skies?.Skies ?? []).Select(item => new { name = item.Name, label = item.Label, file = item.File }),
@@ -515,7 +615,7 @@ public partial class OutfitSwapWindow : Window
         try
         {
             Post(new { type = "animationsStatus", text = "Preparing animations…" });
-            var offer = await Animations(request, cancellationToken);
+            var offer = _checkedAnimations ?? await Animations(request, cancellationToken);
             if (cancellationToken.IsCancellationRequested) return;
             var set = offer?.Set;
             if (set is null)

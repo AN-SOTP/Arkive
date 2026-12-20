@@ -7,7 +7,23 @@ internal sealed record MusicArtwork(string Scene, string Caption = "", string? P
 {
     public static MusicArtwork For(string section, string? album = null, int gate = 0)
     {
+        if (section == "By location")
+        {
+            if (album == null) return Collections["Areas"] with { Caption = "Level assignments" };
+            var label = album.Split(" · ").Last();
+            var art = label switch
+            {
+                "10501" => "Elgacia", "11001" => "Tortoyk", "11401" => "Punika",
+                "11102" => "North Vern", "10201" => "Rethramis", "50143" => "Ocean3",
+                _ => null
+            };
+            return (art == null ? Collections["All music"] : Albums[art]) with { Caption = $"Zone {label}" };
+        }
         if (album == null) return Collections.GetValueOrDefault(section) ?? Collections["All music"];
+        if (album == Arkive.Core.Audio.RaidMusic.BrelshazaLegacy && gate == 2)
+            return new("commanderraid_04", "Prokel and Prokel’s Spiritual Echo");
+        if (album == Arkive.Core.Audio.RaidMusic.BrelshazaLegacy && gate == 5)
+            return new("commanderraid_06", "Brelshaza, Monarch of Nightmares", Portrait: "card_legend_01_5", Focus: 132);
         if (gate > 0 && Gates.TryGetValue(album, out var gates) && gate <= gates.Length) return gates[gate - 1];
         return Albums.GetValueOrDefault(album) ?? Collections["Other"];
     }
@@ -58,7 +74,7 @@ internal sealed record MusicArtwork(string Scene, string Caption = "", string? P
         ["Kazeros Raid · Mordum"] = new("kazerothraid_37531", "All gates", Panorama: "integrateguide_bg_5", Position: 31, MaxAspect: 7.1),
         ["Legion Raid · Akkan"] = new("commanderraid_07", "All gates", Portrait: "bossmon_img_27", Focus: 143),
         ["Legion Raid · Brelshaza"] = new("commanderraid_04", "All gates", Panorama: "brelshaza-classic", Position: 28),
-        ["Legion Raid · Brelshaza · Legacy"] = new("commanderraid_04", Portrait: "card_legend_01_5", Focus: 132),
+        [Arkive.Core.Audio.RaidMusic.BrelshazaLegacy] = new("commanderraid_04", "Original gates 2 and 5", Panorama: "brelshaza-classic", Position: 28),
         ["Legion Raid · Kakul-Saydon"] = new("commanderraid_03", "All gates", Portrait: "bossmon_img_20", Focus: 142),
         ["Legion Raid · Thaemine"] = new("commanderraid_08", "All gates", Panorama: "thaemine-darkness-unleashed", Position: 4, MaxAspect: 9.3),
         ["Legion Raid · Valtan"] = new("commanderraid_01", "All gates", Portrait: "bossmon_img_15", Focus: 122),

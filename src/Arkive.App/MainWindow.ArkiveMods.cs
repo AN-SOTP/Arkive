@@ -1336,6 +1336,7 @@ public partial class MainWindow : Window
                     "Restore from another Arkive folder", MessageBoxButton.YesNo, MessageBoxImage.Question) != MessageBoxResult.Yes)
                 return;
             var result = await _arkiveModApply.RestoreFromOtherFolderAsync(plan);
+            ResetPictures();
             ModLibraryStatusText.Text = $"Restored {result.Restored.Count:N0} game file(s) to their originals. " +
                                         $"The replaced files are kept in {result.SafetyCopyDirectory}. Apply changes to install your enabled mods.";
             Log($"Restored from another Arkive folder: files={string.Join(", ", result.Restored.Select(item => item.PhysicalPackageName))}, " +
@@ -1527,6 +1528,7 @@ public partial class MainWindow : Window
                 StatusText.Text = update.Message;
                 Log($"Mod apply progress: step={update.Step}/{update.TotalSteps}, package={update.Package}, message={update.Message}");
             });
+            ResetPictures();
             foreach (var package in result.Packages)
                 Log($"Mod apply package result: package={package.PhysicalPackageName}, action={package.Action}, " +
                     $"succeeded={package.Succeeded}, revision={package.RevisionId ?? "-"}, message={package.Message}");

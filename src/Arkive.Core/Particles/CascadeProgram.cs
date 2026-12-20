@@ -62,6 +62,8 @@ public sealed class CascadeProgram
     internal FieldSettings? Field;
     internal Vector3 FieldSpin, FieldMin, FieldMax;
     internal Vector3? DecalSize;
+    // Signed projector distances and the fade widths at each end, in metres.
+    public Vector4? DecalDepth { get; private set; }
     internal readonly record struct DistanceFade(float NearCull, float NearFade, float FarFade, float FarCull)
     {
         public float At(float metres)
@@ -442,6 +444,7 @@ public sealed class CascadeProgram
                         Axis = Text("spinaxis") switch { "pmlpcs_axis_x" => 0, "pmlpcs_axis_y" => 1, _ => 2 },
                         Start = Read("startcylinderrot"), Sweep = Read("spinangle"),
                         Mask = (On("velocity") ? 1 : 0) | (On("surfaceonly") ? 2 : 0) | (On("radialvelocity", true) ? 4 : 0)
+                            | (On("badjustforworldspace") ? 8 : 0)
                     });
                     break;
                 case "particlemoduleorbit":
@@ -719,6 +722,14 @@ public sealed class CascadeProgram
                     break;
                 case "efparticlemoduletypedatadecal":
                     if (plan.Mesh || plan.DecalSize != null) return null;
+                    float nearPlane = Number(v, "nearplane", -200), farPlane = Number(v, "farplane", 300);
+                    var fade = v.GetValueOrDefault("blendrange") as float[];
+                    if (nearPlane <= 0 && farPlane > 0 && float.IsFinite(nearPlane + farPlane))
+                    {
+                        float Width(float span, int side) => Math.Min(span, Math.Max(0,
+                            fade is { Length: >= 2 } && float.IsFinite(fade[side]) ? fade[side] : 100));
+                        plan.DecalDepth = new Vector4(nearPlane, farPlane, Width(-nearPlane, 0), Width(farPlane, 1)) * .01f;
+                    }
                     plan.DecalSize = v.GetValueOrDefault("defaultsize") is float[] { Length: >= 2 } size
                         ? new Vector3(size[0], size[1], 1) : new Vector3(50, 50, 1);
                     break;

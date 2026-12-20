@@ -86,6 +86,7 @@ public sealed record NativeParticleGroup(string Material, string Factory, float[
     internal NativeEmitterRequest? Simulation { get; set; }
     internal float Depth { get; set; }
     internal Vector4? Fan { get; set; }
+    internal Vector4? DecalDepth { get; init; }
     internal int? SimulatedCount { get; init; }
     internal int Sheets { get; init; } = 1;
     internal Vector2[]? UvSizes { get; init; }

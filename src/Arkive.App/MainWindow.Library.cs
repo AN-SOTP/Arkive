@@ -239,6 +239,9 @@ public partial class MainWindow : Window
     private void ConfigureLibraryRoot(string path, bool logSelection)
     {
         if (!string.Equals(_libraryRootPath, Path.GetFullPath(path), StringComparison.OrdinalIgnoreCase)) ResetBossModels();
+        ++_libraryQuery;
+        _librarySearchCancellation?.Cancel();
+        ResetPictures();
         _libraryRootPath = Path.GetFullPath(path);
         if (!string.IsNullOrEmpty(_libraryScratchPath) &&
             !IsSameVolume(_libraryRootPath, _libraryScratchPath))
@@ -642,6 +645,7 @@ public partial class MainWindow : Window
             var index = await Task.Run(() => GameAssetMetadataIndex.Load(path));
             _displayedLibrarySearch = null;
             _gameMetadataIndex = index;
+            ResetPictures();
             _gameMetadataPath = index.SourcePath;
             PopulateLibraryArchetypeFilter(index);
             FillOutfitSwapClasses();

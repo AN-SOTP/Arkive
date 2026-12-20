@@ -8,6 +8,7 @@ using Arkive.Core.BossAttacks;
 using Arkive.Core.Discovery;
 using Arkive.Core.Particles;
 using Arkive.Core.Skills;
+using Arkive.Core.Textures;
 using Arkive.Core.Viewer;
 using Arkive.Core.Viewer.Shaders;
 using Microsoft.Web.WebView2.Core;
@@ -69,9 +70,16 @@ internal static class ParticlePreviewChecks
             foreach (var (x, y, z) in new[] { (0, .12f, 0), (3, .12f, 0), (-3, .12f, 0), (0, .12f, 3), (0, 1.2f, 3) })
                 foreach (float value in new float[] { 1,0,0,0, 0,1,0,0, 0,0,1,0, x,y,z,1 }) data.Write(value);
         }
+        Directory.CreateDirectory(Path.Combine(folder, "t"));
+        // RGB565 grey matches the stone's 0.3 sRGB tint. A non-block-aligned top mip
+        // reproduces the D3D11 upload failure seen with 853 x 682 scenery.
+        var block = new byte[] { 0x69,0x4a,0,0,0,0,0,0 };
+        File.WriteAllBytes(Path.Combine(folder, "t", "odd.dds"), DdsBlockCompressedWriter.Build(5, 3,
+            NativeTextureFormats.Dxt1.DdsFormat, [block.Concat(block).ToArray(), block, block]));
         var map = new ZoneMapScene(ZoneMapScene.CurrentVersion, "test", [0,0,0], 10,
             [new ZoneSceneMesh("tile", new(0,4), null, new(48,4), new(64,6), [new(0,6,0)], ["stone"])],
-            [], [new ZoneSceneMaterial("stone", -1, [1,1,1], -1, [0,0,0], 1, false, [.3f,.3f,.3f])],
+            [new ZoneSceneTexture("odd", "t/odd.dds", "DXT1", 5, 3, [.3f,.3f,.3f])],
+            [new ZoneSceneMaterial("stone", 0, [1,1,1], -1, [0,0,0], 1, false, [.3f,.3f,.3f])],
             [new ZoneSceneBatch(0, [0], new(76,5))], [],
             [new ZoneSceneEnvironment("test", [0,0,0], [-10,-10,-10], [10,10,10], [0,-1,0], [1,1,1], 1, [.5f,.5f,.5f],
                 [0,0,0], 0,0,0,0, null, [0,0,0], [1,1,1], [1,1,1], 0)], 0,5,0);
@@ -100,6 +108,49 @@ internal static class ParticlePreviewChecks
         var ring = Draw(new NativeOverlay(NativeOverlay.Ground, [0,0,1,0, 4,2,MathF.PI,0, 1,0,0,1, .6f,0,0,0]));
         Program.Check(Change(ring,20,50) > 30 && Change(ring,80,50) > 30 && Change(ring,50,50) < 5 &&
             Change(ring,50,80) < 5, "Arena ring must leave its centre and raised obstacles clear.");
+    }
+
+    private static void CheckGameProbe(string root)
+    {
+        // Each D3D face has a distinct green value, and each mip a distinct red value.
+        var data = new byte[GameEnvironmentCube.Length];
+        int offset = 0;
+        for (int face = 0; face < 6; face++)
+            for (int mip = 0; mip < GameEnvironmentCube.Levels; mip++)
+            {
+                int side = GameEnvironmentCube.Size >> mip;
+                for (int pixel = 0; pixel < side * side; pixel++)
+                {
+                    data[offset++] = (byte)(20 * mip);
+                    data[offset++] = (byte)(10 * face);
+                    data[offset++] = 64;
+                    data[offset++] = 85;
+                }
+            }
+        using var source = new NativeSceneSource("{\"materials\":[]}", root);
+        using var renderer = new NativeParticleRenderer(null, root, true, source);
+        var assets = new ParticleEditorAssets(new Dictionary<string, ParticleEditorTexture>(), new Dictionary<string, string>());
+        var frame = new NativeParticleFrame([1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,-10,1],
+            [2,0,0,0, 0,2,0,0, 0,0,-1.02f,-1, 0,0,-2.02f,0], 1,0, [], [],0,32,32,null,null);
+        (byte R, byte G, byte B) Sample(float blur, float? rotation)
+        {
+            var probe = rotation is float angle ? new NativeProbe(5, 128, 768, [angle,1,0,1,0,0], data) : null;
+            var light = new NativeLighting(3, 1, blur, [0,1,0], [0,0,0], probe, null) { Grade = new(0, 1, 0) };
+            var scene = new NativeSceneFrame(0, [0,0,0], [], [], [], [], [], light);
+            var pixels = new byte[32 * 32 * 4];
+            var result = renderer.Draw(frame with { Scene = scene }, assets, CancellationToken.None, pixels);
+            Program.Check(result.Composed, "Native game cubemap did not render.");
+            int centre = (16 * 32 + 16) * 4;
+            return (pixels[centre], pixels[centre + 1], pixels[centre + 2]);
+        }
+        var sharp = Sample(0, 0);
+        var rough = Sample(1, null);
+        var middle = Sample(.5f, null);
+        var turned = Sample(0, MathF.PI);
+        Program.Check(sharp is (0, >= 166 and <= 169, >= 186 and <= 190) &&
+            rough.R is >= 228 and <= 231 && middle.R is >= 166 and <= 169 &&
+            turned.G is >= 150 and <= 153 && Sample(0, 0) == sharp,
+            $"Wrong RGBM, orientation or mip filtering. {sharp}, {rough}, {middle}, {turned}");
     }
 
     private static void CheckStudioBloom()
@@ -134,6 +185,22 @@ internal static class ParticlePreviewChecks
                 adjustments: adjustments);
             Program.Check(pixels[centre * 4] > 0 && pixels[centre * 4] == pixels[centre * 4 + 2] &&
                 pixels[(centre + 1) * 4 + 2] == 0, "Zero saturation and disabled bloom must affect the model.");
+            // With bloom off the compositor must not sample a bright pass from the previous frame.
+            var suppressed = pixels.ToArray();
+            Halo(8, 0, true);
+            compositor.Draw(effects, view, size, size, pixels, null, null, null, null, 0, -1, false, true,
+                adjustments: adjustments, enableBloom: false);
+            Program.Check(pixels.SequenceEqual(suppressed), "Disabled bloom reused a previous halo.");
+            using var warp = device.CreateTexture2D(Format.R32G32B32A32_Float, size, size, mipLevels: 1, bindFlags: BindFlags.ShaderResource);
+            using var offsets = device.CreateShaderResourceView(warp);
+            var displacement = new Vector4[model.Length];
+            displacement[centre] = new(1f/255, 0, 0, 0);
+            context.UpdateSubresource(displacement, warp, 0, size * 16);
+            model[centre + 1] = Vector4.Zero;
+            context.UpdateSubresource(model, scene, 0, size * 16);
+            compositor.Draw(effects, view, size, size, pixels, offsets, null, null, null, 0, -1, false, false, enableBloom: false);
+            Program.Check(pixels[centre * 4 + 3] == 0, "Distortion left coverage at the old silhouette.");
+            model[centre + 1] = Vector4.UnitW;
             Halo(.4f, 0, false);
             Array.Fill(pixels, (byte)0xab);
             compositor.Draw(effects, view, size, size, pixels, null, null, null, null, 0, -1, true, false, true);
@@ -298,6 +365,7 @@ internal static class ParticlePreviewChecks
             NativeParticleRenderer.ParticleScale(2048, 2048, 3410208) == 2 &&
             NativeParticleRenderer.ParticleScale(2048, 2048, 0) == 0, "Unexpected texture reduction.");
         CheckArenaWarnings(root);
+        CheckGameProbe(root);
         CheckStudioBloom();
         using var browser = new WebView2();
         var window = new Window { Width = 1100, Height = 700, Left = -5000, Top = -5000, ShowActivated = false, Content = browser };

@@ -39,7 +39,7 @@ internal static class JukeboxMatches
             bool whole = versions.Length == 1 && !primary.Loops && primary.Parts is [var only] && only == new MusicPart(source);
             entries[i] = entry with
             {
-                Title = whole && !entry.SetupOnly ? songs[Id(source)].Title : entry.Title,
+                Title = whole && !entry.SetupOnly && entry.Assignments.Length == 0 ? songs[Id(source)].Title : entry.Title,
                 Versions = versions,
                 MatchedSong = string.Join(" ", versions.Select(v => v.SourceTitle).Where(s => s != null).Distinct())
             };

@@ -8,7 +8,8 @@ public sealed record OutfitSwapScene(string Directory, ModelViewerScene Scene)
 {
     public IReadOnlyList<OutfitSwapMaterial> Materials => Scene.Materials.Select(material => new OutfitSwapMaterial(
         material.Slot, material.Name, material.BlendMode.Contains("Translucent", StringComparison.OrdinalIgnoreCase),
-        material.Textures, material.Vectors, material.Scalars)).ToArray();
+        material.Textures, material.Vectors, material.Scalars)
+        { ShaderId = material.GameShader is { ExactVariant: true, ExactBindings: true } shader ? shader.ShaderId : null }).ToArray();
 
     public string? PicturePath(string texture) =>
         Scene.Textures.FirstOrDefault(item => item.Name.Equals(texture, StringComparison.OrdinalIgnoreCase)) is { } found
@@ -53,11 +54,14 @@ public static class OutfitSwapPictures
         byte[]? skinTone = null;
         foreach (var canvas in plan.Canvases)
         {
-            var holders = targetMaterials.Where(item =>
-                (OutfitSwapPlanner.Texture(item.Material, OutfitSwapPlanner.Role.Colour) ?? item.Material.Name)
-                .Equals(canvas.Key, StringComparison.OrdinalIgnoreCase)).ToArray();
+            var holders = targetScenes.SelectMany((scene, index) => scene.Materials
+                .Where(material => canvas.Slots.Count == 0
+                    ? (OutfitSwapPlanner.Texture(material, OutfitSwapPlanner.Role.Colour) ?? material.Name)
+                        .Equals(canvas.Key, StringComparison.OrdinalIgnoreCase)
+                    : canvas.Slots.Contains((index, material.Slot)))
+                .Select(material => (Scene: scene, Material: material))).ToArray();
             if (holders.Length == 0) continue;
-            var (holderScene, holder) = holders[0];
+            var holder = holders[0].Material;
             var curve = calibration?.Colour.GetValueOrDefault(canvas.Key);
             var tiles = new List<(Maps Maps, System.Numerics.Vector4? Rect, OutfitSwapMaterial Material)>();
             foreach (var (piece, slot) in canvas.Tiles)
@@ -80,7 +84,7 @@ public static class OutfitSwapPictures
                     skinTone ??= await SkinToneAsync(targetMaterials, targetScenes, targetBakes, cancellationToken).ConfigureAwait(false);
                     Tone(maps.Colour, skinTone);
                 }
-                if (material.Translucent && !holder.Translucent)
+                if (material.Translucent && (canvas.Slots.Count == 0 ? !holder.Translucent : canvas.Flattened.Contains((piece, slot))))
                 {
                     skinTone ??= await SkinToneAsync(targetMaterials, targetScenes, targetBakes, cancellationToken).ConfigureAwait(false);
                     Flatten(maps.Colour, maps.Opacity, skinTone);
@@ -91,13 +95,23 @@ public static class OutfitSwapPictures
                     maps.Surface = Resize(await PngRgbaCodec.ReadAsync(surface, cancellationToken).ConfigureAwait(false), maps.Colour.Width, maps.Colour.Height);
                 tiles.Add((maps, canvas.Rect(piece, slot), material));
             }
+            var layers = tiles.Select(tile => tile.Material).ToArray();
+            var scrolling = holders.All(h => OutfitSwapEffects.CanScroll(layers, h.Material, h.Scene.Scene.Object.ObjectName));
+            if (scrolling)
+            {
+                var source = donorScenes[canvas.Tiles[0].Piece].PicturePath(OutfitSwapPlanner.Texture(layers[0], OutfitSwapPlanner.Role.Panning)!);
+                if (source is null || !File.Exists(source)) throw new InvalidDataException($"Missing moving texture for {layers[0].Name}.");
+                tiles[0].Maps.Panning = await PngRgbaCodec.ReadAsync(source, cancellationToken).ConfigureAwait(false);
+            }
+            var written = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var (holderScene, targetMaterial) in holders)
             foreach (var role in new[] { OutfitSwapPlanner.Role.Colour, OutfitSwapPlanner.Role.Normal, OutfitSwapPlanner.Role.Mask,
                          OutfitSwapPlanner.Role.Specular, OutfitSwapPlanner.Role.Orm, OutfitSwapPlanner.Role.Emissive,
                          OutfitSwapPlanner.Role.Panning })
             {
-                var name = OutfitSwapPlanner.Texture(holder, role);
+                var name = OutfitSwapPlanner.Texture(targetMaterial, role);
                 // Only the class's own pictures; the game's shared pictures (and other classes') are used elsewhere too.
-                if (name is null || !OutfitSwapBodies.OwnsPicture(holderScene.Scene.Object.ObjectName, name)) continue;
+                if (name is null || !OutfitSwapBodies.OwnsPicture(holderScene.Scene.Object.ObjectName, name) || !written.Add(name)) continue;
                 var size = holderScene.PictureSize(name) ?? (1024, 1024);
                 RgbaImage image;
                 RgbaImage Source(Maps maps) => Surfaced(maps, role, name, calibration);
@@ -131,14 +145,8 @@ public static class OutfitSwapPictures
                 foreach (var key in new[] { "diffusecolor", "basecolor_color", "diffusecolor_a", "diffusecolor_b", "diffusecolor_c" })
                     if (material.Vectors.ContainsKey(key)) vectors[key] = [1, 1, 1, 1];
                 var scalars = new Dictionary<string, float>(StringComparer.OrdinalIgnoreCase);
-                if (canvas.Grid == 1)
-                {
-                    var donor = tiles[0].Material;
-                    if (donor.Vectors.TryGetValue("emissive_color", out var glow) && material.Vectors.ContainsKey("emissive_color"))
-                        vectors["emissive_color"] = glow;
-                    foreach (var key in new[] { "emissive_intensity", "emissive_intensitymin", "emissive_flicker_speed" })
-                        if (donor.Scalars.TryGetValue(key, out var value) && material.Scalars.ContainsKey(key)) scalars[key] = value;
-                }
+                var glow = OutfitSwapPlanner.Texture(material, OutfitSwapPlanner.Role.Emissive);
+                OutfitSwapEffects.Transfer(layers, material, scalars, vectors, scrolling, glow != null && written.Contains(glow));
                 materials[material.Name] = new ModelViewerMaterialEdit(scalars, vectors, new Dictionary<string, string>());
             }
         }
@@ -153,6 +161,7 @@ public static class OutfitSwapPictures
         public required RgbaImage Specular { get; init; }
         public required RgbaImage Orm { get; init; }
         public required RgbaImage Emissive { get; init; }
+        public RgbaImage? Panning { get; set; }
 
         /// <summary>How see-through the game's shader draws each texel (from the bake), when known.</summary>
         public byte[]? Opacity { get; init; }
@@ -168,7 +177,7 @@ public static class OutfitSwapPictures
             OutfitSwapPlanner.Role.Specular => Specular,
             // The replaced outfit's moving pattern (lace, sparkle) follows its own layout; with another outfit painted in
             // it would show as blotches, so it is cleared.
-            OutfitSwapPlanner.Role.Panning => Solid(Colour.Width, Colour.Height, 0, 0, 0, 0),
+            OutfitSwapPlanner.Role.Panning => Panning ?? Solid(Colour.Width, Colour.Height, 0, 0, 0, 0),
             OutfitSwapPlanner.Role.Orm => Orm,
             _ => Emissive,
         };

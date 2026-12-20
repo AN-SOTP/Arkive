@@ -58,6 +58,8 @@ public partial class MainWindow
         if (sets.Count == 0 || sets.Count == 1 && shared != null) return shared;
         var cubes = sets.SelectMany(set => set.Environments.Select(cube => cube with
         {
+            Probe = cube.Probe == null ? null : Path.GetRelativePath(service.CacheRoot, Path.Combine(set.Directory, cube.Probe))
+                .Replace('\\', '/'),
             Faces = cube.Faces.Select(face => Path.GetRelativePath(service.CacheRoot, Path.Combine(set.Directory, face))
                 .Replace('\\', '/')).ToArray()
         })).ToArray();
@@ -68,7 +70,7 @@ public partial class MainWindow
     {
         try
         {
-            if (_umodelBridge is null || string.IsNullOrWhiteSpace(_libraryRootPath)) return null;
+            if (string.IsNullOrWhiteSpace(_libraryRootPath)) return null;
             const string probe = "pbr_cubemap_00";
             var found = await _packageIndexStore.SearchAsync(_libraryRootPath, probe, null, _gameMetadataIndex,
                 PackageIndexSearchScope.ObjectName, null, resultLimit: 50);
@@ -82,9 +84,9 @@ public partial class MainWindow
                 .Select(asset => asset.ObjectName).Distinct(StringComparer.OrdinalIgnoreCase)
                 .Order(StringComparer.OrdinalIgnoreCase).ToArray();
             _viewerEnvironments ??= new ModelViewerEnvironmentService(_umodelBridge,
-                Path.Combine(ModelViewerService().Cache.RootDirectory, "environments"));
+                Path.Combine(_projectRoot, "cache", "model-viewer", "environments"), _protectionProvider);
             var set = await _viewerEnvironments.PrepareAsync(match.SourcePath, names);
-            set = set with { Skies = await PrepareViewerSkiesAsync() };
+            if (_umodelBridge != null) set = set with { Skies = await PrepareViewerSkiesAsync() };
             Log($"Viewer environments ready: {set.Environments.Count} game cubemaps in {set.Directory}, {set.Skies?.Skies.Count ?? 0} skies.");
             return set;
         }

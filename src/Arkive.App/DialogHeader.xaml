@@ -4,28 +4,19 @@
              xmlns:shell="clr-namespace:System.Windows.Shell;assembly=PresentationFramework"
              Focusable="False" Loaded="Header_Loaded" IsTabStop="False">
     <UserControl.Resources>
-        <Style x:Key="CaptionButton" TargetType="Button" BasedOn="{StaticResource {x:Type Button}}">
+        <Style x:Key="CaptionButton" TargetType="Button" BasedOn="{StaticResource HeaderButtonStyle}">
             <Setter Property="shell:WindowChrome.IsHitTestVisibleInChrome" Value="True"/>
             <Setter Property="Width" Value="31"/>
             <Setter Property="Height" Value="30"/>
             <Setter Property="Margin" Value="4,0,0,0"/>
             <Setter Property="Padding" Value="7"/>
-            <Setter Property="Background" Value="#BD101014"/>
-            <Setter Property="BorderBrush" Value="#40FFFFFF"/>
-            <Setter Property="Foreground" Value="White"/>
-            <Style.Triggers>
-                <Trigger Property="IsMouseOver" Value="True">
-                    <Setter Property="Background" Value="#ED33333A"/>
-                    <Setter Property="BorderBrush" Value="{DynamicResource AccentBrush}"/>
-                </Trigger>
-            </Style.Triggers>
         </Style>
     </UserControl.Resources>
     <Border BorderBrush="{DynamicResource AccentBrush}" BorderThickness="0,0,0,2" Height="46" x:Name="Frame"
             Background="{DynamicResource SurfaceRaisedBrush}">
         <Grid ClipToBounds="True">
             <Rectangle x:Name="Tint" Fill="{DynamicResource InfoSurfaceBrush}" Opacity="0.38"/>
-            <Rectangle x:Name="Artwork" HorizontalAlignment="Right" SizeChanged="Artwork_SizeChanged" Opacity="0.91"
+            <Rectangle x:Name="Artwork" Visibility="Collapsed" HorizontalAlignment="Right" SizeChanged="Artwork_SizeChanged" Opacity="0.91"
                        RenderOptions.BitmapScalingMode="HighQuality">
                 <Rectangle.OpacityMask>
                     <LinearGradientBrush StartPoint="0,0.5" EndPoint="1,0.5">
@@ -40,15 +31,15 @@
                 <StackPanel x:Name="Actions" DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
                     <Button x:Name="Minimise" Style="{StaticResource CaptionButton}" Click="Minimise_Click"
                             ToolTip="Minimise" AutomationProperties.Name="Minimise">
-                        <Path Data="M1,7 H13" Stroke="White" StrokeThickness="1.4"/>
+                        <Path Data="M1,7 H13" Stroke="{DynamicResource HeaderTextBrush}" StrokeThickness="1.4"/>
                     </Button>
                     <Button x:Name="Maximise" Style="{StaticResource CaptionButton}" Click="Maximise_Click"
                             ToolTip="Maximise or restore" AutomationProperties.Name="Maximise or restore">
-                        <Rectangle Stroke="White" Width="11" Height="11" StrokeThickness="1.25"/>
+                        <Rectangle Stroke="{DynamicResource HeaderTextBrush}" Width="11" Height="11" StrokeThickness="1.25"/>
                     </Button>
                     <Button x:Name="Dismiss" Style="{StaticResource CaptionButton}" Click="Dismiss_Click"
                             ToolTip="Close" AutomationProperties.Name="Close">
-                        <Path Data="{StaticResource Icon.x}" Stroke="White" Stretch="Uniform" StrokeThickness="1.4" Width="12" Height="12"/>
+                        <Path Data="{StaticResource Icon.x}" Stroke="{DynamicResource HeaderTextBrush}" Stretch="Uniform" StrokeThickness="1.4" Width="12" Height="12"/>
                     </Button>
                 </StackPanel>
                 <StackPanel VerticalAlignment="Center">

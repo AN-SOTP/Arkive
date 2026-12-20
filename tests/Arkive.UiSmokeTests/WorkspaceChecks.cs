@@ -57,6 +57,27 @@ internal static class WorkspaceChecks
         var ranked = grid.Items.Cast<object>().ToArray();
         var boss = ranked.Single(item => item.ToString()!.Contains("fixture_boss_sk"));
         grid.SelectedItem = boss;
+        var gallery = Control<ListBox>(window, "LibraryGallery");
+        var galleryMode = Control<CheckBox>(window, "GalleryMode");
+        Click(galleryMode);
+        window.UpdateLayout();
+        Check(gallery.IsVisible && !grid.IsVisible && ReferenceEquals(gallery.SelectedItem, boss)
+              && ReferenceEquals(gallery.ContextMenu, grid.ContextMenu), "Gallery lost selection or asset actions.");
+        gallery.SelectedIndex = (gallery.SelectedIndex + 1) % gallery.Items.Count;
+        Check(ReferenceEquals(gallery.SelectedItem, grid.SelectedItem), "Gallery did not select the matching export.");
+        gallery.SelectedItem = boss;
+        var favourite = Control<MenuItem>(window, "LibraryStarMenu");
+        favourite.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
+        var collection = Control<ComboBox>(window, "LibraryCollection");
+        collection.SelectedIndex = 1;
+        Check(grid.Items.Count == 1 && gallery.Items.Count == 1 && ReferenceEquals(gallery.SelectedItem, boss),
+            "Favourites did not filter the current results in both views.");
+        collection.SelectedIndex = 0;
+        favourite.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
+        Click(Control<CheckBox>(window, "ListMode"));
+        window.UpdateLayout();
+        Check(grid.IsVisible && !gallery.IsVisible && ReferenceEquals(grid.SelectedItem, boss) && grid.Items.Count == ranked.Length,
+            "The original list was not restored after switching views.");
         sort.SelectedIndex = 2;
         Check(ReferenceEquals(grid.SelectedItem, boss) && grid.Items.Count == ranked.Length,
             "Changing the order lost the current export or reran the query.");

@@ -1,5 +1,6 @@
 using Arkive.Core.Meshes;
 using Arkive.Core.Mods;
+using Arkive.Core.Skills;
 
 namespace Arkive.Core.Outfits;
 
@@ -14,6 +15,53 @@ public sealed record OutfitSwapLookPiece(string ObjectName, IReadOnlyList<string
 /// </summary>
 public static class OutfitSwapLooks
 {
+    /// <summary>Plan the same item changes as saving, without modifying the archive or the mod.</summary>
+    public static IReadOnlyList<string> Preview(OutfitLookArchive? archive, IReadOnlyList<string> donors,
+        IReadOnlyList<OutfitSwapLookPiece> pieces, CancellationToken cancellationToken = default)
+    {
+        if (archive is null) return ["Item looks and dye references cannot be checked without data4.lpk."];
+        var notes = new List<string>();
+        var edits = Edits(archive, donors, pieces, notes, cancellationToken);
+        if (edits.Count > 0)
+        {
+            // Some targets have no serialized dye list. Check what survives a real patch in memory.
+            using var stream = File.OpenRead(archive.GameArchivePath());
+            var entries = LostArkDataArchive.ReadEntries(stream, cancellationToken);
+            int paired = 0, lost = 0, unavailable = 0, skin = 0;
+            foreach (var group in edits.GroupBy(e => e.Entry, StringComparer.OrdinalIgnoreCase))
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                var entry = entries.First(e => e.Path.Equals(group.Key, StringComparison.OrdinalIgnoreCase));
+                var bytes = OutfitLooks.Patch(group.Key, LostArkDataArchive.Read(stream, entry), group);
+                var after = OutfitLooks.Read(group.Key, bytes) ?? throw new InvalidDataException($"Cannot read back {group.Key}.");
+                foreach (var edit in group)
+                {
+                    var dye = after.DyeMaterials[edit.Slot];
+                    if (!string.Equals(after.Materials[edit.Slot], edit.Material, StringComparison.OrdinalIgnoreCase))
+                        throw new InvalidDataException($"Unexpected material in {group.Key} slot {edit.Slot}.");
+                    if (OutfitSwapBodies.IsSkin(edit.Material))
+                    {
+                        skin++;
+                        continue;
+                    }
+                    if (dye.Length > 0 && !string.Equals(dye, after.Materials[edit.Slot], StringComparison.OrdinalIgnoreCase))
+                        paired++;
+                    else if (!string.IsNullOrEmpty(edit.OriginalDyeMaterial) &&
+                             !string.Equals(edit.OriginalMaterial, edit.OriginalDyeMaterial, StringComparison.OrdinalIgnoreCase))
+                        lost++;
+                    else if (!string.Equals(edit.Material, edit.DyeMaterial, StringComparison.OrdinalIgnoreCase))
+                        unavailable++;
+                }
+            }
+            if (lost > 0) notes.Add($"{lost} changed slot(s) lose a separate dye material. Check dyed colours.");
+            if (unavailable > 0) notes.Add($"The target cannot store {unavailable} separate dye reference(s).");
+            if (edits.Count > skin)
+                notes.Add($"{paired} of {edits.Count - skin} changed clothing slots have a separate dye material in the preview.");
+            if (skin > 0) notes.Add($"Body skin uses {skin} other changed slot(s).");
+        }
+        return notes;
+    }
+
     public static IReadOnlyList<OutfitLookEdit> Edits(OutfitLookArchive archive, IReadOnlyList<string> donors,
         IReadOnlyList<OutfitSwapLookPiece> pieces, ICollection<string> notes, CancellationToken cancellationToken = default)
     {
@@ -31,6 +79,11 @@ public static class OutfitSwapLooks
                 if (slot < 0) continue;
                 var match = looks.FirstOrDefault(look => OutfitLooks.Variant(look.Entry, donor).Equals(variant, StringComparison.OrdinalIgnoreCase) &&
                                                          look.Materials.Count == own!.Materials.Count && look.Materials[slot].Length > 0);
+                if (match is null && variant.Length > 0)
+                {
+                    var warning = $"{donor} has no compatible colour variant {variant}. Using its base material.";
+                    if (!notes.Contains(warning)) notes.Add(warning);
+                }
                 return Pair(match ?? own!, slot);
             }
             // Materials no donor's own look draws (a body's skin): spelled as the game's looks spell them, since the open

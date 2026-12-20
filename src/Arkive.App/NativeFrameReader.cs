@@ -2,6 +2,7 @@ using System.IO;
 using System.Numerics;
 using System.Runtime.InteropServices;
 using System.Text;
+using Arkive.Core.Viewer;
 
 namespace Arkive.App;
 
@@ -187,7 +188,7 @@ internal ref struct NativeFrameReader(ReadOnlySpan<byte> data)
             if (!float.IsFinite(adjustments.LengthSquared())) throw new InvalidDataException("Invalid image adjustments.");
             grade = Vector3.Clamp(adjustments, new(-3, 0, 0), new(3, 2, 3));
         }
-        var lighting = new NativeLighting(mode & 3, backdrop, blur, sun, colour, ReadMap(), ReadMap())
+        var lighting = new NativeLighting(mode & 3, backdrop, blur, sun, colour, ReadMap(environment: true), ReadMap())
         {
             Flags = (mode >> 2 & 31) | ((mode & 0x2000) != 0 ? NativeLighting.Legacy : 0),
             Channel = mode >> 8 & 31,
@@ -197,9 +198,9 @@ internal ref struct NativeFrameReader(ReadOnlySpan<byte> data)
         return new(ground, background, streams, sections, poses, overlays, lights, lighting);
     }
 
-    private NativeProbe? ReadMap()
+    private NativeProbe? ReadMap(bool environment = false)
     {
-        var kind = Count(4);
+        var kind = Count(environment ? 5 : 4);
         if (kind == 0) return null;
         if (kind == 1) throw new InvalidDataException("Unsupported reflection source.");
         int width = Count(2048), height = Count(1536);
@@ -207,6 +208,14 @@ internal ref struct NativeFrameReader(ReadOnlySpan<byte> data)
         if (width < 1 || height < 1 || !values.All(float.IsFinite) ||
             kind == 2 && (width != 1 || height != 1) || kind == 3 && height != width * 6)
             throw new InvalidDataException("Invalid native reflection source.");
+        if (kind == 5)
+        {
+            if (width != GameEnvironmentCube.Size || height != width * 6) throw new InvalidDataException("Invalid game cubemap.");
+            var bytes = Take(GameEnvironmentCube.Length);
+            foreach (float coefficient in MemoryMarshal.Cast<byte, float>(bytes[(6 * GameEnvironmentCube.FaceBytes)..]))
+                if (!float.IsFinite(coefficient)) throw new InvalidDataException("Invalid sky lighting.");
+            return new(kind, width, height, values, bytes.ToArray());
+        }
         return new(kind, width, height, values, Take(width * height * 4).ToArray());
     }
     private int[] MapIndices() => MemoryMarshal.Cast<byte, int>(Take(Count(2_000_000) * 4)).ToArray();

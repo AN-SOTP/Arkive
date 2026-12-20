@@ -13,7 +13,7 @@ public partial class MainWindow
 
     private static bool IsLibrarySoundRow(LibraryAssetRow row) => row.ClassName == LibrarySoundClass;
 
-    private async Task<PackageIndexSearchResult> ApplyLibrarySoundFilterAsync(string query)
+    private async Task<PackageIndexSearchResult> ApplyLibrarySoundFilterAsync(string query, long generation)
     {
         var empty = new PackageIndexSearchResult([], 0, 0, 0);
         if (query.Length == 0)
@@ -32,6 +32,7 @@ public partial class MainWindow
         {
             if (_soundCatalog is null) LibraryCountText.Text = "Reading the game's sounds; the first search takes a little while...";
             var catalog = await EnsureSoundCatalogAsync();
+            if (generation != _libraryQuery) return empty;
             if (catalog is null)
             {
                 LibraryGrid.ItemsSource = Array.Empty<LibraryAssetRow>();
@@ -40,11 +41,13 @@ public partial class MainWindow
             }
             var replacements = SoundReplacements;
             var sounds = await Task.Run(() => FindSoundRows(catalog, replacements, query, "all", new HashSet<string>(), favouritesOnly: false));
-            _librarySoundEvents = sounds.Select(sound => sound.Event).ToArray();
+            if (generation != _libraryQuery) return empty;
             var rows = await Task.Run(() => sounds.Select((sound, index) => new LibraryAssetRow(
                 catalog.AudioRoot, sound.Set, string.Empty, 0, index, AssetKind.Object, LibrarySoundClass, sound.Name, 0, 0, [],
                 MatchReason: string.Join(" · ", new[] { sound.Kind, sounds.Count <= 300 ? sound.DisplayLength : string.Empty, $"{sound.ClipCount:N0} clip(s)", sound.Status }
                     .Where(part => !string.IsNullOrEmpty(part))))).ToArray());
+            if (generation != _libraryQuery) return empty;
+            _librarySoundEvents = sounds.Select(sound => sound.Event).ToArray();
             LibraryGrid.ItemsSource = rows;
             LibraryFacetText.Text = "Sounds come from the game's audio folder. Preview (or double-click) one to listen and replace its clips.";
             LibraryCountText.Text = rows.Length == 0
@@ -56,6 +59,7 @@ public partial class MainWindow
         }
         catch (Exception exception) when (exception is System.IO.IOException or UnauthorizedAccessException or System.IO.InvalidDataException)
         {
+            if (generation != _libraryQuery) return empty;
             LibraryCountText.Text = $"Arkive could not read the game's sounds: {exception.Message}";
             Log($"Library sound search failed: query={query}, error={exception}");
             return empty;

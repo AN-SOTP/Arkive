@@ -9,7 +9,11 @@ namespace Arkive.App;
 // rows and one row either side, including while a new search replaces the items.
 public sealed class MusicCoverPanel : VirtualizingPanel, IScrollInfo
 {
-    private const int TileHeight = 191;
+    public static readonly DependencyProperty TileWidthProperty = DependencyProperty.Register(nameof(TileWidth), typeof(double),
+        typeof(MusicCoverPanel), new FrameworkPropertyMetadata(156d, FrameworkPropertyMetadataOptions.AffectsMeasure));
+    public double TileWidth { get => (double)GetValue(TileWidthProperty); set => SetValue(TileWidthProperty, value); }
+    public bool ScaleHeight { get; set; }
+    private double TileHeight => ScaleHeight ? Math.Round(189 + (TileWidth - 182) * .68) : 191;
     private int _columns = 1;
     private int _first;
     private double _offset;
@@ -18,8 +22,8 @@ public sealed class MusicCoverPanel : VirtualizingPanel, IScrollInfo
     {
         var items = ItemsControl.GetItemsOwner(this);
         int count = items.Items.Count;
-        ViewportWidth = double.IsFinite(available.Width) ? available.Width : 156;
-        _columns = Math.Max(1, (int)(ViewportWidth / 156));
+        ViewportWidth = double.IsFinite(available.Width) ? available.Width : TileWidth;
+        _columns = Math.Max(1, (int)(ViewportWidth / TileWidth));
         ExtentHeight = Math.Ceiling((double)count / _columns) * TileHeight;
         ViewportHeight = double.IsFinite(available.Height) ? available.Height : ExtentHeight;
         _offset = Math.Clamp(_offset, 0, Math.Max(0, ExtentHeight - ViewportHeight));

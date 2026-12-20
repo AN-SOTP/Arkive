@@ -100,8 +100,8 @@ public sealed class SoundCatalog
     public int UnsupportedBankCount { get; }
     public int EventCount => _events.Count;
     // The replacement catalogue intentionally excludes events with no play targets.
-    // Keep the names of raid resume events separate for the read-only Music player.
-    internal (string Name, string Set, uint Id)[] RaidNames { get; private init; } = [];
+    // Keep the named music controllers separate for the read-only Music player.
+    internal (string Name, string Set, uint Id)[] MusicNames { get; private init; } = [];
     public int ClipCount => _clips.Count;
 
     /// <summary>WwiseAudioPackage beside the indexed Packages folder.</summary>
@@ -320,9 +320,10 @@ public sealed class SoundCatalog
         return new SoundCatalog(
             audioRoot, clips, eventTargets, children, soundSources, trackSources, events, bankCount, unsupported)
         {
-            RaidNames = eventNames.Where(e => e.Name.StartsWith("bgm_", StringComparison.OrdinalIgnoreCase) &&
-                MusicActivities.Collection(e.Name.ToLowerInvariant(), e.Set) != null)
-                .Select(e => (e.Name, e.Set, Id: WwiseId(e.Name))).DistinctBy(e => e.Id).ToArray()
+            MusicNames = eventNames.Where(e => e.Set.StartsWith("s_bgm_", StringComparison.OrdinalIgnoreCase) ||
+                e.Set.StartsWith("s_music", StringComparison.OrdinalIgnoreCase) ||
+                e.Name.StartsWith("bgm_", StringComparison.OrdinalIgnoreCase) && MusicActivities.Collection(e.Name.ToLowerInvariant(), e.Set) != null)
+                .Select(e => (e.Name, e.Set, Id: WwiseId(e.Name))).Distinct().ToArray()
         };
     }
 

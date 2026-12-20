@@ -189,7 +189,7 @@ internal sealed partial class NativeCascade
                 group = group with
                 {
                     Instances = state.Instances, SimulatedCount = state.Packed, Sheets = plan.Sheets,
-                    UvSizes = state.UvSizes, ScaleUV = plan.ScaleUV,
+                    UvSizes = state.UvSizes, ScaleUV = plan.ScaleUV, DecalDepth = plan.DecalDepth,
                     MeshAtlas = plan.MeshAtlas && (plan.DirectUV || group.Frames[0] * group.Frames[1] > 1)
                 };
             }

@@ -45,16 +45,40 @@ internal sealed class MusicRow(MusicEntry entry, string star, double duration) :
         }
     } = "";
     public string Title => Entry.Title;
-    public string Album => Entry.Album;
+    public MusicReference? Place { get; init; }
+    public string Album => Place?.Place ?? Entry.Album;
     public string Detail => Entry.SongId.HasValue ? $"Jukebox {Entry.Stage}" :
+        Place != null ? Place.IsScene ? $"Scene · {Place.Seconds:0.###} s" : "Area music" :
         Entry.SetupOnly && Entry.RaidPlaylists.Length > 1 ? $"{Entry.Raid.OrderLabel}{Entry.RaidPlaylists.Length} playlists" :
-        Entry.IsActivity ? Entry.Stage : Entry.Form;
+        Entry.IsActivity ? Entry.Stage : Entry.Assignments.Select(r => r.Place).Distinct().Take(2).ToArray() switch
+        {
+            [var name] => name,
+            [_, _] => "Multiple locations",
+            _ => Entry.Form
+        };
     public string Length => Duration <= 0 ? "—" : MainWindow.FormatLength(TimeSpan.FromMilliseconds(Duration));
 }
 
-internal sealed record MusicPick(MusicEntry Entry, MusicVersion Version, int Plays)
+// Each queue occurrence has its own identity, even when the listener adds the same version twice.
+internal sealed class MusicPick(MusicEntry entry, MusicVersion version, int plays) : System.ComponentModel.INotifyPropertyChanged
 {
-    public string Label => $"{Entry.Title} · {Version.Label}" + (Version.Loops && Plays > 1 ? $" ×{Plays}" : "");
+    public MusicEntry Entry { get; } = entry;
+    public MusicVersion Version { get; } = version;
+    public int Plays { get; } = plays;
+    public string DurationLabel { get; internal set; } = "";
+    public string VersionLabel => Version.Label + (Version.Loops && Plays > 1 ? $" ×{Plays}" : "");
+    public string Label => $"{Entry.Title} · {VersionLabel}";
+    public event System.ComponentModel.PropertyChangedEventHandler? PropertyChanged;
+    public bool Current
+    {
+        get;
+        set
+        {
+            if (field == value) return;
+            field = value;
+            PropertyChanged?.Invoke(this, new(nameof(Current)));
+        }
+    }
 }
 
 internal sealed record MusicLink(MusicPick Pick, string Reason)
@@ -68,6 +92,8 @@ public partial class MainWindow
     private MusicLibrary? _music;
     private SoundCatalog? _musicCatalog;
     private bool _musicLoading, _musicUpdating;
+    private bool _searchingGate;
+    private bool? _searchedHardRoute;
     private readonly HashSet<string> _musicStars = new(StringComparer.OrdinalIgnoreCase);
     private readonly CancellationTokenSource _musicLifetime = new();
     private CancellationTokenSource? _comparison;
@@ -86,11 +112,13 @@ public partial class MainWindow
         InvalidateMusic();
         _soundCatalog = null;
         SoundResultsGrid.ItemsSource = null;
-        await OpenMusicAsync();
+        await LoadMusicLibraryAsync(refresh: true);
     }
 
     private void InvalidateMusic()
     {
+        _beforeMusicLink = null;
+        MusicBack.Visibility = Visibility.Collapsed;
         _comparison?.Cancel();
         _musicExport?.Cancel();
         StopMusic();
@@ -98,6 +126,7 @@ public partial class MainWindow
         _musicMatches.Clear();
         _music = null;
         _musicCatalog = null;
+        _undoQueue = null;
         MusicGrid.ItemsSource = null;
         _queue.Clear();
         SyncQueue();
@@ -112,7 +141,9 @@ public partial class MainWindow
         else if (MainTabControl.SelectedItem == SoundsTab) await SearchSoundsAsync();
     }
 
-    private async Task OpenMusicAsync()
+    private Task OpenMusicAsync() => LoadMusicLibraryAsync(refresh: false);
+
+    private async Task LoadMusicLibraryAsync(bool refresh)
     {
         if (_musicLoading || _musicLifetime.IsCancellationRequested) return;
         _musicLoading = true;
@@ -139,6 +170,7 @@ public partial class MainWindow
             var catalog = await EnsureSoundCatalogAsync();
             if (catalog == null) { MusicCount.Text = SoundStatusText.Text; return; }
             var efGame = LoginScreenService.EfGameFromPackages(_libraryRootPath);
+            var packages = _libraryRootPath;
             var progress = new Progress<string>(message => { if (_musicLoading) MusicCount.Text = message; });
             var completion = new Progress<double>(fraction =>
             {
@@ -169,7 +201,19 @@ public partial class MainWindow
                 {
                     warning ??= "Music Box titles unavailable. Showing the affected event names.";
                 }
-                return MusicLibrary.Build(catalog, titles, progress, token, warning, boxTitles, completion);
+                MusicReferenceIndex? references = null;
+                try
+                {
+                    if (archive != null && !string.IsNullOrWhiteSpace(packages))
+                        references = await MusicReferenceIndex.LoadAsync(packages, _projectRoot, archive, progress, token, refresh);
+                    if (references is not { All.Count: > 0, SkippedPackages: 0 })
+                        warning ??= "Some music location or scene references are unavailable.";
+                }
+                catch (Exception ex) when (ex is not OperationCanceledException)
+                {
+                    warning ??= $"Location and scene links unavailable. {ex.Message}";
+                }
+                return MusicLibrary.Build(catalog, titles, progress, token, warning, boxTitles, completion, references);
             }, token);
             token.ThrowIfCancellationRequested();
             if (!ReferenceEquals(catalog, _soundCatalog))
@@ -202,11 +246,14 @@ public partial class MainWindow
                 _nativeTextureExportService, Log);
         _music = library;
         _musicCatalog = catalog;
+        _beforeMusicLink = null;
+        MusicBack.Visibility = Visibility.Collapsed;
+        MusicWhere.IsExpanded = false;
         RestoreMusicQueue(library);
         _musicUpdating = true;
         MusicPlays.ItemsSource = Enumerable.Range(1, 16).ToArray();
         MusicPlays.SelectedIndex = 0;
-        MusicSection.ItemsSource = new[] { "All music", "Jukebox", "Raids", "Abyssal Dungeons", "Areas", "Login", "Islands & ocean", "Intro + loop", "Other" };
+        MusicSection.ItemsSource = new[] { "All music", "Jukebox", "Raids", "Abyssal Dungeons", "By location", "Areas", "Login", "Islands & ocean", "Intro + loop", "Other" };
         MusicSection.SelectedIndex = 0;
         _musicUpdating = false;
         ChangeMusicSection();
@@ -217,12 +264,16 @@ public partial class MainWindow
         if (_music != null && !_musicUpdating) ChangeMusicSection();
     }
 
+    private bool ByLocation => MusicSection.SelectedItem as string == "By location";
+    private bool SpecificLocation => ByLocation && MusicAlbum.SelectedIndex > 0;
+
     private IEnumerable<MusicEntry> SectionEntries()
     {
         var section = MusicSection.SelectedItem as string;
         return _music!.Entries.Where(entry => section switch
         {
             "All music" => true,
+            "By location" => entry.Assignments.Length > 0,
             "Intro + loop" => entry.Versions[0].IsIntroLoop,
             _ => entry.Group == section
         });
@@ -231,12 +282,22 @@ public partial class MainWindow
     private void ChangeMusicSection()
     {
         _musicUpdating = true;
-        MusicAlbum.ItemsSource = SectionEntries().Select(x => x.Album).Distinct().OrderBy(MusicLibrary.AlbumOrder).ThenBy(a => a).Prepend("All albums & areas").ToArray();
-        MusicAlbum.SelectedIndex = 0;
-        MusicStage.SelectedIndex = 0;
+        ConfigureMusicSection();
         ResetGateFilter();
         _musicUpdating = false;
         FilterMusic();
+    }
+
+    private void ConfigureMusicSection()
+    {
+        MusicAlbum.ItemsSource = ByLocation
+            ? SectionEntries().SelectMany(x => x.Assignments).Concat(_music!.Unresolved).Select(r => r.PlaceLabel)
+                .Distinct().Order().Prepend("All locations").ToArray()
+            : SectionEntries().Select(x => x.Album).Distinct().OrderBy(MusicLibrary.AlbumOrder).ThenBy(a => a).Prepend("All albums & areas").ToArray();
+        MusicLocationType.Visibility = ByLocation ? Visibility.Visible : Visibility.Collapsed;
+        MusicLocationType.SelectedIndex = 0;
+        MusicAlbum.SelectedIndex = 0;
+        MusicStage.SelectedIndex = 0;
     }
 
     private void MusicFilter_Changed(object sender, RoutedEventArgs e)
@@ -248,13 +309,31 @@ public partial class MainWindow
 
     private bool Starred(MusicVersion version) => _musicStars.Contains(version.Key) || FavouriteSounds.Contains(version.Sound.Name);
 
-    private void FilterMusic(string? key = null)
+    private void FilterMusic(string? key = null, MusicReference? destination = null, string? version = null)
     {
         if (_music == null) return;
-        var wanted = key == SelectedMusic?.Key ? SelectedVersion?.Key : null;
+        var wanted = version ?? (key == SelectedMusic?.Key ? SelectedVersion?.Key : null);
         var album = MusicAlbum.SelectedIndex > 0 ? MusicAlbum.SelectedItem as string : null;
-        var query = new Arkive.Core.Discovery.AssetQuery(MusicSearch.Text);
-        var entries = SectionEntries().Where(x => (album == null || album == x.Album) && query.Matches(x.SearchText));
+        var query = new MusicQuery(MusicSearch.Text);
+        _searchingGate = query.HasGate;
+        _searchedHardRoute = query.HardRoute;
+        var hidden = MusicGate.SelectedItem is GateFilter { Hidden: true };
+        bool byLocation = ByLocation;
+        int kindFilter = MusicLocationType.SelectedIndex;
+        bool Applies(MusicReference r) => (album == null || album == r.PlaceLabel) && (kindFilter == 0 || r.IsScene == (kindFilter == 2));
+        var unresolved = byLocation && album != null ? _music.Unresolved.Where(Applies).ToArray() : [];
+        MusicUnresolved.Visibility = unresolved.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
+        MusicUnresolved.Header = $"Unresolved at this location ({unresolved.Length})";
+        MusicUnresolvedText.Text = unresolved.Length == 0 ? "" :
+            "These events are linked to this level. A single playable arrangement could not be confirmed.\n\n" +
+            string.Join("\n\n", unresolved.Select(r => $"{r.Scene ?? (r.IsScene ? "Scene" : "Area music")} · {r.Event.Split('.').Last()}"));
+        var specific = SpecificLocation;
+        var places = byLocation ? SectionEntries().Select(e => (e.Key, Place: e.Assignments.Where(r =>
+                Applies(r) && (MusicSearch.Text.Length == 0 || query.Matches(e, hidden, r)))
+                .OrderByDescending(r => r == destination).ThenBy(r => r.IsScene).ThenBy(r => r.Scene == null).FirstOrDefault()))
+            .Where(p => p.Place != null).ToDictionary(p => p.Key, p => p.Place!) : null;
+        var entries = SectionEntries().Where(x => places != null ? places.ContainsKey(x.Key) :
+            (album == null || album == x.Album) && query.Matches(x, hidden, legacyAlbum: album == RaidMusic.BrelshazaLegacy));
         if (ActivityCollection)
         {
             if (MusicStage.SelectedIndex > 0 && MusicStage.SelectedItem is ComboBoxItem stage)
@@ -265,16 +344,20 @@ public partial class MainWindow
                     var kind => entries.Where(x => x.Stage.Contains(kind, StringComparison.OrdinalIgnoreCase))
                 };
             if (MusicGate.SelectedItem is GateFilter { Gate: > 0 } filter)
-                entries = entries.Where(x => x.Raid.Gate == filter.Gate && RaidMusic.InRoute(x, filter.Hidden));
-            entries = RaidMusic.InOrder(entries);
+                entries = entries.Where(x => x.Raid.Gate == filter.Gate && RaidMusic.InRoute(x, filter.Hidden) &&
+                    (!filter.Denouement || !query.HardRoute.HasValue || query.HardRoute == filter.Hidden));
         }
+        if (places != null)
+            entries = entries.OrderBy(x => places[x.Key].Place).ThenBy(x => places[x.Key].IsScene)
+                .ThenBy(x => places[x.Key].Scene).ThenBy(x => places[x.Key].Seconds).ThenBy(x => x.EventName);
+        else if (ActivityCollection || query.HasGate) entries = RaidMusic.InOrder(entries);
         // Filter event uses before grouping, then show the best matching use of each recording.
         // The original events remain available for gate routes and saved queue keys.
         // The unfiltered library is already grouped in this order on the background worker.
         var all = MusicSection.SelectedIndex == 0 && album == null && MusicSearch.Text.Length == 0;
         IEnumerable<MusicEntry> representatives = all
             ? _music.Recordings.Select(recording => recording.Events[0])
-            : entries.GroupBy(_music.Recording).Select(group => group.MinBy(MusicRecording.Preference)!);
+            : specific ? entries : entries.GroupBy(_music.Recording).Select(group => group.MinBy(MusicRecording.Preference)!);
         bool starsOnly = MusicStars.IsChecked == true;
         bool hasStars = _musicStars.Count != 0 || FavouriteSounds.Count != 0;
         var rows = new List<MusicRow>(all ? _music.Recordings.Count : 0);
@@ -282,14 +365,16 @@ public partial class MainWindow
         {
             bool starred = hasStars && _music.Recording(row).Events.Any(x => x.Versions.Any(Starred));
             if (!starsOnly || starred)
-                rows.Add(new MusicRow(row, starred ? "★" : "", _music.DurationMs(row.Versions[0])));
+                rows.Add(new MusicRow(row, starred ? "★" : "", _music.DurationMs(row.Versions[0]))
+                    { Place = places?.GetValueOrDefault(row.Key) });
         }
         // A filter can keep the same selected row. Re-resolve the version even if WPF raises no selection event.
         _musicUpdating = true;
         try
         {
             MusicGrid.ItemsSource = rows;
-            MusicGrid.SelectedItem = (key == null ? null : rows.FirstOrDefault(r => _music.Recording(r.Entry).Events.Any(e => e.Key == key))) ?? rows.FirstOrDefault();
+            MusicGrid.SelectedItem = (key == null ? null : rows.FirstOrDefault(r => r.Entry.Key == key) ??
+                rows.FirstOrDefault(r => _music.Recording(r.Entry).Events.Any(e => e.Key == key))) ?? rows.FirstOrDefault();
         }
         finally { _musicUpdating = false; }
         RefreshMusicArt();
@@ -297,19 +382,22 @@ public partial class MainWindow
         _refreshMusicStars = false;
         UpdatePlayingRow();
         ScrollMusicSelection();
-        var hint = ActivityCollection ? "Gate queues use estimated cue order. Select another cue during playback to switch phase." :
-            "Search titles, albums, bosses or IDs. Double-click to play.";
+        var hint = byLocation ? "Playable level assignments. Area music and story scenes can depend on game state." :
+            ActivityCollection || query.HasGate ? "Gate queues are listening arrangements. Battle duration and mechanics can vary." :
+            "Search titles, areas, bosses or IDs. Try Thaemine G4.";
         if (MusicStars.IsChecked == true)
             hint = rows.Count == 0 ? "No favourites match. Change filters or right-click a recording to favourite it." :
                 "Favourites only. Turn off the star filter to see all matching recordings.";
         MusicQueueResults.IsEnabled = rows.Count != 0;
         MusicQueueResults.Content = ActivityCollection ? "+ Queue visible" : "+ Queue results";
-        MusicCount.Text = $"{rows.Count:N0} of {_music.Recordings.Count:N0} recordings  ·  {_music.JukeboxCount} Jukebox tracks  ·  {_music.Warning ?? hint}";
+        MusicQueueResults.ToolTip = specific ? "Add each recording once, even when several area events share it." : null;
+        var count = specific ? $"{rows.Count:N0} events  ·  {rows.Select(r => _music.Recording(r.Entry)).Distinct().Count():N0} recordings" :
+            $"{rows.Count:N0} of {_music.Recordings.Count:N0} recordings  ·  {_music.JukeboxCount} Jukebox tracks";
+        MusicCount.Text = $"{count}  ·  {_music.Warning ?? hint}";
     }
 
     private void MusicGrid_SizeChanged(object sender, SizeChangedEventArgs e)
     {
-        if (e.HeightChanged && MusicQueue != null) MusicQueue.MaxHeight = e.NewSize.Height < 500 ? 58 : 110;
         if (sender is not DataGrid { Columns.Count: 5 } grid || !e.WidthChanged) return;
         // Reserve the scrollbar and keep full titles usable at the minimum workspace width.
         FitMusicFilters();
@@ -330,10 +418,10 @@ public partial class MainWindow
     {
         _comparison?.Cancel();
         var row = MusicGrid.SelectedItem as MusicRow;
+        if (MusicQueueView.IsVisible) ShowQueue(false);
         var events = row == null || _music == null ? [] : _music.Recording(row.Entry).Events;
         var item = events.FirstOrDefault(e => preferred != null && e.Versions.Any(v => v.Key == preferred))
-            ?? (MusicStars.IsChecked == true ? events.FirstOrDefault(e => e.Versions.Any(Starred)) : null)
-            ?? row?.Entry;
+            ?? (row == null ? null : VisibleEntry(row));
         _musicUpdating = true;
         MusicDetailsScroll.ScrollToTop();
         MusicUses.ItemsSource = events.Select(entry => new MusicUse(entry)).ToArray();
@@ -357,14 +445,7 @@ public partial class MainWindow
         MusicSubtitle.Text = item == null ? "" : $"{item.Album}  ·  {(item.Stage.Length > 0 ? item.Stage : item.Form)}";
         _musicUpdating = true;
         MusicVersions.ItemsSource = item?.Versions;
-        var term = MusicSearch.Text.Trim();
-        if (item != null)
-        {
-            var candidates = MusicStars.IsChecked == true ? item.Versions.Where(Starred) : item.Versions;
-            MusicVersions.SelectedItem = candidates.FirstOrDefault(v => v.Key == preferred)
-                ?? candidates.FirstOrDefault(v => v.Sound.Name.Equals(term, StringComparison.OrdinalIgnoreCase) || v.SourceText == term)
-                ?? candidates.FirstOrDefault() ?? item.Versions[0];
-        }
+        if (item != null) MusicVersions.SelectedItem = VisibleVersion(item, preferred);
         _musicUpdating = false;
         UpdateMusicDetails();
     }
@@ -383,10 +464,12 @@ public partial class MainWindow
         MusicRelated.ItemsSource = null;
         MusicRelated.Visibility = Visibility.Collapsed;
         MusicDetails.Text = MusicPurpose.Text = MusicRelatedHint.Text = MusicEvent.Text = "";
+        MusicDetails.ToolTip = null;
         MusicFavourite.Content = "☆ Favourite";
         MusicPlays.IsEnabled = false;
         UpdateGateButton();
         UpdatePhaseControls();
+        UpdateReferences(SelectedPick);
         if (SelectedPick is not { } pick || _music == null) return;
         var v = pick.Version;
         MusicEvent.Text = v.Sound.Name;
@@ -414,6 +497,13 @@ public partial class MainWindow
             details += "\nIndividual clip. In-game playback may vary.";
         if (v.ApproximateMix) details += "\nUses cue timing. Custom transition fades or overlaps may differ in game.";
         if (pick.Entry.Location is { } location && !pick.Entry.Title.StartsWith(location)) details += $"\n{location}";
+        if (pick.Entry.Assignments.Length > 0 && (v == pick.Entry.Versions[0] || v.NextSceneEvent != null))
+        {
+            var current = (MusicGrid.SelectedItem as MusicRow)?.Place;
+            var links = pick.Entry.Assignments.OrderByDescending(r => r == current).ThenByDescending(r => r.Scene != null).ToArray();
+            details += "\n" + links[0].Evidence;
+            MusicDetails.ToolTip = new MusicDestination(pick.Entry, links[0]).Evidence;
+        }
         MusicDetails.Text = details;
         MusicCompare.IsEnabled = format != null && v.Parts.Length == 1;
         ShowRelated(pick);
@@ -448,8 +538,7 @@ public partial class MainWindow
             FilterMusic(SelectedMusic?.Key);
             return;
         }
-        var row = MusicGrid.Items.OfType<MusicRow>().FirstOrDefault(r => SameRecording(r.Entry, pick.Entry));
-        if (row != null)
+        foreach (var row in MusicGrid.Items.OfType<MusicRow>().Where(r => SameRecording(r.Entry, pick.Entry)))
             row.Star = _music.Recording(row.Entry).Events.Any(e => e.Versions.Any(Starred)) ? "★" : "";
         MusicFavourite.Content = SelectedVersion is { } selected && Starred(selected) ? "★ Favourited" : "☆ Favourite";
     }

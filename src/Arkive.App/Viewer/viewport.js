@@ -45,8 +45,26 @@ export const studio = { kind: 2, width: 1, height: 1, values: [0, 1, 0, 1, 0, 0]
 // Cubemap alpha is an HDR multiplier. A premultiplied canvas can lose most of the
 // colour precision in dark texels. Read the original PNGs once when WebCodecs is available.
 const cubePixels = new WeakMap();
-export async function prepareCubePixels(texture) {
+export async function prepareCubePixels(texture, probeUrl) {
   const images = texture.images, width = images[0].width;
+  if (probeUrl && width === 128) {
+    try {
+      const response = await fetch(probeUrl);
+      if (!response.ok) throw new Error('Reflection data unavailable');
+      const packed = new Uint8Array(await response.arrayBuffer());
+      // GameEnvironmentCube stores six RGBA levels per face plus 3 x 9 float coefficients.
+      const faceBytes = 21840 * 4, top = width * width * 4;
+      if (packed.length === faceBytes * 6 + 27 * 4) {
+        const pixels = new Uint8Array(top * 6);
+        [0, 1, 4, 5, 2, 3].forEach((face, i) =>
+          pixels.set(packed.subarray(face * faceBytes, face * faceBytes + top), i * top));
+        cubePixels.set(texture, { width, pixels, packed });
+        return;
+      }
+    } catch {
+      // A missing sidecar still leaves the six ordinary faces.
+    }
+  }
   if (!globalThis.ImageDecoder || width > 256 || images.length !== 6 ||
       !images.every(face => face.src && face.width === width && face.height === width)) return;
   const stride = width * 4, bytes = stride * width;
@@ -73,7 +91,7 @@ export function environmentProbe(texture, rotation = 0, brightness = 1, horizon 
   const cube = texture.isCubeTexture;
   const packed = cubePixels.get(texture);
   if (packed) return { kind: 3, width: packed.width, height: packed.width * 6,
-    values: [rotation, brightness, horizon, ...ground], pixels: packed.pixels };
+    values: [rotation, brightness, horizon, ...ground], pixels: packed.pixels, reflection: packed.packed };
   const images = cube ? texture.images : [texture.image];
   const canvas = document.createElement('canvas');
   canvas.width = Math.min(cube ? 256 : 2048, images[0].width);

@@ -10,6 +10,17 @@ internal static class OutfitSwapSmokeTests
 {
     public static IReadOnlyList<SmokeTestCase> Cases { get; } =
     [
+        new("outfit swap checks surviving skin below each sole", TestSoleClearance),
+        new("outfit swap joins unequal ankle loops and preserves UV seams", TestSwapAnkles),
+        new("outfit swap detects fingertip intersections on opposing faces", TestGestureContact),
+        new("outfit swap distinguishes mirrored layers by adjacent triangles", TestFabricEdges),
+        new("outfit swap checks hair strand direction and ambiguity", TestMovingStrands),
+        new("outfit swap avoids replacing the same unnamed material twice", TestRepeatedSlots),
+        new("outfit swap keeps compatible shared glow and separates conflicting animation", TestSwapEffects),
+        new("outfit swap keeps closed boots and preserves each sole independently", TestSwapFeet),
+        new("outfit swap rejects incomplete finger chains and checks wrist boundaries", TestSwapWrists),
+        new("outfit swap restores moving weights only for complete matching cloth", TestSwapMotion),
+        new("outfit swap rejects collapsed or fixed hair chains and distant pivots", TestSwapHair),
         new("names an outfit swap's pieces, parts and skin sections", TestNames),
         new("moves an outfit with the new body's joints, turning limbs to where the new skeleton points them", TestSkeletonFit),
         new("applies the learned body difference only near what it was learned from, and never more than a few centimetres", TestShapeField),
@@ -19,6 +30,176 @@ internal static class OutfitSwapSmokeTests
         new("learns how much brighter and which roughness values the replaced outfit's shaders need", TestCalibration),
         new("keeps an inner avatar piece within its own material slots, its cloth going to a piece with room", TestInnerAvatarSlots),
     ];
+
+    private static void TestSoleClearance()
+    {
+        var mesh = Mesh([("bip001-l-foot", Vector3.Zero, -1)],
+            [(new(0, 0, -1), 0), (new(0, 0.03f, 1), 0), (new(0, 0.002f, 1), 0),
+             (new(0, 0.004f, 1), 0), (new(0, 0.01f, 1), 0), (new(0, -1, 1), 0)],
+            [2, 3, 4], materials: ["mat.pc_wr_f_base_lower_mi"]);
+        var below = OutfitSwapFeet.BelowSole(mesh, mesh.Positions, [1, 1], [true, true]);
+        Assert(Math.Abs(below - 0.028f) < 1e-6f, "each foot is compared to its own sole and hidden vertices are ignored");
+    }
+
+    private static void TestRepeatedSlots()
+    {
+        var available = OutfitSwapPlanner.Replaceable(["None", "none", "mat.pc_wr_f_base_upper_mi", "shirt", "None"]);
+        Assert(available.SequenceEqual(["None", "shirt"]), "the compiler identifies replacements by name");
+    }
+
+    private static void TestSwapAnkles()
+    {
+        var v = new List<(Vector3, int)>();
+        var tri = new List<int>();
+        foreach (var added in new[] { false, true })
+        foreach (var side in new[] { -1, 1 })
+        {
+            var start = v.Count;
+            int n = added ? 7 : 6;
+            for (var i = 0; i < n; i++)
+            {
+                var angle = i * MathF.Tau / n;
+                var origin = new Vector3(MathF.Cos(angle) * 0.023f, 0, 0.1f * side + MathF.Sin(angle) * 0.023f);
+                v.Add((origin + Vector3.UnitY * (added ? 0.050f : 0.040f), added ? 1 : 0));
+                v.Add((origin + Vector3.UnitY * (added ? 0.022f : 0.081f), added ? 1 : 0));
+                int a = start + 2 * i, b = start + 2 * ((i + 1) % n);
+                tri.AddRange(added ? [a, b, b + 1, a, b + 1, a + 1] : [b, a, b + 1, a + 1, b + 1, a]);
+            }
+        }
+        var mesh = Mesh([("bip001-l-calf", Vector3.Zero, -1), ("bip001-l-foot", Vector3.Zero, 0)],
+            v.ToArray(), tri.ToArray(), materials: ["mat.pc_wr_f_base_lower_mi"]);
+        var joined = OutfitSwapSeams.Ankles(mesh, mesh.Positions, 24, 0)
+            ?? throw new InvalidOperationException("Ankle seams did not match.");
+        Assert(joined.VertexCount == v.Count + 2 && joined.Sections[0].Triangles.Length == tri.Count + 6,
+            "one new edge on each side");
+        var pairs = Enumerable.Range(0, joined.VertexCount).GroupBy(i => joined.Positions[i]).Where(g => g.Count() == 2).ToArray();
+        Assert(pairs.Length == 14 && pairs.All(g => joined.Joints[4 * g.First()] == joined.Joints[4 * g.Last()] &&
+            joined.Uv0[g.First()] != joined.Uv0[g.Last()]), "skin meets and bends together, UVs remain separate");
+        var broken = mesh.Positions.ToArray();
+        broken[0].Y += 0.05f;
+        Assert(OutfitSwapSeams.Ankles(mesh, broken, 24, 0) == null, "one incomplete side leaves both feet alone");
+    }
+
+    private static void TestGestureContact()
+    {
+        var centre = new Vector3(0.002f, 0.002f, 0);
+        var z = 0.003f * Vector3.UnitZ;
+        bool Cross(Vector3 offset) => OutfitSwapGestures.Crosses(Vector3.Zero, Vector3.UnitX * 0.01f, Vector3.UnitY * 0.01f,
+            centre + offset + z, centre + offset - z, centre + offset + z + Vector3.UnitY * 0.002f);
+        Assert(Cross(Vector3.Zero) && !Cross(3 * z) && !Cross(0.012f * Vector3.UnitX),
+            "finger contact requires both depth and triangle coverage");
+    }
+
+    private static void TestFabricEdges()
+    {
+        var m = Mesh([("b_skirt_b_02", Vector3.Zero, -1)],
+            [(Vector3.Zero, 0), (Vector3.UnitY, 0), (Vector3.UnitX, 0)]);
+        Assert(OutfitSwapMotion.NeighbourError(m, 0, [(1, 2)], m, 0, [(1, 2)]) == 0 &&
+            !float.IsFinite(OutfitSwapMotion.NeighbourError(m, 0, [(1, 2)], m, 0, [(2, 1)])),
+            "a texture coordinate alone cannot choose between opposite sides");
+    }
+
+    private static void TestMovingStrands()
+    {
+        var hair = Mesh([("bip001-head", Vector3.Zero, -1), ("b_hair01_fl_02", Vector3.Zero, 0),
+            ("b_hair01_fl_03", Vector3.UnitY * 0.02f, 1)], [(Vector3.Zero, 1), (Vector3.UnitY, 2), (Vector3.One, 2)]);
+        var other = Mesh([("bip001-head", Vector3.Zero, -1), ("b_hair02_fl_02", Vector3.Zero, 0),
+            ("b_hair02_fl_03", Vector3.UnitY * 0.02f, 1), ("b_hair03_fl_02", Vector3.Zero, 0),
+            ("b_hair03_fl_03", Vector3.UnitY * 0.02f, 3)], [(Vector3.Zero, 1), (Vector3.UnitY, 2), (Vector3.One, 2)]);
+        var maps = Enumerable.Repeat(new OutfitSwapFitting.BoneMap(Quaternion.Identity, Vector3.Zero, Vector3.Zero), 3).ToArray();
+        var bones = new[] { 0, 1, 1 };
+        bool Try(int count) => OutfitSwapHair.TryMapStrands(hair, other, maps, bones, new HashSet<int> { 1, 2 },
+            other.BoneNames.Skip(1).Take(count).ToHashSet());
+        Assert(!Try(4) && bones[2] == 1 && Try(2) && bones[2] == 2, "only unique, contiguous chains are recovered");
+        other.BonePositions[2] *= -1;
+        Assert(!Try(2), "opposite strand direction refused");
+    }
+
+    private static void TestSwapEffects()
+    {
+        var glow = Material(0, "pc_mg_glow", "pc_mg_d") with
+        {
+            ShaderId = "scroll",
+            Textures = new Dictionary<string, string> { ["texture_emissive"] = "pc_mg_e", ["texture_fx_panning"] = "pc_mg_pan" },
+            Scalars = new Dictionary<string, float> { ["emissive_intensity"] = 3, ["fx_panning_intensity"] = 10 },
+            Vectors = new Dictionary<string, float[]> { ["fx_panningspeed_tiling"] = [1, 0, -1, 0] },
+        };
+        var target = glow with
+        {
+            Textures = new Dictionary<string, string> { ["texture_emissive"] = "pc_ft_e", ["texture_fx_panning"] = "pc_ft_pan" },
+            Scalars = new Dictionary<string, float> { ["emissive_intensity"] = 0, ["fx_panning_intensity"] = 0 },
+        };
+        var scalars = new Dictionary<string, float>();
+        var vectors = new Dictionary<string, float[]>();
+        OutfitSwapEffects.Transfer([glow, glow], target, scalars, vectors, false);
+        Assert(scalars["emissive_intensity"] == 3 && !scalars.ContainsKey("fx_panning_intensity"), "shared glow restored safely");
+        scalars.Clear();
+        OutfitSwapEffects.Transfer([glow, target], target, scalars, vectors, false);
+        Assert(!scalars.ContainsKey("emissive_intensity"), "mixed glow settings stay separate");
+        Assert(OutfitSwapEffects.CanScroll([glow], target, "pc_ft_av_1_dress_sk") &&
+               !OutfitSwapEffects.CanScroll([glow, glow], target, "pc_ft_av_1_dress_sk") &&
+               !OutfitSwapEffects.CanScroll([glow], target, "pc_mg_av_1_dress_sk"), "only an owned single-layer matching effect scrolls");
+        var mesh = Mesh([("root", Vector3.Zero, -1)], [(Vector3.Zero, 0), (Vector3.One, 0), (Vector3.UnitX, 0)]);
+        OutfitSwapPiece plain = new("pc_ft_av_1_dress_sk", mesh, [Material(0, "pc_ft_mi", "pc_ft_d")]);
+        Assert(OutfitSwapEffects.PreferOriginal([new("item", mesh, [glow])], [plain]) &&
+               OutfitSwapEffects.PreferOriginal([new("item", mesh, [target with { Translucent = true }])], [plain]), "auto detects glow and transparency");
+        Assert(!OutfitSwapEffects.PreferOriginal([plain], [plain]) &&
+               OutfitSwapEffects.PreferOriginal([plain], [plain with { ObjectName = "pc_mg_av_1_dress_sk" }]),
+               "auto keeps original materials when the receiving outfit only has shared textures");
+    }
+
+    private static void TestSwapFeet()
+    {
+        var vertices = Enumerable.Range(0, 120).Select(i => (new Vector3(0, i % 2 * 0.003f, i % 2 == 0 ? -0.05f : 0.05f), i % 2)).ToArray();
+        (string, Vector3, int)[] bones = [("bip001-l-foot", Vector3.Zero, -1), ("bip001-r-foot", Vector3.Zero, -1)];
+        var boot = Mesh(bones, vertices);
+        var sandal = Mesh(bones, vertices, sections: [new(0, Enumerable.Range(0, 60).ToArray()), new(1, Enumerable.Range(60, 60).ToArray())],
+            materials: ["mat.pc_wr_base_lower_mi", "mat.pc_wr_shoe_mi"]);
+        var shares = Enumerable.Repeat(1f, vertices.Length).ToArray();
+        Assert(!OutfitSwapFeet.ShouldReplace(boot, shares, 0.1f, OutfitFootMode.Recipient, true, true), "a closed boot is not resized");
+        Assert(OutfitSwapFeet.ShouldReplace(sandal, shares, 0.1f, OutfitFootMode.Automatic, false, true), "exposed feet can be fitted");
+        Vector3[] before = [new(0, 0, -1), new(0, 0, 1)];
+        Vector3[] after = [new(0, -0.011f, -1), new(0, 0.015f, 1), new(0, 0.14f, -1)];
+        OutfitSwapFeet.AlignSoles(before, after, [1, 1], [true, true], 0.1f);
+        Assert(after[0].Y == 0 && after[1].Y == 0 && after[2].Y == 0.14f, "both soles aligned without moving the ankle");
+    }
+
+    private static void TestSwapWrists()
+    {
+        var mesh = Mesh([("bip001-l-hand", Vector3.Zero, -1), ("bip001-r-hand", Vector3.One, -1)],
+            [(Vector3.Zero, 0), (Vector3.UnitX * 0.01f, 0), (Vector3.UnitY * 0.01f, 0)], materials: ["mat.pc_wr_base_upper_mi"]);
+        Assert(!OutfitSwapHands.SupportsHands(mesh, mesh), "incomplete finger skeleton cannot be substituted");
+        Assert(OutfitSwapDetails.WristEdges(mesh, mesh.Positions, new OutfitSwapSkeleton([mesh])) == 3, "open wrist edges reported");
+    }
+
+    private static void TestSwapMotion()
+    {
+        (string, Vector3, int)[] bones = [("bip001-spine", Vector3.Zero, -1), ("b_add_tail_1_01", Vector3.UnitY, 0),
+            ("b_add_tail_1_02", Vector3.UnitY * 2, 1)];
+        var m = Mesh(bones, [(Vector3.Zero, 1), (Vector3.UnitX, 2), (Vector3.UnitY, 2)]);
+        var moving = bones.Skip(1).Select(b => b.Item1).ToHashSet();
+        var motion = new OutfitSwapMotion(moving, moving);
+        var piece = new OutfitSwapPiece("pc_mg_av_103_dress_sk", m, []);
+        Dictionary<int, int> Match(Vector3[] points) => motion.Match(piece, points, m, [0, 1, 1], [(0, new[] { 0, 1, 2 })], []);
+        Assert(Match(m.Positions).Count == 3, "exact cloth anchors restore collapsed joints");
+        Assert(Match([Vector3.Zero, Vector3.UnitX, Vector3.One]).Count == 0, "a distant anchor rejects the entire group");
+    }
+
+    private static void TestSwapHair()
+    {
+        var mesh = Mesh([("bip001-head", Vector3.Zero, -1), ("b_hair_a", Vector3.Zero, 0), ("b_hair_b", Vector3.UnitY, 1)],
+            [(Vector3.Zero, 1), (Vector3.UnitY, 2), (Vector3.One, 2)]);
+        var maps = Enumerable.Repeat(new OutfitSwapFitting.BoneMap(Quaternion.Identity, Vector3.Zero, Vector3.Zero), 3).ToArray();
+        var active = new HashSet<string> { "b_hair_a", "b_hair_b" };
+        bool Valid(int[] links)
+        {
+            try { OutfitSwapHair.Validate(mesh, mesh, maps, links, new HashSet<int> { 1, 2 }, active); return true; }
+            catch (InvalidDataException) { return false; }
+        }
+        Assert(Valid([0, 1, 2]) && !Valid([0, 1, 1]) && !Valid([0, 1, 0]), "distinct active hair links required");
+        maps[2] = new(Quaternion.Identity, Vector3.Zero, Vector3.UnitX * 0.05f);
+        Assert(!Valid([0, 1, 2]), "large pivot offsets rejected");
+    }
 
     private static void TestInnerAvatarSlots()
     {

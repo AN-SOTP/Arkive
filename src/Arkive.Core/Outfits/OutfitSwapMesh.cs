@@ -65,7 +65,7 @@ public sealed class OutfitSwapMesh
     {
         Positions = Positions, Normals = normals, Tangents = tangents, Uv0 = Uv0, Uv1 = Uv1, Colours = Colours, Joints = Joints,
         Weights = Weights, Sections = Sections, Materials = Materials, BoneNames = BoneNames, BonePositions = BonePositions,
-        BoneParents = BoneParents, MaterialReferences = MaterialReferences, OwnPictureSkin = OwnPictureSkin, NativeSkin = NativeSkin,
+        BoneParents = BoneParents, SkinVertices = SkinVertices, MaterialReferences = MaterialReferences, OwnPictureSkin = OwnPictureSkin, NativeSkin = NativeSkin,
     };
 
     public bool HasBodySkeleton => Array.IndexOf(BoneNames, "bip001-pelvis") >= 0;

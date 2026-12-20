@@ -99,11 +99,10 @@ public partial class MainWindow
         if (dialog.ShowDialog() == true && results.SelectedItem is SearchChoice choice) choice.Open();
     }
 
-    private void TechnicalColumns_Click(object sender, RoutedEventArgs e)
+    private void SetTechnicalColumns(bool technical)
     {
-        var technical = TechnicalColumns.IsChecked == true;
         LibraryNameColumn.Header = technical ? "In-game name" : "In-game name / object";
-        LibraryNameColumn.CellTemplate = (DataTemplate)FindResource(technical ? "LibraryTechnicalName" : "LibraryIdentity");
+        LibraryNameColumn.CellTemplate = (DataTemplate)FindResource(technical ? "LibraryTechnicalName" : "LibraryListIdentity");
         LibraryObjectColumn.Visibility = technical ? Visibility.Visible : Visibility.Collapsed;
         LibraryTypeColumn.Header = technical ? "Category" : "Type";
         LibraryTypeColumn.Binding = new System.Windows.Data.Binding(technical ? nameof(LibraryAssetRow.Category) : nameof(LibraryAssetRow.TypeTitle));

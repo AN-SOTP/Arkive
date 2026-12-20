@@ -10,8 +10,12 @@ internal sealed record MusicUse(MusicEntry Entry)
         var name = item.EventName;
         if (item.SongId != null) return "Jukebox";
         if (name.StartsWith("bgm_memories_mbprop_")) return "Music Box";
-        if (name.Contains("skip")) return "Skip";
+        if (name == "bgm_death_05_m05_monsterskill_kazeroth_light_start") return "Mechanic";
         if (name.Contains("_weatherchange_")) return "Weather";
+        if (!item.IsActivity && item.Assignments.Any(r => !r.IsScene)) return "Area music";
+        if (name.Contains("skip") && item.Assignments.Any(r => r.Seconds > 0)) return "Scene transition";
+        if (item.Assignments.Any(r => r.IsScene)) return "Cutscene";
+        if (name.Contains("skip")) return "Skip";
         if (item.SetupOnly) return "Setup";
         if (name.Contains("ready") || name.Contains("standby")) return "Ready";
         if (name.Contains("scene")) return "Cutscene";
@@ -35,14 +39,25 @@ internal sealed record MusicUse(MusicEntry Entry)
 
     public static string Purpose(MusicEntry entry, MusicVersion version)
     {
+        if (entry.EventName == "bgm_astalgiap_ed_04_m01_ready_5thgate" && entry.SetupOnly)
+            return "Original gate 5. The ready music is unresolved. These clips are prepared for the battle.";
+        if (entry.EventName == "bgm_astalgiap_ed_04_m03_battle_5thgate_abrelshud")
+            return "Original gate 5. Skill B changes the level of a second track. Select either layer to hear it separately.";
+        if (entry.EventName is "bgm_astalgiap_ed_04_m08_battle_6thgate_abrelshud" or "bgm_astalgiap_ed_04_m11_scene_skilld")
+            return "Gate 4 was originally gate 6. The fight switches between battle and illusion music. Select either version to hear it separately.";
+        if (entry.EventName == "bgm_astalgiap_ed_01_m20_battle_2ndgate_7p_outside" && version == entry.Versions[0] && !entry.SetupOnly)
+            return "Original gate 2. The outside group fights Prokel’s Spiritual Echo while one player duels Prokel inside.";
         if (entry.SongId != null)
             return $"Jukebox #{entry.SongId} · {version.Label} playback in the Stronghold.";
         string description = Role(entry) switch
         {
             "Music Box" => "Plays when you interact with the Music Box of Memories.",
-            "Skip" => "Used when the cutscene is skipped. The recording itself can be the full track.",
+            "Area music" => "Assigned to a location in the level. Movement and game state can change what plays.",
+            "Mechanic" => "Triggered by a Kazeros action. Add it individually to hear it in a queue.",
+            "Scene transition" => "Scheduled on a scene timeline. This event can also be used when the scene is skipped.",
+            "Skip" => "The event name suggests a skipped scene. The recording can be the full track.",
             "Ready" => "Plays while the group prepares for the encounter.",
-            "Weather" => "Switches the music with the weather during the last Argos phase.",
+            "Weather" => "Previews the playlist whose volume is restored during the Argos weather change. Other layers can keep playing.",
             "Cutscene" => "Music for a scripted scene or transition.",
             "Battle" => "Music associated with the encounter or a battle phase.",
             "Approach" => "Travel or approach music between encounters.",
@@ -50,6 +65,7 @@ internal sealed record MusicUse(MusicEntry Entry)
             "Setup" => "Prepares audio for other events. Individual clips can be auditioned here.",
             _ => $"Music associated with {entry.Album}."
         };
+        if (version.NextSceneEvent != null) return "Timed to the next event on the same scene track. Choose the full cue for standalone playback.";
         if (version.ResumedPlaylist is { } id)
             return $"{description} Resumes playlist {id} in game.";
         if (entry.Versions[0].ResumedPlaylist != null)
@@ -63,12 +79,26 @@ public partial class MainWindow
     private bool SameRecording(MusicEntry a, MusicEntry b) =>
         a.Key == b.Key || _music != null && _music.Recording(a) == _music.Recording(b);
 
+    private MusicEntry VisibleEntry(MusicRow row) =>
+        MusicStars.IsChecked == true && _music != null && !ByLocation
+            ? _music.Recording(row.Entry).Events.FirstOrDefault(e => e.Versions.Any(Starred)) ?? row.Entry
+            : row.Entry;
+
+    private MusicVersion VisibleVersion(MusicEntry entry, string? preferred = null)
+    {
+        var term = MusicSearch.Text.Trim();
+        var candidates = MusicStars.IsChecked == true ? entry.Versions.Where(Starred) : entry.Versions;
+        return (preferred == null ? null : candidates.FirstOrDefault(v => v.Key == preferred))
+            ?? (term.Length == 0 ? null : candidates.FirstOrDefault(v =>
+                v.Sound.Name.Equals(term, StringComparison.OrdinalIgnoreCase) || v.SourceText == term))
+            ?? candidates.FirstOrDefault() ?? entry.Versions[0];
+    }
+
     private MusicPick VisiblePick(MusicRow row, int plays)
     {
-        var entry = row.Entry;
-        if (MusicStars.IsChecked == true && _music != null)
-            entry = _music.Recording(row.Entry).Events.FirstOrDefault(e => e.Versions.Any(Starred)) ?? entry;
-        var version = MusicStars.IsChecked == true ? entry.Versions.FirstOrDefault(Starred) ?? entry.Versions[0] : entry.Versions[0];
+        if (row == MusicGrid.SelectedItem && SelectedPick is { } selected) return selected;
+        var entry = VisibleEntry(row);
+        var version = VisibleVersion(entry);
         return new(entry, version, version.Loops ? plays : 1);
     }
 
@@ -82,7 +112,7 @@ public partial class MainWindow
         int switcher = MusicLayouts?.Visibility == Visibility.Visible ? 80 : 0;
         bool compact = width < (gated ? 980 : 805) + switcher;
         MusicStars.Content = compact ? "★" : "★ Favourites only";
-        MusicGate.Width = width < 920 ? 105 : 138;
+        MusicGate.Width = MusicGate.Items.OfType<GateFilter>().Any(g => g.Denouement || g.Legacy) ? 162 : width < 920 ? 105 : 138;
         MusicSection.Width = width < 880 ? 138 : 166;
         MusicAlbum.Width = Math.Clamp(width - 425 - switcher - MusicSection.Width - (gated ? MusicGate.Width + 8 : 0)
             + (compact ? 90 : 0), 112, 316);

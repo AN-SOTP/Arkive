@@ -7,6 +7,7 @@ using Arkive.Core.Discovery;
 using Arkive.Core.Inspection;
 using Arkive.Core.Meshes;
 using Arkive.Core.Packages;
+using Arkive.Core.Physics;
 using Arkive.Core.Viewer;
 
 namespace Arkive.Core.Outfits;
@@ -33,6 +34,21 @@ public sealed class OutfitSwapPackageLibrary(
     private readonly ConcurrentDictionary<string, Task<OutfitSwapSource?>> _sources = new(StringComparer.OrdinalIgnoreCase);
     private readonly ConcurrentDictionary<string, Task<string?>> _exports = new(StringComparer.OrdinalIgnoreCase);
     private readonly SemaphoreSlim _exportGate = new(Math.Clamp(Environment.ProcessorCount / 2, 1, 4));
+
+    public async Task<IReadOnlySet<string>?> MovingBonesAsync(string code, CancellationToken cancellationToken)
+    {
+        var name = $"pc_{code}_00_physics";
+        // PhysicsAsset exports are indexed as Other in older libraries. Filter the actual class instead.
+        var result = await index.SearchAsync(packagesRoot, name, null, null, PackageIndexSearchScope.ObjectName,
+            null, resultLimit: 50, cancellationToken: cancellationToken).ConfigureAwait(false);
+        var match = result.Matches.FirstOrDefault(m => m.ClassName.Equals("PhysicsAsset", StringComparison.OrdinalIgnoreCase)
+            && m.ObjectName.Equals(name, StringComparison.OrdinalIgnoreCase));
+        if (match is null) return null;
+        var path = cleanPackage is null ? match.SourcePath : await cleanPackage(match.SourcePath, cancellationToken).ConfigureAwait(false);
+        var report = await Task.Run(() => PhysicsAssets.Inspect(path, "", name, null, protectionProvider, cancellationToken),
+            cancellationToken).ConfigureAwait(false);
+        return report.Shapes.Where(s => !s.Fixed).Select(s => s.Bone.ToLowerInvariant()).ToHashSet(StringComparer.Ordinal);
+    }
 
     public async Task<IReadOnlyCollection<string>> FindAsync(string prefix, CancellationToken cancellationToken)
     {

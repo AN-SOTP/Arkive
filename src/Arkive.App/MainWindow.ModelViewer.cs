@@ -23,6 +23,7 @@ public partial class MainWindow
     private void LibraryPreviewButton_Click(object sender, RoutedEventArgs e)
     {
         if (LibraryGrid.SelectedItem is not LibraryAssetRow row) return;
+        RememberLibraryOpen(row);
         if (IsLibrarySoundRow(row)) OpenLibrarySound(row);
         else if (IsParticleRow(row)) OpenLibraryParticleEditor(row);
         else if (CanViewTexture(row.Kind)) _ = OpenTextureViewerAsync(row);
@@ -117,6 +118,7 @@ public partial class MainWindow
                 _modelViewerWindow.Closed += (_, _) => _modelViewerWindow = null;
                 _modelViewerWindow.Show();
             }
+            _modelViewerWindow.LibraryThumbnail = results == LibraryGrid && edits is null ? SaveLibraryStill : null;
             _modelViewerWindow.Activate();
             _ = _modelViewerWindow.ShowObjectAsync(request, edits);
             Log($"Model viewer opened: package={request.PackagePath}, class={request.ClassName}, object={request.ObjectName}, " +

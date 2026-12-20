@@ -27,13 +27,12 @@ internal static class DialogChecks
                 BannerArtworkManager.ApplyPalette(BannerArtworkManager.Artwork.Single(a => a.Id == name), theme);
             }
 
-            void CaptureDialog(Window dialog, string name)
+            void CaptureDialog(Window dialog, string name, bool artwork = false)
             {
                 dialog.UpdateLayout();
                 var frame = (FrameworkElement)dialog.Template.FindName("Frame", dialog);
                 Check(frame.ActualWidth >= 300 && frame.ActualHeight >= 100, $"No surface for {name}");
-                var header = Descendants<DialogHeader>(frame).Single();
-                Check(header.Artwork.Fill is ImageBrush { ImageSource: not null }, $"Missing banner in {name}");
+                CheckHeader(dialog, artwork);
                 if (captures is null) return;
                 Directory.CreateDirectory(captures);
                 var bitmap = new RenderTargetBitmap((int)Math.Ceiling(frame.ActualWidth), (int)Math.Ceiling(frame.ActualHeight),
@@ -131,7 +130,7 @@ internal static class DialogChecks
             }), "Explicit confirmation failed.");
             Theme("Thaemine", "Black");
             Check(!Inspect(() => ModApplyDialogs.Blocked(host, plan with { BlockingProblems = ["Game files changed since the last check."] }),
-                d => CaptureDialog(d, "blocked")), "A blocked plan was confirmed.");
+                d => CaptureDialog(d, "blocked", artwork: true)), "A blocked plan was confirmed.");
             var success = new ArkiveModApplyResult(plan, changes.Select(p =>
                 new ArkiveModPackageOutcome(p.PhysicalPackageName, p.Action, true, "Original package restored.")).ToArray(),
                 0, 0, 0, 2, TimeSpan.FromSeconds(1.3));
@@ -144,7 +143,7 @@ internal static class DialogChecks
             };
             Check(Inspect(() => ModApplyDialogs.Result(host, failure), d =>
             {
-                CaptureDialog(d, "incomplete");
+                CaptureDialog(d, "incomplete", artwork: true);
                 Check(d.Title == "Apply incomplete", "A partial result looked successful.");
                 Click((Button)d.Actions.Children[1]);
             }), "The retry path should request a preview.");
@@ -173,23 +172,22 @@ internal static class DialogChecks
             Theme("Kazeros");
             Check(Inspect(() => ArkiveDialog.Show(host, "Do you want to continue?", "Replace texture", MessageBoxButton.YesNo, MessageBoxImage.Question),
                 d => CaptureDialog(d, "question")) == MessageBoxResult.No, "Closing answered Yes.");
+            Inspect(() => ArkiveDialog.Show(host, "Choose a different file.", "File already exists", image: MessageBoxImage.Warning),
+                d => CaptureDialog(d, "warning"));
+            Inspect(() => ArkiveDialog.Show(host, "Check your mods now?", "Lost Ark was updated", MessageBoxButton.YesNo,
+                MessageBoxImage.Information, showArtwork: true), d => CaptureDialog(d, "update", artwork: true));
+            Inspect(() => ArkiveDialog.Show(host, "Arkive is up to date.", "Application updates", image: MessageBoxImage.Information),
+                d =>
+                {
+                    CaptureDialog(d, "information");
+                    CheckPalettes(d, artwork: false);
+                });
+            Theme("Kazeros");
             var message = new string('x', 5000);
             Inspect(() => ArkiveDialog.Show(host, message, "Long error", MessageBoxButton.OK, MessageBoxImage.Error), d =>
             {
                 Check(d.Scroller.ScrollableHeight > 0 && d.Footer.IsVisible, "Long messages need reachable actions.");
-                foreach (var theme in new[] { "Black", "Light", "Dark" })
-                {
-                    AppearanceManager.Apply(theme, false);
-                    foreach (var banner in BannerArtworkManager.Artwork)
-                    {
-                        BannerArtworkManager.ApplyPalette(banner, theme);
-                        d.UpdateLayout();
-                        var header = Descendants<DialogHeader>(d).Single();
-                        Check(((SolidColorBrush)header.Frame.BorderBrush).Color == banner.Accent, "Header did not follow the selected theme.");
-                        Check(((ImageBrush)header.Artwork.Fill).ImageSource == ((DialogHeader.Banner)d.FindResource("DialogBanner")).Image,
-                            "Dialog artwork is stale.");
-                    }
-                }
+                CheckPalettes(d, artwork: true);
             });
             Theme("Thaemine");
             var reported = 0;
@@ -211,6 +209,36 @@ internal static class DialogChecks
             Console.WriteLine("PASS: Arkive dialogs, ownership, negative close, nested plan review, search, progress, partial results and all banner themes.");
         }
         finally { host.Close(); }
+    }
+
+    private static void CheckPalettes(Window dialog, bool artwork)
+    {
+        foreach (var theme in new[] { "Black", "Light", "Dark" })
+        {
+            AppearanceManager.Apply(theme, false);
+            foreach (var banner in BannerArtworkManager.Artwork)
+            {
+                BannerArtworkManager.ApplyPalette(banner, theme);
+                dialog.UpdateLayout();
+                CheckHeader(dialog, artwork);
+            }
+        }
+    }
+
+    internal static void CheckHeader(Window dialog, bool artwork)
+    {
+        var header = Descendants<DialogHeader>(dialog).Single();
+        var banner = (DialogHeader.Banner)dialog.FindResource("DialogBanner");
+        Check(((SolidColorBrush)header.Frame.BorderBrush).Color == banner.Definition.Accent,
+            "Header did not follow the selected accent.");
+        Check(header.TitleText.Foreground == dialog.FindResource(banner.Definition.LightHeader ? "HeaderTextBrush" : "TextPrimaryBrush"),
+            "Header did not follow the selected theme.");
+        if (artwork)
+            Check(header.Artwork.IsVisible && header.Artwork.Fill is ImageBrush brush && brush.ImageSource == banner.Image,
+                $"Missing or stale artwork in {dialog.Title}.");
+        else
+            Check(header.Artwork.Visibility == Visibility.Collapsed && header.Artwork.Fill is null &&
+                double.IsPositiveInfinity(header.TitleText.MaxWidth), $"Unexpected artwork or reserved space in {dialog.Title}.");
     }
 
     private static IEnumerable<T> Descendants<T>(DependencyObject node) where T : DependencyObject

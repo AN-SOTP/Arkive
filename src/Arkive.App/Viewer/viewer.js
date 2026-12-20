@@ -3,6 +3,7 @@ import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { VertexNormalsHelper } from 'three/addons/helpers/VertexNormalsHelper.js';
 import { VertexTangentsHelper } from 'three/addons/helpers/VertexTangentsHelper.js';
+import { secondaryMotion } from './secondary-motion.js';
 import { createSkillPreview } from './skill-preview.js';
 import { wrapping } from './particle-sim.js';
 import { animateUniforms, applyPreviewLighting } from './uniform-animation.js';
@@ -1434,7 +1435,14 @@ function rememberRestPose() {
   }
 }
 
+let motion = null;
+function resetMotion() {
+  motion?.solver.restore();
+  motion = null;
+}
+
 function restorePose() {
+  resetMotion();
   state.poseRevision = (state.poseRevision ?? 0) + 1;
   for (const [bone, quaternion, position, scale] of animation.rest ?? []) { bone.quaternion.copy(quaternion); bone.position.copy(position); bone.scale.copy(scale); }
   requestRender();
@@ -1462,9 +1470,15 @@ const poseA = new THREE.Quaternion(), poseB = new THREE.Quaternion();
 const poseKey = new THREE.Matrix4(), poseLocal = new THREE.Matrix4(), poseOne = new THREE.Vector3(1, 1, 1), posePosition = new THREE.Vector3();
 const identityMatrix = new THREE.Matrix4();
 
-function poseAt(time) {
+function poseAt(time, playback = false) {
+  if (!playback || motion?.clip !== animation.clip || motion?.root !== state.model) resetMotion();
+  else motion?.solver.restore();
   if (!window.arkiveSkills?.player.playing) state.poseRevision = (state.poseRevision ?? 0) + 1;
   poseClip(animation.clip, time);
+  if (playback && state.model && animation.clip && $('secondaryMotion').checked) {
+    motion ??= { clip: animation.clip, root: state.model, solver: secondaryMotion(state.model, animation.clip) };
+    motion.solver.step(time);
+  }
 }
 
 function poseClip(clip, time) {
@@ -1497,7 +1511,7 @@ function animationTick(now) {
   if (animation.clip && animation.playing) {
     const delta = animation.last ? Math.min(0.1, (now - animation.last) / 1000) : 0;
     animation.time += delta * animation.speed;
-    poseAt(animation.time);
+    poseAt(animation.time, true);
   }
   animation.last = now;
   requestAnimationFrame(animationTick);
@@ -1517,6 +1531,7 @@ async function playAnimation(file) {
     animation.restPose = await (await fetch(animation.restUrl)).json();
     animation.rest = null;
   }
+  resetMotion();
   const clip = parseClip(await (await fetch(animation.base + file)).arrayBuffer(), info);
   rememberRestPose();
   const byName = animationBones();
@@ -1528,6 +1543,7 @@ async function playAnimation(file) {
 }
 
 function resetAnimation() {
+  resetMotion();
   animation.clip = null;
   animation.rest = null;
   animation.time = 0;
@@ -1567,6 +1583,11 @@ $('animationSelect').addEventListener('change', (e) => {
 $('animationPlay').addEventListener('click', () => {
   animation.playing = !animation.playing;
   $('animationPlay').textContent = animation.playing ? 'Pause' : 'Play';
+});
+$('secondaryMotion').addEventListener('change', () => {
+  resetMotion();
+  state.poseRevision = (state.poseRevision ?? 0) + 1;
+  requestRender();
 });
 $('animationSpeed').addEventListener('change', (e) => {
   animation.speed = Number(e.target.value);
@@ -1729,7 +1750,7 @@ function cubeFor(name) {
   return new THREE.CubeTextureLoader().setCrossOrigin('anonymous').loadAsync(entry.faces.map(face => lighting.base + face))
     .then(async texture => {
       texture.colorSpace = THREE.SRGBColorSpace;
-      await prepareCubePixels(texture);
+      await prepareCubePixels(texture, entry.probe && lighting.base + entry.probe);
       lighting.cubes.set(name, texture);
       const colour = cubeColour(texture);
       if (colour) lighting.cubeColours.set(name, colour);

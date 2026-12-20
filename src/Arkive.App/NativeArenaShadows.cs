@@ -15,6 +15,7 @@ public sealed partial class NativeParticleRenderer
         private ID3D11ShaderResourceView? _shadowMap;
         private ID3D11Buffer? _shadowCamera, _shadowParticleCamera;
         private ID3D11SamplerState? _shadowSampler;
+        private ID3D11PixelShader? _shadowMask;
 
         private void DrawShadows(NativeSceneFrame scene, Vector4[] frame, NativeParticleFrame particles,
             ParticleEditorAssets assets, CancellationToken token)
@@ -74,13 +75,13 @@ public sealed partial class NativeParticleRenderer
                 {
                     _staticShadow ??= Keep(device.CreateTexture2D(Format.D32_Float, ShadowSize, ShadowSize, mipLevels: 1, bindFlags: BindFlags.DepthStencil));
                     using var depth = device.CreateDepthStencilView(_staticShadow);
-                    using var mask = device.CreatePixelShader(NativeShaders.Compile(ZoneSource, "ShadowPS"));
+                    _shadowMask ??= Keep(device.CreatePixelShader(NativeShaders.Compile(ZoneSource, "ShadowPS")));
                     context.ClearDepthStencilView(depth, DepthStencilClearFlags.Depth, 1, 0);
                     SetShadowTarget(depth);
                     CullScenery(vp);
                     context.IASetInputLayout(_arenaLayout);
                     context.VSSetShader(_arenaVs);
-                    context.PSSetShader(mask);
+                    context.PSSetShader(_shadowMask);
                     context.PSSetSampler(1, _tile!);
                     DrawBatches(_arenaDraws);
                     context.IASetInputLayout(_groundLayout);

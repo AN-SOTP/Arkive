@@ -6,9 +6,50 @@ using static Program;
 
 internal static class MusicPhaseChecks
 {
-    internal static void CheckAudio()
+    internal static void CheckAudio(string root)
     {
         var sound = new SoundEvent("bgm_phase", "s_bgm_commanderraid", 1, [1, 2, 3]);
+        // Even a single conversion to PCM16 will erase the quiet samples and change these values.
+        float[] waveform = [-0f, 0f, 1e-8f, -1e-8f, .1234567f, -.1234567f, .999999f, -1f];
+        var raw = MemoryMarshal.AsBytes(waveform.AsSpan()).ToArray();
+        var path = Path.Combine(root, "music-float.wav");
+        using (var writer = new BinaryWriter(File.Create(path)))
+        {
+            writer.Write("RIFF"u8);
+            writer.Write(raw.Length + 36);
+            writer.Write("WAVEfmt "u8);
+            writer.Write(16);
+            writer.Write((ushort)3);
+            writer.Write((ushort)2);
+            writer.Write(44100);
+            writer.Write(44100 * 8);
+            writer.Write((ushort)8);
+            writer.Write((ushort)32);
+            writer.Write("data"u8);
+            writer.Write(raw.Length);
+            writer.Write(raw);
+        }
+        var native = new MusicOutput(new MusicTimeline(new("Clip", sound, [new(1)]), [MusicPcm.Load(path, default)], 1));
+        var playback = new byte[raw.Length];
+        Check(!native.Music.ConvertedRate && native.WaveFormat.SampleRate == 44100 && native.WaveFormat.Channels == 2 &&
+            native.WaveFormat.Encoding == NAudio.Wave.WaveFormatEncoding.IeeeFloat && native.WaveFormat.BitsPerSample == 32 &&
+            native.Read(playback, 0, 8) == 8 && native.Read(playback, 8, raw.Length - 8) == raw.Length - 8 &&
+            playback.SequenceEqual(raw), "Native playback changed the decoded floating-point samples");
+        Console.WriteLine("PASS: 32-bit float WAV to native stereo output, byte for byte");
+        var hot = new MusicTimeline(new("Loud cue", sound, [new(1, ExitMs: 1, SegmentMs: 2), new(2)]),
+            [new(1000, 2, [12288, -6144, 24576, 12288]), new(1000, 2, [24576, 12288])], 1);
+        var measured = hot.Peaks(2, default);
+        var safe = new MusicOutput(hot, measured.Max());
+        var scaled = new byte[16];
+        Check(measured.Max() == 1.5 && safe.Read(scaled, 0, scaled.Length) == scaled.Length &&
+            MemoryMarshal.Cast<byte, float>(scaled).SequenceEqual([.25f, -.125f, 1f, .5f]),
+            "Overlapping segments clipped, changed stereo balance, or compressed a quieter passage");
+        safe.Volume = .5;
+        safe.Frame = 0;
+        Check(safe.Read(scaled, 0, scaled.Length) == scaled.Length &&
+            MemoryMarshal.Cast<byte, float>(scaled).SequenceEqual([.1875f, -.09375f, .75f, .375f]),
+            "Playback applied extra attenuation when the requested volume was already safe");
+        Console.WriteLine("PASS: fixed headroom for over-range recordings, stereo balance and volume");
         // A third, skipped segment has its own pre-entry. It must never bleed into the new phase.
         var original = new MusicTimeline(new("Intro", sound,
             [new(1, ExitMs: 3, SegmentMs: 5), new(2, EntryMs: 1, ExitMs: 4)], true),
@@ -20,7 +61,8 @@ internal static class MusicPhaseChecks
             int length = frames * output.WaveFormat.BlockAlign;
             var buffer = new byte[length + 8];
             Check(output.Read(buffer, 4, length) == length, "Output stopped during a transition");
-            return MemoryMarshal.Cast<byte, short>(buffer.AsSpan(4, length)).ToArray();
+            return MemoryMarshal.Cast<byte, float>(buffer.AsSpan(4, length)).ToArray()
+                .Select(s => checked((short)MathF.Round(s * 32768))).ToArray();
         }
 
         for (int split = 1; split < 8; split++)
@@ -45,7 +87,7 @@ internal static class MusicPhaseChecks
             [new(1000, 2, [10, 10, 20, 20, 28000, 14000, 28000, 14000])], 1);
         var last = new MusicOutput(ringing);
         Check(Read(last, 3).Concat(Read(last, 1)).SequenceEqual((short[])[10,10,20,20,28000,14000,28000,14000]) &&
-              last.Read(new byte[4], 0, 4) == 0, "Final cutscene lost or repeated its post-exit tail");
+              last.Read(new byte[8], 0, 8) == 0, "Final cutscene lost or repeated its post-exit tail");
         var loud = new MusicTimeline(new("Next", sound, [new(2, EntryMs: 1, ExitMs: 4)]),
             [new(1000, 2, [0,0,20000,10000,20000,10000,20000,10000])], 1);
         var overlap = new MusicOutput(ringing);

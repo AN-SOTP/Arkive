@@ -5,9 +5,10 @@ namespace Arkive.App;
 
 public partial class MainWindow
 {
-    private sealed record GateFilter(int Gate, bool Hidden = false)
+    private sealed record GateFilter(int Gate, bool Hidden = false, bool Denouement = false, bool Legacy = false)
     {
-        public override string ToString() => Gate == 0 ? "All gates" : Hidden ? "Gate 2 + hidden" : $"Gate {Gate}";
+        public override string ToString() => Gate == 0 ? "All gates" : Legacy ? $"Original gate {Gate}" : Denouement
+            ? Hidden ? "G2 · Hard+" : "G2 · Solo / Normal" : $"Gate {Gate}";
     }
 
     private void ResetGateFilter()
@@ -28,8 +29,9 @@ public partial class MainWindow
                 _activityGroup ??= activity.FirstOrDefault()?.Group;
                 foreach (var gate in activity.Where(e => e.Raid.Gate > 0).GroupBy(e => e.Raid.Gate).OrderBy(g => g.Key))
                 {
-                    options.Add(new(gate.Key));
-                    if (gate.Any(e => e.Raid is { Denouement: true, Section: 5 })) options.Add(new(gate.Key, true));
+                    bool split = gate.Key == 2 && gate.Any(e => e.Raid.Denouement);
+                    options.Add(new(gate.Key, Denouement: split, Legacy: album == RaidMusic.BrelshazaLegacy));
+                    if (split) options.Add(new(gate.Key, true, true));
                 }
             }
             if (!ActivityCollection) MusicStage.SelectedIndex = 0;
@@ -43,19 +45,23 @@ public partial class MainWindow
     }
 
     private bool HiddenRoute(MusicEntry item) => item.Raid is { Denouement: true, Gate: 2 } &&
-        (MusicGate.SelectedItem is GateFilter { Hidden: true } || !RaidMusic.InRoute(item, false));
+        RaidMusic.InRoute(item, true) &&
+        (MusicGate.SelectedItem is GateFilter { Hidden: true } || _searchedHardRoute == true || !RaidMusic.InRoute(item, false));
 
     private void UpdateGateButton()
     {
-        if (SelectedMusic is not { Raid.Gate: > 0 } entry || !ActivityCollection)
+        if (SelectedMusic is not { Raid.Gate: > 0 } entry || !(ActivityCollection || _searchingGate))
         {
             MusicQueueGate.Visibility = Visibility.Collapsed;
             return;
         }
         MusicQueueGate.Visibility = Visibility.Visible;
-        MusicQueueGate.Content = HiddenRoute(entry) ? "+ Queue hidden route" : $"+ Queue gate {entry.Raid.Gate}";
-        MusicQueueGate.ToolTip = $"Append the full gate from {entry.Album} in estimated order, ignoring search and stage filters. " +
-            "Omits skips, setup events and repeated cues. Uses Loop plays and turns off shuffle and single-track repeat.";
+        MusicQueueGate.Content = entry.Raid.LegacyBrelshaza ? $"+ Queue legacy G{entry.Raid.Gate}" :
+            entry.Raid is { Denouement: true, Gate: 2 }
+            ? HiddenRoute(entry) ? "+ Queue G2 · Hard+" : "+ Queue G2 · Solo / Normal" : $"+ Queue gate {entry.Raid.Gate}";
+        MusicQueueGate.ToolTip = $"Append the gate listening arrangement from {entry.Album}, ignoring search and stage filters. " +
+            (entry.Raid is { Denouement: true, Gate: 2 } ? "Solo / Normal ends at 2-1. Hard+ continues through 2-2 and 2-3. " : "") +
+            "Uses Loop plays and turns off shuffle and single-track repeat.";
     }
 
     private void MusicQueueGate_Click(object sender, RoutedEventArgs e)
@@ -69,20 +75,24 @@ public partial class MainWindow
             return;
         }
         var plays = MusicPlays.SelectedItem is int times ? times : 1;
+        BeforeQueueEdit();
         int first = _queue.Count;
-        foreach (var item in gate)
+        for (int i = 0; i < gate.Count; i++)
         {
-            var version = item.Versions[0];
+            var item = gate[i];
+            var version = RaidMusic.QueueVersion(item, i + 1 < gate.Count ? gate[i + 1] : null);
             _queue.Add(new(item, version, version.Loops ? plays : 1));
         }
         MusicJoin.IsChecked = true;
         MusicShuffle.IsChecked = false;
         if (MusicRepeat.SelectedIndex is 1 or 3) MusicRepeat.SelectedIndex = 0;
         SaveMusicQueue();
+        ShowQueue(true);
         MusicQueue.SelectedIndex = first;
         MusicQueue.ScrollIntoView(_queue[first]);
         MusicPlayQueue.BringIntoView();
-        MusicCount.Text = $"Added {gate.Count} cues for gate {selected.Raid.Gate}{(hidden ? " including the hidden route" : "")}. " +
+        var route = selected.Raid is { Denouement: true, Gate: 2 } ? hidden ? " (Hard+)" : " (Solo / Normal)" : "";
+        MusicCount.Text = $"Added {gate.Count} cues for gate {selected.Raid.Gate}{route}. " +
             (first == 0 ? "Choose Play queue to start." : "Double-click the selected queue entry to start this gate.");
     }
 
@@ -101,12 +111,10 @@ public partial class MainWindow
     private void TryJoinNextCue(MusicTimeline music, int frame)
     {
         if (!RaidPlaying || PhasePending || _a >= 0 || _seeking || MusicJoin.IsChecked != true ||
-            _queueIndex < 0 || _order.Count < 2 || MusicRepeat.SelectedIndex is 1 or 3 ||
+            (_queueIndex < 0 && !_resumeQueueAt.HasValue) || _order.Count < 1 || MusicRepeat.SelectedIndex is 1 or 3 ||
             frame >= music.Frames || music.Frames - frame > 20 * music.Rate) return;
-        int next = _queueIndex + 1;
-        if (next == _order.Count && MusicRepeat.SelectedIndex != 2) return;
-        var pick = _order[next % _order.Count];
-        if (!pick.Entry.IsActivity || ReferenceEquals(pick, _attemptedNext)) return;
+        var pick = QueueStep(1, false);
+        if (pick == null || pick == _playing || !pick.Entry.IsActivity || pick == _attemptedNext) return;
         _attemptedNext = pick;
         _ = PreparePhaseAsync(pick, false, fromQueue: true);
     }

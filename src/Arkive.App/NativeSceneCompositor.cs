@@ -51,24 +51,34 @@ internal sealed class NativeSceneCompositor(ID3D11Device device, ID3D11DeviceCon
             float3 inner = .5*(display(uv-stepUV/6)+display(uv+stepUV/6));
             float3 outer = .5*inner + .25*(display(uv-stepUV*.5)+display(uv+stepUV*.5));
             float y = luma(outer);
-            return float4(y < low || y > high ? inner : outer,center.a);
+            float3 edge = y < low || y > high ? inner : outer;
+            // An isolated highlight, hair tip or tiny gap has no diagonal gradient. Smooth
+            // it with axial neighbours only when the centre lies outside all four corners.
+            float outside = max(m-max(max(a,b),max(c,e)),min(min(a,b),min(c,e))-m);
+            if (outside > .15*(high-low)) {
+                float3 crossMean = .25*(display(uv+float2(d.x,0))+display(uv-float2(d.x,0))+
+                                        display(uv+float2(0,d.y))+display(uv-float2(0,d.y)));
+                edge = lerp(edge,crossMean,.35*saturate(outside/(high-low)));
+            }
+            return float4(edge,center.a);
         }
         float3 light(float2 uv) { return min(65504, max(0, source.SampleLevel(linearClamp, uv, 0).rgb)); }
         float peak(float3 c) { return max(c.r, max(c.g, c.b)); }
-        float3 background(uint2 pixel, float coverage, float2 extent) {
+        float4 background(uint2 pixel, float coverage, float2 extent) {
             float4 distortion = offsets.Load(int3(pixel,0));
             float2 uv = (pixel+.5+(distortion.xy-distortion.zw)*255)/extent;
             uint w,h;
             transmission.GetDimensions(w,h);
             float3 filter = w > 0 ? transmission.Load(int3(pixel,0)).rgb : 1;
-            return scene.SampleLevel(linearClamp,uv,0).rgb * filter * (1-saturate(coverage));
+            float4 behind = scene.SampleLevel(linearClamp,uv,0);
+            return float4(behind.rgb * filter * (1-saturate(coverage)), behind.a);
         }
         float3 extractGlow(uint2 pixel, float2 extent, bool studio) {
             float4 fx = source.Load(int3(pixel,0));
             float3 c = fx.rgb;
             float threshold = 1;
             if (studio || highlights.w > 0) {
-                c += background(pixel,fx.a,extent);
+                c += background(pixel,fx.a,extent).rgb;
                 if (!studio) threshold = tone.x;
             }
             if (adjustments.w > 0) c *= adjustments.x;
@@ -128,7 +138,8 @@ internal sealed class NativeSceneCompositor(ID3D11Device device, ID3D11DeviceCon
             glow = lerp(glow,.16*c0+.24*e,saturate((shift-2)*.5));
             uint width, height;
             scene.GetDimensions(width,height);
-            float3 behind = background(uint2(p.pos.xy),fx.a,float2(width,height));
+            float4 back = background(uint2(p.pos.xy),fx.a,float2(width,height));
+            float3 behind = back.rgb;
             if (highlights.w > 0) {
                 float3 surface = max(0,behind+fx.rgb);
                 float luminance = dot(surface,float3(.2126,.7152,.0722));
@@ -152,7 +163,8 @@ internal sealed class NativeSceneCompositor(ID3D11Device device, ID3D11DeviceCon
             float m = peak(c);
             float mapped = m <= .55 ? m : 1 - .2025 / (m - .1);
             float3 combined = max(0,behind)+c*(mapped/max(.0001,m));
-            float alpha = saturate(scene.Load(int3(p.pos.xy,0)).a);
+            // A distorted silhouette needs coverage from the same UV as its colour.
+            float alpha = saturate(back.a);
             alpha = max(alpha + (1-alpha)*saturate(fx.a),saturate(peak(c)));
             combined /= max(alpha,.0001);
             if (adjustments.w > 0) {
@@ -284,7 +296,7 @@ internal sealed class NativeSceneCompositor(ID3D11Device device, ID3D11DeviceCon
     public double Draw(ID3D11Texture2D target, ID3D11ShaderResourceView scene, uint width, uint height, Span<byte> output,
         ID3D11ShaderResourceView? offsets, ID3D11Buffer? grade, ID3D11ShaderResourceView? lut,
         ID3D11ShaderResourceView? transmission, float kernel, int slot, bool smooth, bool studio, bool resolve2x = false,
-        ID3D11Buffer? adjustments = null)
+        ID3D11Buffer? adjustments = null, bool enableBloom = true)
     {
         Prepare(width, height, resolve2x);
         using var effects = device.CreateShaderResourceView(target);
@@ -309,33 +321,40 @@ internal sealed class NativeSceneCompositor(ID3D11Device device, ID3D11DeviceCon
             }
             if (shader == _combine)
             {
-                context.PSSetShaderResource(1, _views[0]);
-                context.PSSetShaderResource(2, _views[3]);
-                context.PSSetShaderResource(6, _views[5]);
-                if (kernel > 32) context.PSSetShaderResource(8, _views[7]);
-                if (kernel > 64) context.PSSetShaderResource(9, _views[9]);
+                if (enableBloom)
+                {
+                    context.PSSetShaderResource(1, _views[0]);
+                    context.PSSetShaderResource(2, _views[3]);
+                    context.PSSetShaderResource(6, _views[5]);
+                    if (kernel > 32) context.PSSetShaderResource(8, _views[7]);
+                    if (kernel > 64) context.PSSetShaderResource(9, _views[9]);
+                }
                 if (lut != null) context.PSSetShaderResource(5, lut);
             }
             context.Draw(3, 0);
             context.PSUnsetShaderResources(0, 10);
         }
-        Pass(effects, studio ? _studioBright : _bright, 0);
-        Pass(_views[0], _horizontal, 1);
-        Pass(_views[1], _vertical, 0);
-        Pass(_views[0], _horizontal, 2);
-        Pass(_views[2], _vertical, 3);
-        Pass(_views[3], _horizontal, 4);
-        Pass(_views[4], _vertical, 5);
-        if (kernel > 32)
+        if (enableBloom)
         {
-            Pass(_views[5], _horizontal, 6);
-            Pass(_views[6], _vertical, 7);
+            Pass(effects, studio ? _studioBright : _bright, 0);
+            Pass(_views[0], _horizontal, 1);
+            Pass(_views[1], _vertical, 0);
+            Pass(_views[0], _horizontal, 2);
+            Pass(_views[2], _vertical, 3);
+            Pass(_views[3], _horizontal, 4);
+            Pass(_views[4], _vertical, 5);
+            if (kernel > 32)
+            {
+                Pass(_views[5], _horizontal, 6);
+                Pass(_views[6], _vertical, 7);
+            }
+            if (kernel > 64)
+            {
+                Pass(_views[7], _horizontal, 8);
+                Pass(_views[8], _vertical, 9);
+            }
         }
-        if (kernel > 64)
-        {
-            Pass(_views[7], _horizontal, 8);
-            Pass(_views[8], _vertical, 9);
-        }
+        else context.PSUnsetShaderResources(0, 10);
         Pass(effects, _combine, -1);
         if (smooth) Pass(_resolved!, resolve2x ? _resolve2x : _smooth, -1);
         context.ClearState();

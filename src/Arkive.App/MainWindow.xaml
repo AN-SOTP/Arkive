@@ -185,6 +185,104 @@
                 </DataTrigger>
             </DataTemplate.Triggers>
         </DataTemplate>
+        <Geometry x:Key="Library.List">M2 4h2M2 12h2M2 20h2M7 4h15M7 12h15M7 20h15</Geometry>
+        <Geometry x:Key="Library.Table">M2 3h20v18H2zM2 9h20M2 15h20M10 9v12</Geometry>
+        <Geometry x:Key="Library.Pane">M2 3h20v18H2zM14 3v18</Geometry>
+        <Geometry x:Key="Library.Expand">M2 9V2h7M15 2h7v7M22 15v7h-7M9 22H2v-7</Geometry>
+        <DrawingBrush x:Key="Library.Checker" TileMode="Tile" Viewport="0,0,16,16" ViewportUnits="Absolute">
+            <DrawingBrush.Drawing>
+                <DrawingGroup>
+                    <GeometryDrawing Brush="#202127" Geometry="M0 0H16V16H0Z"/>
+                    <GeometryDrawing Brush="#292A31" Geometry="M0 0H8V8H0ZM8 8H16V16H8Z"/>
+                </DrawingGroup>
+            </DrawingBrush.Drawing>
+        </DrawingBrush>
+        <Style x:Key="LibraryArt" TargetType="ContentControl">
+            <Setter Property="Focusable" Value="False"/>
+            <Setter Property="IsHitTestVisible" Value="False"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="ContentControl">
+                        <Grid x:Name="Backdrop" ClipToBounds="True">
+                            <Grid.Background>
+                                <RadialGradientBrush RadiusX=".8" RadiusY=".8">
+                                    <GradientStop Color="#303448"/>
+                                    <GradientStop Color="#1A1B21" Offset="1"/>
+                                </RadialGradientBrush>
+                            </Grid.Background>
+                            <Viewbox x:Name="Symbol" Visibility="Collapsed" MaxHeight="38" MaxWidth="38" Margin="6">
+                                <Path Stroke="{DynamicResource TextSecondaryBrush}" StrokeThickness="1.6" Data="{Binding Glyph}"/>
+                            </Viewbox>
+                            <Image x:Name="Art" Source="{Binding Content.Image, RelativeSource={RelativeSource TemplatedParent}}"
+                                   RenderOptions.BitmapScalingMode="HighQuality" Stretch="Uniform"/>
+                        </Grid>
+                        <ControlTemplate.Triggers>
+                            <Trigger SourceName="Art" Property="Source" Value="{x:Null}">
+                                <Setter TargetName="Symbol" Property="Visibility" Value="Visible"/>
+                            </Trigger>
+                            <DataTrigger Binding="{Binding Content.Source, RelativeSource={RelativeSource Self}}" Value="Texture">
+                                <Setter TargetName="Backdrop" Property="Background" Value="{StaticResource Library.Checker}"/>
+                            </DataTrigger>
+                            <DataTrigger Binding="{Binding Content.Source, RelativeSource={RelativeSource Self}}" Value="Cached render">
+                                <Setter TargetName="Backdrop" Property="Background" Value="#262629"/>
+                            </DataTrigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+            <EventSetter Event="Loaded" Handler="LibraryImage_Loaded"/>
+            <EventSetter Event="Unloaded" Handler="LibraryImage_Unloaded"/>
+        </Style>
+        <DataTemplate x:Key="LibraryListIdentity">
+            <DockPanel Margin="14,0,4,0" VerticalAlignment="Center" ToolTip="{Binding Title}">
+                <ContentControl Style="{StaticResource LibraryArt}" Width="31" Height="31" Margin="0,0,9,0" DataContextChanged="LibraryImage_Changed"/>
+                <StackPanel VerticalAlignment="Center">
+                    <TextBlock Text="{Binding Title}" Style="{StaticResource AssetName}" LineHeight="16" LineStackingStrategy="BlockLineHeight"/>
+                    <TextBlock Text="{Binding Subtitle}" Style="{StaticResource CellDetail}" FontSize="11" LineHeight="13" LineStackingStrategy="BlockLineHeight"/>
+                </StackPanel>
+            </DockPanel>
+        </DataTemplate>
+        <Style x:Key="LibraryTag" TargetType="TextBlock">
+            <Setter Property="Background" Value="#DB101016"/>
+            <Setter Property="Foreground" Value="#EFEFF8"/>
+            <Setter Property="FontSize" Value="11"/>
+            <Setter Property="Padding" Value="8,3"/>
+            <Setter Property="Margin" Value="7"/>
+            <Setter Property="HorizontalAlignment" Value="Left"/>
+            <Setter Property="VerticalAlignment" Value="Top"/>
+        </Style>
+        <Style x:Key="LibraryTile" TargetType="ListBoxItem">
+            <Setter Property="Margin" Value="0,0,10,10"/>
+            <Setter Property="Background" Value="{DynamicResource SurfaceBrush}"/>
+            <Setter Property="BorderBrush" Value="{DynamicResource BorderBrush}"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="ListBoxItem">
+                        <Grid>
+                            <Border Background="{TemplateBinding Background}" Padding="1">
+                                <ContentPresenter/>
+                            </Border>
+                            <Border x:Name="Frame" IsHitTestVisible="False" BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="1"/>
+                            <Border x:Name="Picked" Visibility="Collapsed" HorizontalAlignment="Left" VerticalAlignment="Top"
+                                    Background="{DynamicResource AccentBrush}" Width="22" Height="22">
+                                <Path Style="{StaticResource LineIcon}" Data="{StaticResource Icon.check}" Stroke="{DynamicResource AccentTextBrush}" Width="13" Height="13"/>
+                            </Border>
+                        </Grid>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter Property="BorderBrush" Value="{DynamicResource TextSecondaryBrush}"/>
+                            </Trigger>
+                            <Trigger Property="IsSelected" Value="True">
+                                <Setter Property="Background" Value="{DynamicResource SelectionBrush}"/>
+                                <Setter Property="BorderBrush" Value="{DynamicResource AccentBrush}"/>
+                                <Setter TargetName="Frame" Property="BorderThickness" Value="2"/>
+                                <Setter TargetName="Picked" Property="Visibility" Value="Visible"/>
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
         <DataTemplate x:Key="LibraryTechnicalName">
             <TextBlock Text="{Binding InGameNames}" Style="{StaticResource CellDetail}" Margin="14,0,0,0"/>
         </DataTemplate>
@@ -390,9 +488,13 @@
                     </DockPanel>
                 </Grid>
                 <StackPanel Grid.Column="3" Orientation="Horizontal" VerticalAlignment="Center">
-                    <Button Content="A" Click="MusicA_Click" ToolTip="Mark repeat start at the playhead"/>
-                    <Button Content="B" Click="MusicB_Click" ToolTip="Loop from A to this point"/>
-                    <Button Content="×" Click="MusicResetAB_Click" ToolTip="Clear A–B loop"/>
+                    <Button Content="A" Padding="8,4" Margin="0,0,4,0" Click="MusicA_Click" ToolTip="Mark repeat start at the playhead"/>
+                    <Button Content="B" Padding="8,4" Margin="0,0,4,0" Click="MusicB_Click" ToolTip="Loop from A to this point"/>
+                    <Button Content="×" Padding="8,4" Margin="0,0,6,0" Click="MusicResetAB_Click" ToolTip="Clear A–B loop"/>
+                    <Button x:Name="PlayerQueue" Visibility="Collapsed" Style="{StaticResource PlayerControl}" Width="32" Margin="0,0,6,0"
+                            Click="PlayerQueue_Click" AutomationProperties.Name="Show music queue">
+                        <Path Style="{StaticResource PlayerSymbol}" Data="M0 1H19V3H0Z M0 8H11V10H0Z M0 15H11V17H0Z M14 7L21 12L14 17Z"/>
+                    </Button>
                     <ToggleButton x:Name="MusicShuffle" Content="Shuffle" Style="{StaticResource FilterToggleButtonStyle}" Click="MusicShuffle_Click"/>
                     <ComboBox x:Name="MusicRepeat" SelectedIndex="0" Width="102" SelectionChanged="MusicRepeat_Changed" AutomationProperties.Name="Repeat">
                         <ComboBoxItem Content="Repeat off"/><ComboBoxItem Content="One"/><ComboBoxItem Content="Queue"/><ComboBoxItem Content="Loop part"/>
@@ -596,6 +698,10 @@
                             </Button.ContextMenu>
                             </Button>
                 </StackPanel>
+                <Button x:Name="LibraryRailButton" Visibility="Collapsed" Style="{StaticResource IconAction}" Width="42" ToolTip="Toggle navigation"
+                        AutomationProperties.Name="Toggle navigation" Click="LibraryRail_Click">
+                    <Path Style="{StaticResource LineIcon}" Data="M2 5H22 M2 12H22 M2 19H22"/>
+                </Button>
                 <StackPanel x:Name="WorkspaceTabs" Orientation="Horizontal" />
             </DockPanel>
         </Border>
@@ -733,16 +839,17 @@
                     </DockPanel>
                 </TabItem>
                 <TabItem x:Name="LibraryTab" Header="Asset Library">
-                        <Grid>
+                        <Grid x:Name="LibraryWorkspace" SizeChanged="LibraryWorkspace_SizeChanged">
+                            <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition/></Grid.RowDefinitions>
                             <Grid.ColumnDefinitions>
                                 <ColumnDefinition Width="*" MinWidth="300"/>
                                 <ColumnDefinition Width="7"/>
                                 <ColumnDefinition Width="0.405*" MinWidth="264"/>
                             </Grid.ColumnDefinitions>
-                            <GridSplitter Grid.Column="1" Width="7" HorizontalAlignment="Center" ResizeDirection="Columns" ResizeBehavior="PreviousAndNext" Style="{StaticResource InspectorDivider}"/>
-                            <ScrollViewer Grid.Column="2" Background="{DynamicResource SurfaceBrush}" VerticalScrollBarVisibility="Auto">
-                                <StackPanel Margin="18,20,21,20">
-                                    <DockPanel Margin="0,0,0,10">
+                            <GridSplitter x:Name="LibrarySplit" Grid.RowSpan="2" Grid.Column="1" Width="7" HorizontalAlignment="Center" ResizeDirection="Columns" ResizeBehavior="PreviousAndNext" Style="{StaticResource InspectorDivider}"/>
+                            <ScrollViewer x:Name="LibraryInspector" Grid.Column="2" Grid.RowSpan="2" SizeChanged="LibraryInspector_SizeChanged" Background="{DynamicResource SurfaceBrush}" VerticalScrollBarVisibility="Auto">
+                                <StackPanel x:Name="LibraryInspectorStack" Margin="16,14,20,10">
+                                    <DockPanel x:Name="LibraryHeading" Margin="0,0,0,4">
                                         <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
                                             <Button x:Name="LibraryBrowsePackageButton" Style="{StaticResource IconAction}" AutomationProperties.Name="Browse UPK"
                                                     ToolTip="Browse package in UModel" IsEnabled="False" Click="LibraryBrowsePackageButton_Click">
@@ -756,96 +863,188 @@
                                                     ToolTip="Copy package, class, object and export index" IsEnabled="False" Click="LibraryCopyIdentityButton_Click">
                                                 <Path Style="{StaticResource LineIcon}" Data="{StaticResource Icon.copy}"/>
                                             </Button>
+                                            <Button Style="{StaticResource IconAction}" ToolTip="Close inspector" AutomationProperties.Name="Close inspector" Click="CloseLibraryInspector_Click">
+                                                <Path Style="{StaticResource LineIcon}" Data="{StaticResource Icon.x}"/>
+                                            </Button>
                                         </StackPanel>
                                         <TextBlock Text="SELECTED ASSET" Style="{StaticResource SectionLabel}" Margin="0" VerticalAlignment="Center"/>
                                     </DockPanel>
                                     <StackPanel DataContext="{Binding SelectedItem, ElementName=LibraryGrid}">
-                                        <TextBlock Text="{Binding ObjectName, FallbackValue='Select a result'}" FontSize="16" FontWeight="SemiBold" TextWrapping="Wrap" />
-                                        <DockPanel Margin="0,12,0,4">
-                                            <TextBlock Text="In-game name" Width="95" Foreground="{DynamicResource TextSecondaryBrush}"/>
-                                            <TextBlock Text="{Binding InGameNames}" TextWrapping="Wrap" TextAlignment="Right"/>
-                                        </DockPanel>
-                                        <DockPanel Margin="0,4">
-                                            <TextBlock Text="Package" Width="85" Foreground="{DynamicResource TextSecondaryBrush}"/>
-                                            <TextBlock Text="{Binding PackageAlias}" TextWrapping="Wrap" TextAlignment="Right"/>
-                                        </DockPanel>
-                                        <DockPanel Margin="0,4">
-                                            <TextBlock Text="Physical file" Width="85" Foreground="{DynamicResource TextSecondaryBrush}"/>
-                                            <TextBlock Text="{Binding PhysicalPackageName}" TextWrapping="Wrap" TextAlignment="Right"/>
-                                        </DockPanel>
-                                        <DockPanel Margin="0,4">
-                                            <TextBlock Text="UE class" Width="85" Foreground="{DynamicResource TextSecondaryBrush}"/>
-                                            <TextBlock Text="{Binding ClassName}" TextWrapping="Wrap" TextAlignment="Right"/>
-                                        </DockPanel>
-                                        <DockPanel Margin="0,4">
-                                            <TextBlock Text="Link" Width="85" Foreground="{DynamicResource TextSecondaryBrush}"/>
-                                            <TextBlock Text="{Binding LinkEvidence}" TextWrapping="Wrap" TextAlignment="Right"/>
-                                        </DockPanel>
-                                        <DockPanel Margin="0,4">
-                                            <TextBlock Text="Why matched" Width="85" Foreground="{DynamicResource TextSecondaryBrush}"/>
-                                            <TextBlock Text="{Binding MatchReason}" TextWrapping="Wrap" TextAlignment="Right"/>
-                                        </DockPanel>
-                                        <DockPanel Margin="0,4">
-                                            <TextBlock Text="Size" Width="85" Foreground="{DynamicResource TextSecondaryBrush}"/>
-                                            <TextBlock Text="{Binding DisplaySize}" ToolTip="{Binding Size, StringFormat='{}{0} bytes'}" TextWrapping="Wrap" TextAlignment="Right"/>
-                                        </DockPanel>
-                                    </StackPanel>
-                                    <UniformGrid Columns="2" Margin="0,15,-6,0">
-                                <Button x:Name="LibraryPreviewButton" Padding="4,6" Margin="0,0,6,6" Tag="{StaticResource Icon.play}" ContentTemplate="{StaticResource IconCaption}"
-                                        Content="Preview"
-                                        IsEnabled="False"
-                                        Click="LibraryPreviewButton_Click"
-                                        ToolTip="Open the selected mesh in Arkive's Asset Viewer (every LOD, game colours, materials, textures and UModel's object properties), or the selected texture in the Texture Viewer with the parts the game's interface names on it. You can also double-click a mesh result." />
-                                <Button x:Name="LibraryInspectButton" Padding="4,6" Margin="0,0,6,6" Tag="{StaticResource Icon.Explore}" ContentTemplate="{StaticResource IconCaption}"
-                                        Content="UModel"
-                                        IsEnabled="False"
-                                        Click="LibraryInspectButton_Click"
-                                        ToolTip="Ask UModel to open the selected indexed object. You can also double-click a result; UModel will decide whether that object type can be displayed." />
-                                    <Button x:Name="ExportLibraryAsset" Padding="4,6" Margin="0,0,6,6" Tag="{StaticResource Icon.down}" ContentTemplate="{StaticResource IconCaption}"
-                                            Content="Export" IsEnabled="{Binding IsEnabled, ElementName=LibraryExportButton, FallbackValue=False}" Click="LibraryExportButton_Click"/>
-                                    <Button x:Name="AssetActionsButton" Padding="4,6" Margin="0,0,6,6" Tag="{StaticResource Icon.dots}" ContentTemplate="{StaticResource IconCaption}" IsEnabled="False" Content="More actions" Click="AssetActions_Click"/>
-                                    </UniformGrid>
-                                    <Border Margin="0,16,0,0" BorderThickness="0,1,0,0" Padding="0,14,0,0" BorderBrush="{DynamicResource BorderBrush}">
-                                        <StackPanel>
-                                            <TextBlock Text="Add to project" FontWeight="SemiBold" Margin="0,0,0,7"/>
+                                        <TextBlock x:Name="LibraryInspectorName" Text="Select a result" FontWeight="SemiBold" FontSize="16" TextTrimming="CharacterEllipsis" ToolTip="{Binding Title}"/>
+                                        <TextBlock x:Name="LibraryInspectorDetail" Style="{StaticResource CellDetail}" Margin="0,3,0,10"/>
+                                        <Border x:Name="LibraryPreviewFrame" BorderThickness="1" BorderBrush="{DynamicResource BorderBrush}" Visibility="Collapsed">
                                             <Grid>
-                                                <ComboBox x:Name="LibraryProject" Margin="0" AutomationProperties.Name="Working mod"
-                                                          DisplayMemberPath="DisplayName" ItemsSource="{Binding ItemsSource, ElementName=AuthoringModComboBox}"
-                                                          IsEnabled="{Binding IsEnabled, ElementName=AuthoringModComboBox}"
-                                                          SelectedItem="{Binding SelectedItem, ElementName=AuthoringModComboBox, Mode=TwoWay}"/>
-                                                <TextBlock IsHitTestVisible="False" Text="Choose a mod" Margin="10,0,30,0" VerticalAlignment="Center">
-                                                    <TextBlock.Style>
-                                                        <Style TargetType="TextBlock" BasedOn="{StaticResource CellDetail}">
-                                                            <Setter Property="Visibility" Value="Collapsed"/>
-                                                            <Style.Triggers>
-                                                                <DataTrigger Binding="{Binding SelectedItem, ElementName=LibraryProject}" Value="{x:Null}">
-                                                                    <Setter Property="Visibility" Value="Visible"/>
-                                                                </DataTrigger>
-                                                            </Style.Triggers>
-                                                        </Style>
-                                                    </TextBlock.Style>
-                                                </TextBlock>
+                                                <ContentControl x:Name="LibraryInspectorImage" Style="{StaticResource LibraryArt}" DataContextChanged="LibraryImage_Changed"/>
+                                                <TextBlock x:Name="LibraryPictureLabel" Style="{StaticResource LibraryTag}" ToolTip="{Binding Content.Reason, ElementName=LibraryInspectorImage}"
+                                                           Text="{Binding Content.Source, ElementName=LibraryInspectorImage, TargetNullValue='Loading preview…', FallbackValue='Loading preview…'}"/>
+                                                <Button VerticalAlignment="Top" HorizontalAlignment="Right" Margin="7" Padding="6" Background="#DB101016"
+                                                        ToolTip="Enlarge this still" AutomationProperties.Name="Enlarge this still" Click="EnlargeLibrary_Click" x:Name="LibraryEnlarge" Visibility="Collapsed">
+                                                    <Path Data="{StaticResource Library.Expand}" Style="{StaticResource LineIcon}" Width="13" Height="13"/>
+                                                </Button>
                                             </Grid>
-                                            <Button x:Name="LibraryAddAsset" Style="{StaticResource PrimaryButtonStyle}" Tag="{StaticResource Icon.plus}"
-                                                    ContentTemplate="{StaticResource IconCaption}" Content="Add asset only" Click="LibraryAddAsset_Click" IsEnabled="False" Margin="0,10,0,0"/>
-                                            <Button x:Name="LibraryAddKit" Tag="{StaticResource Icon.Mods}" ContentTemplate="{StaticResource IconCaption}"
-                                                    Content="Add mesh + linked assets" Click="LibraryAddAsset_Click" IsEnabled="False" Margin="0,8,0,0"
-                                                    ToolTip="Prepare the skeletal mesh, textures and materials. Linked assets start unchecked."/>
+                                        </Border>
+                                    </StackPanel>
+                                    <Border x:Name="LibraryNoPreview" Padding="14" Background="{DynamicResource SurfaceAltBrush}" BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1" Visibility="Collapsed">
+                                        <DockPanel>
+                                            <Path Style="{StaticResource LineIcon}" Width="21" Height="21" VerticalAlignment="Top" Data="{StaticResource Icon.Mods}" Margin="0,0,12,0"/>
+                                            <StackPanel>
+                                                <TextBlock Text="No material preview" FontWeight="SemiBold"/>
+                                                <TextBlock Text="Textures are inputs, not the finished surface. Inspect the material in UModel." Margin="0,6,0,0" TextWrapping="Wrap" Foreground="{DynamicResource TextSecondaryBrush}"/>
+                                            </StackPanel>
+                                        </DockPanel>
+                                    </Border>
+                                    <StackPanel x:Name="LibraryCommandArea">
+                                        <Grid x:Name="LibraryCommands" Margin="0,10,-6,2">
+                                            <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+                                            <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition/><ColumnDefinition/><ColumnDefinition/></Grid.ColumnDefinitions>
+                                            <Button x:Name="LibraryPreviewButton" Style="{StaticResource PrimaryButtonStyle}" Padding="4,6" Margin="0,0,6,6" Tag="{StaticResource Icon.play}" ContentTemplate="{StaticResource IconCaption}"
+                                                    Content="Preview"
+                                                    IsEnabled="False"
+                                                    Click="LibraryPreviewButton_Click"
+                                                    ToolTip="Open the selected mesh in Arkive's Asset Viewer (every LOD, game colours, materials, textures and UModel's object properties), or the selected texture in the Texture Viewer with the parts the game's interface names on it. You can also double-click a mesh result." />
+                                            <Button x:Name="LibraryInspectButton" Padding="4,6" Margin="0,0,6,6" Tag="{StaticResource Icon.Explore}" ContentTemplate="{StaticResource IconCaption}"
+                                                    Content="UModel"
+                                                    IsEnabled="False"
+                                                    Click="LibraryInspectButton_Click"
+                                                    ToolTip="Ask UModel to open the selected indexed object. You can also double-click a result; UModel will decide whether that object type can be displayed." />
+                                            <Button x:Name="ExportLibraryAsset" Padding="4,6" Margin="0,0,6,6" Tag="{StaticResource Icon.down}" ContentTemplate="{StaticResource IconCaption}"
+                                                    Content="Export" IsEnabled="{Binding IsEnabled, ElementName=LibraryExportButton, FallbackValue=False}" Click="LibraryExportButton_Click"/>
+                                            <Button x:Name="AssetActionsButton" Padding="4,6" Margin="0,0,6,6" Tag="{StaticResource Icon.dots}" ContentTemplate="{StaticResource IconCaption}" IsEnabled="False" Content="More actions" Click="AssetActions_Click"/>
+                                        </Grid>
+                                        <StackPanel x:Name="LibraryDisclosures" Visibility="Collapsed">
+                                            <Expander x:Name="LibraryWideDetails" Header="Details" Margin="0,6,0,5"/>
+                                            <Expander x:Name="LibraryWideRelated" Header="Related" Margin="0,6,0,5" Expanded="LibraryWideRelated_Expanded"/>
+                                            <Expander x:Name="LibraryWideProject" Header="Add to project" Margin="0,6,0,5"/>
+                                        </StackPanel>
+                                        <TabControl x:Name="LibraryInfo" BorderThickness="0" Background="Transparent" Padding="0" SelectionChanged="LibraryInfo_Changed">
+                                            <TabItem x:Name="LibraryLooksTab" Header="Appearances" Visibility="Collapsed">
+                                                <StackPanel>
+                                                    <TextBlock Text="One mesh · icons show the linked items." TextWrapping="Wrap" Margin="0,6" Foreground="{DynamicResource TextSecondaryBrush}"/>
+                                                    <ScrollViewer x:Name="LibraryLookScroll" MaxHeight="270" VerticalScrollBarVisibility="Auto">
+                                                    <ItemsControl x:Name="LibraryLooks">
+                                                        <ItemsControl.ItemTemplate>
+                                                            <DataTemplate>
+                                                                <Button Click="LibraryLook_Click" Padding="5" HorizontalContentAlignment="Stretch" Margin="0,0,0,4" ToolTip="Search for this item">
+                                                                    <DockPanel>
+                                                                        <ContentControl Style="{StaticResource LibraryArt}" Width="48" Height="48" Margin="0,0,10,0" DataContextChanged="LibraryImage_Changed"/>
+                                                                        <StackPanel VerticalAlignment="Center">
+                                                                            <TextBlock Text="{Binding Name}" Style="{StaticResource AssetName}"/>
+                                                                            <TextBlock Text="{Binding Id, StringFormat='Item {0}'}" Style="{StaticResource CellDetail}"/>
+                                                                        </StackPanel>
+                                                                    </DockPanel>
+                                                                </Button>
+                                                            </DataTemplate>
+                                                        </ItemsControl.ItemTemplate>
+                                                    </ItemsControl>
+                                                    </ScrollViewer>
+                                                </StackPanel>
+                                            </TabItem>
+                                            <TabItem x:Name="LibraryDetailsTab" Header="Details" IsSelected="True">
+                                                <StackPanel DataContext="{Binding SelectedItem, ElementName=LibraryGrid}">
+                                                    <DockPanel Margin="0,12,0,4">
+                                                        <TextBlock Text="In-game name" Width="95" Foreground="{DynamicResource TextSecondaryBrush}"/>
+                                                        <TextBlock Text="{Binding InGameNames}" TextWrapping="Wrap" TextAlignment="Left"/>
+                                                    </DockPanel>
+                                                    <DockPanel Margin="0,2">
+                                                        <TextBlock Text="Package" Width="95" Foreground="{DynamicResource TextSecondaryBrush}"/>
+                                                        <TextBlock Text="{Binding PackageAlias}" TextWrapping="Wrap" TextAlignment="Left"/>
+                                                    </DockPanel>
+                                                    <DockPanel Margin="0,2">
+                                                        <TextBlock Text="Physical file" Width="95" Foreground="{DynamicResource TextSecondaryBrush}"/>
+                                                        <TextBlock Text="{Binding PhysicalPackageName}" TextWrapping="Wrap" TextAlignment="Left"/>
+                                                    </DockPanel>
+                                                    <DockPanel Margin="0,2">
+                                                        <TextBlock Text="UE class" Width="95" Foreground="{DynamicResource TextSecondaryBrush}"/>
+                                                        <TextBlock Text="{Binding ClassName}" TextWrapping="Wrap" TextAlignment="Left"/>
+                                                    </DockPanel>
+                                                    <DockPanel Margin="0,2">
+                                                        <TextBlock Text="Link" Width="95" Foreground="{DynamicResource TextSecondaryBrush}"/>
+                                                        <TextBlock Text="{Binding LinkEvidence}" TextWrapping="Wrap" TextAlignment="Left"/>
+                                                    </DockPanel>
+                                                    <DockPanel Margin="0,2">
+                                                        <TextBlock Text="Why matched" Width="95" Foreground="{DynamicResource TextSecondaryBrush}"/>
+                                                        <TextBlock Text="{Binding MatchReason}" TextWrapping="Wrap" TextAlignment="Left"/>
+                                                    </DockPanel>
+                                                    <DockPanel Margin="0,2">
+                                                        <TextBlock Text="Size" Width="95" Foreground="{DynamicResource TextSecondaryBrush}"/>
+                                                        <TextBlock Text="{Binding DisplaySize}" ToolTip="{Binding Size, StringFormat='{}{0} bytes'}" TextWrapping="Wrap" TextAlignment="Left"/>
+                                                    </DockPanel>
+                                                </StackPanel>
+                                            </TabItem>
+                                            <TabItem x:Name="LibraryRelatedTab" Header="Related">
+                                                <StackPanel>
+                                                    <TextBlock x:Name="LibraryRelatedHint" Style="{StaticResource SectionLabel}" Margin="0,8"/>
+                                                    <ItemsControl x:Name="LibraryRelated">
+                                                        <ItemsControl.ItemTemplate>
+                                                            <DataTemplate>
+                                                                <Button Click="LibraryRelated_Click" Padding="4" Margin="0,0,0,4" HorizontalContentAlignment="Stretch">
+                                                                    <DockPanel>
+                                                                        <ContentControl Style="{StaticResource LibraryArt}" Width="38" Height="38" Margin="0,0,9,0" DataContextChanged="LibraryImage_Changed"/>
+                                                                        <StackPanel VerticalAlignment="Center">
+                                                                            <TextBlock Text="{Binding ObjectName}" Style="{StaticResource AssetName}"/>
+                                                                            <TextBlock Text="{Binding TypeTitle}" Style="{StaticResource CellDetail}"/>
+                                                                        </StackPanel>
+                                                                    </DockPanel>
+                                                                </Button>
+                                                            </DataTemplate>
+                                                        </ItemsControl.ItemTemplate>
+                                                    </ItemsControl>
+                                                    <Button Content="Explore relationships   →" HorizontalAlignment="Left" Style="{StaticResource IconAction}" Foreground="{DynamicResource InfoTextBrush}"
+                                                            Click="LibraryExploreRelationshipsButton_Click" IsEnabled="{Binding IsEnabled, ElementName=LibraryExploreRelationshipsButton}"/>
+                                                </StackPanel>
+                                            </TabItem>
+                                        </TabControl>
+                                    </StackPanel>
+                                    <Border x:Name="LibraryProjectSection" Margin="0,8,0,0" BorderThickness="0,1,0,0" Padding="0,8,0,0" BorderBrush="{DynamicResource BorderBrush}">
+                                        <StackPanel>
+                                            <DockPanel>
+                                                <TextBlock Text="Add to project" FontWeight="SemiBold" Margin="0,0,12,0" VerticalAlignment="Center"/>
+                                                <Grid>
+                                                    <ComboBox x:Name="LibraryProject" Margin="0" AutomationProperties.Name="Working mod"
+                                                              DisplayMemberPath="DisplayName" ItemsSource="{Binding ItemsSource, ElementName=AuthoringModComboBox}"
+                                                              IsEnabled="{Binding IsEnabled, ElementName=AuthoringModComboBox}"
+                                                              SelectedItem="{Binding SelectedItem, ElementName=AuthoringModComboBox, Mode=TwoWay}"/>
+                                                    <TextBlock IsHitTestVisible="False" Text="Choose a mod" Margin="10,0,30,0" VerticalAlignment="Center">
+                                                        <TextBlock.Style>
+                                                            <Style TargetType="TextBlock" BasedOn="{StaticResource CellDetail}">
+                                                                <Setter Property="Visibility" Value="Collapsed"/>
+                                                                <Style.Triggers>
+                                                                    <DataTrigger Binding="{Binding SelectedItem, ElementName=LibraryProject}" Value="{x:Null}">
+                                                                        <Setter Property="Visibility" Value="Visible"/>
+                                                                    </DataTrigger>
+                                                                </Style.Triggers>
+                                                            </Style>
+                                                        </TextBlock.Style>
+                                                    </TextBlock>
+                                                </Grid>
+                                            </DockPanel>
+                                            <WrapPanel x:Name="LibraryAddButtons">
+                                                <Button x:Name="LibraryAddAsset" Tag="{StaticResource Icon.plus}"
+                                                    ContentTemplate="{StaticResource IconCaption}" Content="Add asset only" Click="LibraryAddAsset_Click" IsEnabled="False" Margin="0,8,6,0" Padding="6,5"/>
+                                                <Button x:Name="LibraryAddKit" Tag="{StaticResource Icon.Mods}" ContentTemplate="{StaticResource IconCaption}"
+                                                        Content="Add mesh + linked assets" Click="LibraryAddAsset_Click" IsEnabled="False" Margin="0,8,0,0"
+                                                        ToolTip="Prepare the skeletal mesh, textures and materials. Linked assets start unchecked."/>
+                                            </WrapPanel>
                                             <TextBlock x:Name="LibraryProjectHint" TextWrapping="Wrap" Foreground="{DynamicResource TextSecondaryBrush}" Margin="0,8,0,0"/>
                                             <Button x:Name="FindInWorkshopButton" Tag="{StaticResource Icon.Workshop}" ContentTemplate="{StaticResource IconCaption}"
-                                                    IsEnabled="False" Content="Open in Workshop" Click="FindInWorkshop_Click" Margin="0,12,0,0"/>
+                                                    IsEnabled="False" Content="Open in Workshop" Click="FindInWorkshop_Click" Margin="0,4,0,0"/>
                                         </StackPanel>
                                     </Border>
                                 </StackPanel>
                             </ScrollViewer>
-                    <DockPanel>
-                        <ScrollViewer DockPanel.Dock="Top" Margin="21,15,17,0" VerticalScrollBarVisibility="Auto" x:Name="LibraryOptions" MaxHeight="300">
+                        <ScrollViewer Margin="21,15,17,0" VerticalScrollBarVisibility="Auto" x:Name="LibraryOptions" MaxHeight="300">
                         <StackPanel Margin="0,0,0,9">
                             <DockPanel Margin="0,0,0,9">
+                                <CheckBox x:Name="LibraryPane" DockPanel.Dock="Right" Style="{StaticResource ToolbarToggle}" IsChecked="True" ToolTip="Toggle inspector"
+                                          Tag="{StaticResource Library.Pane}" AutomationProperties.Name="Toggle inspector" Padding="10,6,2,6" Content="" Click="LibraryPane_Click"/>
                                 <CheckBox DockPanel.Dock="Right" Style="{StaticResource ToolbarToggle}" Content="Index settings" Tag="{StaticResource Icon.settings}"
                                           IsChecked="{Binding IsExpanded, ElementName=LibrarySetupExpander, Mode=TwoWay}"/>
-                                <CheckBox x:Name="TechnicalColumns" Style="{StaticResource ToolbarToggle}" Tag="{StaticResource Icon.grid}"
-                                          DockPanel.Dock="Right" Content="Technical view" Click="TechnicalColumns_Click"/>
+                                <CheckBox x:Name="TechnicalColumns" DockPanel.Dock="Right" Style="{StaticResource ToolbarToggle}" Tag="{StaticResource Library.Table}"
+                                          Margin="0" Content="Technical" Click="LibraryView_Click"/>
+                                <CheckBox x:Name="GalleryMode" DockPanel.Dock="Right" Style="{StaticResource ToolbarToggle}" Tag="{StaticResource Icon.grid}"
+                                          Margin="0" Content="Gallery" Click="LibraryView_Click"/>
+                                <CheckBox x:Name="ListMode" DockPanel.Dock="Right" Style="{StaticResource ToolbarToggle}" Tag="{StaticResource Library.List}"
+                                          Margin="0" Content="List" IsChecked="True" Click="LibraryView_Click"/>
                                 <TextBlock Text="Asset library" Style="{StaticResource PageTitle}"/>
                                 <TextBlock Text="{Binding Items.Count, ElementName=LibraryGrid, StringFormat='{}{0:N0} shown'}" Margin="0,5,0,0"
                                            VerticalAlignment="Center" Foreground="{DynamicResource TextSecondaryBrush}" FontSize="12" TextTrimming="CharacterEllipsis"/>
@@ -1013,6 +1212,11 @@
                                           VerticalAlignment="Center"
                                           Click="LibrarySearchOption_Click"
                                           ToolTip="Hide purely technical name matches that have no in-game database association." />
+                                <ComboBox x:Name="LibraryCollection" Width="144" Margin="14,0,0,0" SelectedIndex="0" AutomationProperties.Name="Filter results" SelectionChanged="LibraryCollection_Changed">
+                                    <ComboBoxItem Content="All results"/>
+                                    <ComboBoxItem Content="Favourites"/>
+                                    <ComboBoxItem Content="Recent"/>
+                                </ComboBox>
                                 <CheckBox DockPanel.Dock="Right" Style="{StaticResource ToolbarToggle}" Content="Result facets" Tag="{StaticResource Icon.Customise}"
                                           IsChecked="{Binding IsExpanded, ElementName=LibraryDiscoveryExpander, Mode=TwoWay}" Background="Transparent" Padding="7,3"
                                           ToolTip="Discovery suggestions and result facets"/>
@@ -1023,14 +1227,9 @@
                                            Text="No index loaded" />
                             </DockPanel>
                             <Expander x:Name="LibraryDiscoveryExpander" Template="{StaticResource ExpandablePanel}">
-                                <Grid Margin="0,4,0,2">
-                                    <Grid.ColumnDefinitions>
-                                        <ColumnDefinition Width="3*" MinWidth="300" />
-                                        <ColumnDefinition Width="8" />
-                                        <ColumnDefinition Width="2*" MinWidth="220" />
-                                    </Grid.ColumnDefinitions>
+                                <StackPanel Margin="0,8,0,2">
                                     <DataGrid x:Name="LibrarySuggestionsGrid"
-                                              Height="116"
+                                              Height="116" Visibility="Collapsed"
                                               IsReadOnly="True"
                                               AutoGenerateColumns="False"
                                               CanUserAddRows="False"
@@ -1044,19 +1243,31 @@
                                             <DataGridTextColumn Header="Evidence" Binding="{Binding Hint}" Width="220" />
                                         </DataGrid.Columns>
                                     </DataGrid>
-                                    <Border Grid.Column="2" BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1" Padding="7,4">
-                                        <StackPanel>
-                                            <TextBlock Text="Current result breakdown" FontWeight="SemiBold" />
-                                            <TextBlock x:Name="LibraryFacetText"
-                                                       Margin="0,4,0,0"
-                                                       Text="Search to see category, class-type, and evidence counts."
-                                                       TextWrapping="Wrap" />
-                                        </StackPanel>
+                                    <Border BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1" Padding="12,8" Background="{DynamicResource SurfaceBrush}">
+                                        <DockPanel>
+                                            <Button Style="{StaticResource IconAction}" DockPanel.Dock="Right" VerticalAlignment="Top" Click="LibraryCloseFacets_Click" ToolTip="Close result facets">
+                                                <Path Style="{StaticResource LineIcon}" Data="{StaticResource Icon.x}" Width="12" Height="12"/>
+                                            </Button>
+                                            <TextBlock x:Name="LibraryFacetText" DockPanel.Dock="Top" TextWrapping="Wrap"
+                                                       Text="Search to see category, class-type, and evidence counts."/>
+                                            <ItemsControl x:Name="LibraryFacetGroups">
+                                                <ItemsControl.ItemsPanel><ItemsPanelTemplate><UniformGrid Rows="1"/></ItemsPanelTemplate></ItemsControl.ItemsPanel>
+                                                <ItemsControl.ItemTemplate>
+                                                    <DataTemplate>
+                                                        <StackPanel Margin="0,0,10,0">
+                                                            <TextBlock Text="{Binding Title}" Style="{StaticResource SectionLabel}" Margin="0,0,0,4"/>
+                                                            <TextBlock Text="{Binding Values}" TextTrimming="CharacterEllipsis" ToolTip="{Binding Values}"/>
+                                                        </StackPanel>
+                                                    </DataTemplate>
+                                                </ItemsControl.ItemTemplate>
+                                            </ItemsControl>
+                                        </DockPanel>
                                     </Border>
-                                </Grid>
+                                </StackPanel>
                             </Expander>
                         </StackPanel>
                         </ScrollViewer>
+                        <DockPanel Grid.Row="1">
                         <Border x:Name="LibraryZonePanel"
                                 DockPanel.Dock="Top"
                                 Visibility="Collapsed"
@@ -1092,54 +1303,137 @@
                                 </ItemsControl>
                             </StackPanel>
                         </Border>
-                        <DataGrid x:Name="LibraryGrid" Style="{StaticResource WorkspaceTable}" CellStyle="{StaticResource WorkspaceCell}"
-                                  IsReadOnly="True"
-                                  AutoGenerateColumns="False"
-                                  CanUserAddRows="False"
-                                  CanUserResizeColumns="True"
-                                  SelectionMode="Single"
-                                  SelectionChanged="LibraryGrid_SelectionChanged"
-                                  MouseDoubleClick="LibraryGrid_MouseDoubleClick"
-                                  GridLinesVisibility="Horizontal"
-                                  HeadersVisibility="Column">
-                            <DataGrid.ContextMenu>
-                                <ContextMenu>
-                                    <MenuItem Header="Inspect selected in UModel" Click="LibraryInspectButton_Click" />
-                                    <MenuItem Header="Browse package in UModel" Click="LibraryBrowsePackageButton_Click" />
-                                    <Separator />
-                                    <MenuItem x:Name="LibraryExportButton" Header="Export selected" Click="LibraryExportButton_Click"
-                                              ToolTip="Export this texture, mesh, or material into an isolated Arkive export workspace session." />
-                                    <MenuItem x:Name="LibraryExportEffectButton" Header="Export Effect Data…" Visibility="Collapsed"
-                                              Click="LibraryExportEffectButton_Click"
-                                              ToolTip="Saves this effect as data (every emitter, module and curve, its materials and textures) for rebuilding it by hand. Early Preview." />
-                                    <MenuItem x:Name="LibraryExportAnimationsButton" Header="Export Animations…" Visibility="Collapsed"
-                                              Click="LibraryExportAnimationsButton_Click"
-                                              ToolTip="Saves this package's animation sets as .psa and glTF, with its skeletal meshes. Early Preview." />
-                                    <MenuItem x:Name="LibraryExploreRelationshipsButton" Header="Explore relationships"
-                                              Click="LibraryExploreRelationshipsButton_Click" />
-                                    <MenuItem x:Name="LibraryBaselineButton" Header="Create asset baseline" Click="LibraryBaselineButton_Click" />
-                                    <MenuItem x:Name="LibraryTextureReconButton" Header="Run native texture reconnaissance"
-                                              Click="LibraryTextureReconButton_Click" />
-                                    <MenuItem x:Name="LibrarySkeletalMeshReconButton" Header="Run native mesh reconnaissance"
-                                              Click="LibrarySkeletalMeshReconButton_Click" />
-                                    <Separator />
-                                    <MenuItem Header="Open package folder" Click="LibraryOpenPackageFolderButton_Click" />
-                                    <MenuItem Header="Copy asset identity" Click="LibraryCopyIdentityButton_Click" />
-                                </ContextMenu>
-                            </DataGrid.ContextMenu>
-                            <DataGrid.Columns>
-                                <DataGridTemplateColumn x:Name="LibraryNameColumn" Header="In-game name / object" CellTemplate="{StaticResource LibraryIdentity}"
-                                                        SortMemberPath="InGameNames" Width="2*" MinWidth="156"/>
-                                <DataGridTextColumn x:Name="LibraryObjectColumn" Header="Object" Binding="{Binding ObjectName}" Width="2*" MinWidth="160" Visibility="Collapsed"/>
-                                <DataGridTextColumn x:Name="LibraryTypeColumn" Header="Type" Binding="{Binding TypeTitle}" Width="*" MinWidth="101"/>
-                                <DataGridTextColumn x:Name="LibraryPackageColumn" Header="Package" Binding="{Binding PackageAlias}" Width="1.2*" MinWidth="90" ElementStyle="{StaticResource CellDetail}"/>
-                                <DataGridTextColumn x:Name="LibrarySizeColumn" Header="Size" Binding="{Binding DisplaySize}" SortMemberPath="SerialSize" Width="90" ElementStyle="{StaticResource CellDetail}"/>
-                                <DataGridTextColumn Visibility="Collapsed" Header="Physical package" Binding="{Binding PhysicalPackageName}" Width="*" MinWidth="140" />
-                                <DataGridTextColumn Visibility="Collapsed" Header="Reported UE class" Binding="{Binding ClassName}" Width="*" MinWidth="125" />
-                                <DataGridTextColumn Visibility="Collapsed" Header="Link" Binding="{Binding LinkEvidence}" Width="115" />
-                                <DataGridTextColumn Visibility="Collapsed" Header="Why matched" Binding="{Binding MatchReason}" Width="*" MinWidth="125" />
-                            </DataGrid.Columns>
-                        </DataGrid>
+                            <Grid>
+                                <DataGrid x:Name="LibraryGrid" Style="{StaticResource WorkspaceTable}" CellStyle="{StaticResource WorkspaceCell}"
+                                          IsReadOnly="True" IsSynchronizedWithCurrentItem="False" MinRowHeight="34"
+                                          AutoGenerateColumns="False"
+                                          CanUserAddRows="False"
+                                          CanUserResizeColumns="True"
+                                          SelectionMode="Single"
+                                          SelectionChanged="LibraryGrid_SelectionChanged"
+                                          MouseDoubleClick="LibraryGrid_MouseDoubleClick"
+                                          GridLinesVisibility="Horizontal"
+                                          HeadersVisibility="Column">
+                                    <DataGrid.ContextMenu>
+                                        <ContextMenu Opened="LibraryMenu_Opened">
+                                            <MenuItem x:Name="LibraryPreviewMenu" Header="Preview" Click="LibraryPreviewButton_Click"/>
+                                            <MenuItem x:Name="LibraryPaneMenu" Header="Show inspector" Click="LibraryPane_Click"/>
+                                            <MenuItem x:Name="LibraryStarMenu" Header="Add to favourites" Click="LibraryStar_Click"/>
+                                            <Separator/>
+                                            <MenuItem Header="Inspect selected in UModel" Click="LibraryInspectButton_Click" />
+                                            <MenuItem Header="Browse package in UModel" Click="LibraryBrowsePackageButton_Click" />
+                                            <Separator />
+                                            <MenuItem x:Name="LibraryExportButton" Header="Export selected" Click="LibraryExportButton_Click"
+                                                      ToolTip="Export this texture, mesh, or material into an isolated Arkive export workspace session." />
+                                            <MenuItem x:Name="LibraryExportEffectButton" Header="Export Effect Data…" Visibility="Collapsed"
+                                                      Click="LibraryExportEffectButton_Click"
+                                                      ToolTip="Saves this effect as data (every emitter, module and curve, its materials and textures) for rebuilding it by hand. Early Preview." />
+                                            <MenuItem x:Name="LibraryExportAnimationsButton" Header="Export Animations…" Visibility="Collapsed"
+                                                      Click="LibraryExportAnimationsButton_Click"
+                                                      ToolTip="Saves this package's animation sets as .psa and glTF, with its skeletal meshes. Early Preview." />
+                                            <MenuItem x:Name="LibraryExploreRelationshipsButton" Header="Explore relationships"
+                                                      Click="LibraryExploreRelationshipsButton_Click" />
+                                            <MenuItem x:Name="LibraryBaselineButton" Header="Create asset baseline" Click="LibraryBaselineButton_Click" />
+                                            <MenuItem x:Name="LibraryTextureReconButton" Header="Run native texture reconnaissance"
+                                                      Click="LibraryTextureReconButton_Click" />
+                                            <MenuItem x:Name="LibrarySkeletalMeshReconButton" Header="Run native mesh reconnaissance"
+                                                      Click="LibrarySkeletalMeshReconButton_Click" />
+                                            <Separator />
+                                            <MenuItem Header="Open package folder" Click="LibraryOpenPackageFolderButton_Click" />
+                                            <MenuItem Header="Copy asset identity" Click="LibraryCopyIdentityButton_Click" />
+                                        </ContextMenu>
+                                    </DataGrid.ContextMenu>
+                                    <DataGrid.Columns>
+                                        <DataGridTemplateColumn x:Name="LibraryNameColumn" Header="In-game name / object" CellTemplate="{StaticResource LibraryListIdentity}"
+                                                                SortMemberPath="InGameNames" Width="2*" MinWidth="156"/>
+                                        <DataGridTextColumn x:Name="LibraryObjectColumn" Header="Object" Binding="{Binding ObjectName}" Width="2*" MinWidth="160" Visibility="Collapsed"/>
+                                        <DataGridTextColumn x:Name="LibraryTypeColumn" Header="Type" Binding="{Binding TypeTitle}" Width="*" MinWidth="101"/>
+                                        <DataGridTextColumn x:Name="LibraryPackageColumn" Header="Package" Binding="{Binding PackageAlias}" Width="1.2*" MinWidth="90" ElementStyle="{StaticResource CellDetail}"/>
+                                        <DataGridTextColumn x:Name="LibrarySizeColumn" Header="Size" Binding="{Binding DisplaySize}" SortMemberPath="SerialSize" Width="90" ElementStyle="{StaticResource CellDetail}"/>
+                                        <DataGridTextColumn Visibility="Collapsed" Header="Physical package" Binding="{Binding PhysicalPackageName}" Width="*" MinWidth="140" />
+                                        <DataGridTextColumn Visibility="Collapsed" Header="Reported UE class" Binding="{Binding ClassName}" Width="*" MinWidth="125" />
+                                        <DataGridTextColumn Visibility="Collapsed" Header="Link" Binding="{Binding LinkEvidence}" Width="115" />
+                                        <DataGridTextColumn Visibility="Collapsed" Header="Why matched" Binding="{Binding MatchReason}" Width="*" MinWidth="125" />
+                                    </DataGrid.Columns>
+                                </DataGrid>
+                                <DockPanel x:Name="LibraryTiles" Tag="{Binding Value, ElementName=LibraryZoom}" Visibility="Collapsed" Margin="20,0,4,0">
+                                    <DockPanel DockPanel.Dock="Top" Height="36" Margin="0,0,16,0">
+                                        <Slider x:Name="LibraryZoom" DockPanel.Dock="Right" Minimum="134" Maximum="248" Value="182" Width="94" VerticalAlignment="Center" AutomationProperties.Name="Tile size"/>
+                                        <TextBlock DockPanel.Dock="Right" Text="Tile size" Margin="8,0,12,0" Style="{StaticResource CellDetail}"/>
+                                        <Path Style="{StaticResource LineIcon}" Width="13" Height="13" Stroke="{DynamicResource InfoTextBrush}" Data="{StaticResource Icon.image}"/>
+                                        <TextBlock x:Name="LibraryArtTitle" Margin="7,0,32,0" VerticalAlignment="Center" FontSize="12" Foreground="{DynamicResource InfoTextBrush}"/>
+                                        <TextBlock x:Name="LibraryArtHint" Style="{StaticResource CellDetail}"/>
+                                    </DockPanel>
+                                    <ListBox x:Name="LibraryGallery" Background="Transparent" BorderThickness="0" Padding="0" ItemContainerStyle="{StaticResource LibraryTile}"
+                                             ScrollViewer.CanContentScroll="True" ScrollViewer.HorizontalScrollBarVisibility="Disabled" ScrollViewer.VerticalScrollBarVisibility="Auto"
+                                             VirtualizingPanel.IsVirtualizing="True" IsSynchronizedWithCurrentItem="False"
+                                             SelectionChanged="LibraryGallery_Changed" MouseDoubleClick="LibraryGrid_MouseDoubleClick"
+                                             PreviewMouseRightButtonDown="LibraryGallery_RightClick" PreviewKeyDown="LibraryGallery_KeyDown"
+                                             AutomationProperties.Name="Asset gallery">
+                                        <ListBox.ItemsPanel>
+                                            <ItemsPanelTemplate>
+                                                <local:MusicCoverPanel ScaleHeight="True" TileWidth="{Binding Tag, RelativeSource={RelativeSource AncestorType=DockPanel}}"/>
+                                            </ItemsPanelTemplate>
+                                        </ListBox.ItemsPanel>
+                                        <ListBox.ItemTemplate>
+                                            <DataTemplate>
+                                                <Grid ToolTip="{Binding Title}">
+                                                    <Grid.RowDefinitions><RowDefinition/><RowDefinition Height="62"/></Grid.RowDefinitions>
+                                                    <ContentControl x:Name="TileArt" Style="{StaticResource LibraryArt}" DataContextChanged="LibraryImage_Changed"/>
+                                                    <TextBlock x:Name="TileLabel" Style="{StaticResource LibraryTag}" VerticalAlignment="Bottom" Text="{Binding Content.Source, ElementName=TileArt}"/>
+                                                    <CheckBox HorizontalAlignment="Right" VerticalAlignment="Top" Loaded="LibraryStar_Loaded" DataContextChanged="LibraryStar_Changed"
+                                                              Click="LibraryStar_Click" ToolTip="Toggle favourite" AutomationProperties.Name="Favourite">
+                                                        <CheckBox.Template>
+                                                            <ControlTemplate TargetType="CheckBox">
+                                                                <Grid Width="32" Height="32" Background="Transparent">
+                                                                    <Path x:Name="Star" Data="M12 2L15 8.5 22 9.5 17 14.5 18 22 12 18 6 22 7 14.5 2 9.5 9 8.5Z"
+                                                                          Stretch="Uniform" Width="14" Height="14" StrokeThickness="1" Stroke="{DynamicResource TextSecondaryBrush}" Fill="#55141418"/>
+                                                                </Grid>
+                                                                <ControlTemplate.Triggers>
+                                                                    <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Star" Property="Stroke" Value="White"/></Trigger>
+                                                                    <Trigger Property="IsChecked" Value="True"><Setter TargetName="Star" Property="Stroke" Value="#F7CD72"/><Setter TargetName="Star" Property="Fill" Value="#F7CD72"/></Trigger>
+                                                                </ControlTemplate.Triggers>
+                                                            </ControlTemplate>
+                                                        </CheckBox.Template>
+                                                    </CheckBox>
+                                                    <DockPanel Grid.Row="1" Margin="9,5,8,6">
+                                                        <DockPanel DockPanel.Dock="Bottom">
+                                                            <TextBlock x:Name="TileSize" DockPanel.Dock="Right" FontSize="11" Text="{Binding DisplaySize}" Style="{StaticResource CellDetail}" Margin="4,0,0,0"/>
+                                                            <TextBlock x:Name="TileSub" Text="{Binding TypeTitle}" Style="{StaticResource CellDetail}" FontSize="11"/>
+                                                        </DockPanel>
+                                                        <TextBlock x:Name="TileName" Text="{Binding ObjectName}" Style="{StaticResource AssetName}" TextWrapping="Wrap" LineHeight="16" LineStackingStrategy="BlockLineHeight"/>
+                                                    </DockPanel>
+                                                </Grid>
+                                                <DataTemplate.Triggers>
+                                                    <DataTrigger Binding="{Binding Category}" Value="Texture"><Setter TargetName="TileSub" Property="Text" Value="{Binding ClassName}"/></DataTrigger>
+                                                    <DataTrigger Binding="{Binding RelativeSource={RelativeSource AncestorType=ListBox}, Path=Tag}" Value="Names">
+                                                        <Setter TargetName="TileName" Property="Text" Value="{Binding Title}"/>
+                                                        <Setter TargetName="TileSize" Property="Visibility" Value="Collapsed"/>
+                                                        <Setter TargetName="TileSub" Property="Text" Value="{Binding ObjectName}"/>
+                                                    </DataTrigger>
+                                                    <DataTrigger Binding="{Binding Content, ElementName=TileArt}" Value="{x:Null}">
+                                                        <Setter TargetName="TileLabel" Property="Visibility" Value="Collapsed"/>
+                                                    </DataTrigger>
+                                                    <MultiDataTrigger>
+                                                        <MultiDataTrigger.Conditions>
+                                                            <Condition Binding="{Binding Content.Source, ElementName=TileArt}" Value="Item icon"/>
+                                                            <Condition Binding="{Binding Tag, RelativeSource={RelativeSource AncestorType=ListBox}}" Value="Names"/>
+                                                        </MultiDataTrigger.Conditions>
+                                                        <Setter TargetName="TileLabel" Property="Visibility" Value="Collapsed"/>
+                                                    </MultiDataTrigger>
+                                                    <MultiDataTrigger>
+                                                        <MultiDataTrigger.Conditions>
+                                                            <Condition Binding="{Binding Content.Source, ElementName=TileArt}" Value="Texture"/>
+                                                            <Condition Binding="{Binding Tag, RelativeSource={RelativeSource AncestorType=ListBox}}" Value="Textures"/>
+                                                        </MultiDataTrigger.Conditions>
+                                                        <Setter TargetName="TileLabel" Property="Visibility" Value="Collapsed"/>
+                                                    </MultiDataTrigger>
+                                                </DataTemplate.Triggers>
+                                            </DataTemplate>
+                                        </ListBox.ItemTemplate>
+                                    </ListBox>
+                                </DockPanel>
+                            </Grid>
                     </DockPanel>
                         </Grid>
                 </TabItem>
@@ -1649,14 +1943,38 @@
                         <StackPanel DockPanel.Dock="Top" Margin="0,0,0,8">
                             <TextBlock Text="Outfit swap" FontSize="20" Margin="0,0,0,6" />
                             <TextBlock TextWrapping="Wrap" Foreground="{DynamicResource TextSecondaryBrush}" Margin="0,0,0,8"
-                                       Text="Wear any player outfit in place of another, on any body: Arkive fits the outfit to the other body's skeleton and shape (learned from the costumes the game makes for both), keeps it off the skin, and paints it into the replaced outfit's own pictures and materials. Find the outfit to wear on the left and the outfit it replaces on the right, then preview the swap and save it as a mod." />
+                                       Text="Wear any player outfit in place of another, on any body: Arkive fits the outfit to the other body's skeleton and shape (learned from the costumes the game makes for both), keeps it off the skin, and preserves original materials for transparency, glow and moving effects when Auto is selected. Find the outfit to wear on the left and the outfit it replaces on the right, then preview the swap and save it as a mod." />
                             <WrapPanel>
                                 <Button x:Name="OutfitSwapPreviewButton" Content="Preview swap…" IsEnabled="False"
                                         Style="{StaticResource PrimaryButtonStyle}" Click="OutfitSwapPreviewButton_Click"
                                         ToolTip="Fit the chosen outfit onto the other one and show it in the viewer, with animations. Nothing is saved until you choose Save as mod there." />
-                                <CheckBox x:Name="OutfitSwapOwnMaterialsCheckBox" Content="Keep the outfit's own materials (experimental)"
-                                          VerticalAlignment="Center" Margin="12,0,0,0"
-                                          ToolTip="Draw the outfit with its own game materials, exactly as on its own body (sheen, see-through cloth and glow included), instead of painting it into the replaced outfit's pictures. The mod then makes the replaced outfit's package use the other outfit's materials, so that outfit's package must stay in the game." />
+                                <TextBlock Text="Materials" VerticalAlignment="Center" Margin="12,0,6,0" />
+                                <ComboBox x:Name="OutfitSwapMaterials" SelectedIndex="0" MinWidth="150"
+                                          ToolTip="Auto keeps the donor materials for transparency, glow and moving textures. Original materials require the donor package. Repaint uses the receiving outfit's shaders.">
+                                    <ComboBoxItem Content="Auto" />
+                                    <ComboBoxItem Content="Keep original" />
+                                    <ComboBoxItem Content="Repaint" />
+                                </ComboBox>
+                                <TextBlock Text="Feet" VerticalAlignment="Center" Margin="12,0,6,0" />
+                                <ComboBox x:Name="OutfitSwapFootChoice" SelectedIndex="0" MinWidth="130"
+                                          ToolTip="Auto keeps closed boots and detailed footwear. Recipient feet require exposed feet and a compatible base body.">
+                                    <ComboBoxItem Content="Auto" />
+                                    <ComboBoxItem Content="Keep original" />
+                                    <ComboBoxItem Content="Recipient" />
+                                </ComboBox>
+                                <TextBlock Text="Shared hair" VerticalAlignment="Center" Margin="12,0,6,0" />
+                                <ComboBox x:Name="OutfitSwapHairChoice" SelectedIndex="0" MinWidth="125"
+                                          ToolTip="Optional. Replaces the same numbered hairstyle on the receiving body across all outfits. A style with incompatible moving strands is skipped.">
+                                    <ComboBoxItem Content="Unchanged" />
+                                    <ComboBoxItem Content="Style 00" />
+                                    <ComboBoxItem Content="Style 01" />
+                                    <ComboBoxItem Content="Style 02" />
+                                    <ComboBoxItem Content="Style 03" />
+                                    <ComboBoxItem Content="Style 04" />
+                                    <ComboBoxItem Content="Style 05" />
+                                    <ComboBoxItem Content="Style 06" />
+                                    <ComboBoxItem Content="Style 07" />
+                                </ComboBox>
                                 <TextBlock x:Name="OutfitSwapChoiceText" VerticalAlignment="Center" Margin="10,0,0,0" TextWrapping="Wrap"
                                            Text="Choose an outfit to wear on the left and the outfit it replaces on the right." />
                             </WrapPanel>
@@ -5226,10 +5544,10 @@
                             <ComboBox x:Name="MusicSection" Width="166" SelectionChanged="MusicSection_Changed" ToolTip="Browse a collection" AutomationProperties.Name="Music collection"/>
                             <ComboBox x:Name="MusicAlbum" Width="178" MinWidth="100" SelectionChanged="MusicFilter_Changed" ToolTip="Filter by album, activity or location" AutomationProperties.Name="Album or location"/>
                             <ComboBox x:Name="MusicGate" Width="138" Visibility="Collapsed" SelectionChanged="MusicFilter_Changed"
-                                      ToolTip="Filter by gate and ending" AutomationProperties.Name="Raid or dungeon gate"/>
+                                      ToolTip="Filter by gate and difficulty" AutomationProperties.Name="Raid or dungeon gate"/>
                             <Grid Margin="4,0,8,0">
                                 <TextBox x:Name="MusicSearch" MinWidth="86" TextChanged="MusicFilter_Changed" KeyDown="MusicSearch_KeyDown"
-                                     ToolTip="Find a title, album, raid, location, event or source ID. Press Enter to play." AutomationProperties.Name="Search music"/>
+                                     ToolTip="Find a title, album, raid, location, event or source ID. Try Thaemine G4 or Kayangel Gate 3. Press Enter to play." AutomationProperties.Name="Search music"/>
                                 <TextBlock Margin="10,0,6,0" VerticalAlignment="Center" IsHitTestVisible="False"
                                            TextTrimming="CharacterEllipsis" Foreground="{DynamicResource TextSecondaryBrush}" Text="Search music…">
                                     <TextBlock.Style>
@@ -5247,10 +5565,14 @@
                         </DockPanel>
                         <DockPanel DockPanel.Dock="Top">
                             <Button DockPanel.Dock="Right" x:Name="MusicReveal" Visibility="Collapsed" Content="Show playing track" Click="MusicReveal_Click"/>
+                            <ComboBox DockPanel.Dock="Right" x:Name="MusicLocationType" Visibility="Collapsed" Width="150" SelectedIndex="0"
+                                      SelectionChanged="MusicFilter_Changed" AutomationProperties.Name="Location music type">
+                                <ComboBoxItem Content="All uses"/><ComboBoxItem Content="Area music"/><ComboBoxItem Content="Story scenes"/>
+                            </ComboBox>
                             <ComboBox DockPanel.Dock="Right" x:Name="MusicStage" Visibility="Collapsed" Width="135" SelectedIndex="0" SelectionChanged="MusicFilter_Changed" AutomationProperties.Name="Raid stage">
                                 <ComboBoxItem Content="All stages"/><ComboBoxItem Content="Ready"/><ComboBoxItem Content="Cutscene"/>
                                 <ComboBoxItem Content="Phase"/><ComboBoxItem Content="Battle"/><ComboBoxItem Content="Victory"/>
-                                <ComboBoxItem Content="Skip"/><ComboBoxItem Content="Sequences"/><ComboBoxItem Content="Multi-playlist"/>
+                                <ComboBoxItem Content="Skip"/><ComboBoxItem Content="Mechanic"/><ComboBoxItem Content="Sequences"/><ComboBoxItem Content="Multi-playlist"/>
                             </ComboBox>
                             <TextBlock x:Name="MusicCount" VerticalAlignment="Center" Foreground="{DynamicResource TextSecondaryBrush}" TextTrimming="CharacterEllipsis"
                                    ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}" Margin="2,0,0,2" Text="Search by title, album, event or source ID."/>
@@ -5393,16 +5715,18 @@
                             </DockPanel>
                             <GridSplitter Grid.Column="1" Margin="0,7,0,0" HorizontalAlignment="Center" Width="4" Background="{DynamicResource BorderBrush}"/>
                             <Border Grid.Column="2" Margin="0,7,0,0" Background="{DynamicResource SurfaceBrush}" BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1" CornerRadius="7">
-                                <ScrollViewer x:Name="MusicDetailsScroll" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+                                <Grid>
+                                    <Grid.Resources>
+                                        <Thickness x:Key="ControlMargin">0</Thickness>
+                                        <Style TargetType="Button" BasedOn="{StaticResource {x:Type Button}}">
+                                            <Setter Property="MinHeight" Value="32"/>
+                                            <Setter Property="Padding" Value="8,4"/>
+                                            <Setter Property="Margin" Value="0"/>
+                                        </Style>
+                                    </Grid.Resources>
+                                    <Grid.RowDefinitions><RowDefinition/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+                                    <ScrollViewer x:Name="MusicDetailsScroll" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
                                     <StackPanel Margin="12">
-                                        <StackPanel.Resources>
-                                            <Thickness x:Key="ControlMargin">0</Thickness>
-                                            <Style TargetType="Button" BasedOn="{StaticResource {x:Type Button}}">
-                                                <Setter Property="MinHeight" Value="32"/>
-                                                <Setter Property="Padding" Value="8,4"/>
-                                                <Setter Property="Margin" Value="0"/>
-                                            </Style>
-                                        </StackPanel.Resources>
                                         <Grid x:Name="MusicHero" Height="158" Margin="-12,-12,-12,11" ClipToBounds="True" Visibility="Collapsed">
                                             <Border Background="#182030"/>
                                             <Border x:Name="MusicHaze" Opacity=".46" Margin="-16">
@@ -5421,6 +5745,8 @@
                                                 <Border.Effect><DropShadowEffect Opacity=".5" BlurRadius="14" ShadowDepth="4"/></Border.Effect>
                                             </Border>
                                         </Grid>
+                                        <Button x:Name="MusicBack" Content="← Back to previous selection" Visibility="Collapsed"
+                                                Margin="0,0,0,8" HorizontalAlignment="Left" Click="MusicBack_Click"/>
                                         <DockPanel x:Name="MusicHeading">
                                             <Border x:Name="MusicCompact" Height="86" Width="86" Margin="0,0,13,0" CornerRadius="5" Visibility="Collapsed"
                                                     BorderThickness="1" BorderBrush="#28FFFFFF" RenderOptions.BitmapScalingMode="HighQuality"/>
@@ -5429,8 +5755,33 @@
                                                 <TextBlock x:Name="MusicSubtitle" Margin="0,4,0,8" Foreground="{DynamicResource InfoTextBrush}" TextWrapping="Wrap"/>
                                             </StackPanel>
                                         </DockPanel>
+                                        <WrapPanel x:Name="MusicEvidence" Margin="0,0,0,4"/>
                                         <ComboBox x:Name="MusicVersions" Margin="0" MinHeight="32" TextSearch.TextPath="Label" SelectionChanged="MusicVersion_Changed" AutomationProperties.Name="Version or clip"/>
                                         <TextBlock x:Name="MusicDetails" Margin="0,8" Foreground="{DynamicResource TextSecondaryBrush}" TextWrapping="Wrap"/>
+                                        <Expander x:Name="MusicWhere" Visibility="Collapsed" Margin="0,0,0,8">
+                                            <ItemsControl x:Name="MusicDestinations" Margin="0,3,0,0">
+                                                <ItemsControl.ItemTemplate>
+                                                    <DataTemplate>
+                                                        <Button HorizontalContentAlignment="Stretch" Click="MusicDestination_Click"
+                                                                Padding="8,6" Margin="0,3,0,0" ToolTip="{Binding Evidence}"
+                                                                AutomationProperties.Name="{Binding Title}">
+                                                            <DockPanel>
+                                                                <TextBlock DockPanel.Dock="Right" Text="→" VerticalAlignment="Center" Margin="6,0,0,0"/>
+                                                                <StackPanel>
+                                                                    <TextBlock Text="{Binding Title}" TextWrapping="Wrap" FontWeight="SemiBold"/>
+                                                                    <TextBlock Text="{Binding Detail}" Margin="0,2,0,0" FontSize="12"
+                                                                               Foreground="{DynamicResource TextSecondaryBrush}" TextWrapping="Wrap"/>
+                                                                </StackPanel>
+                                                            </DockPanel>
+                                                        </Button>
+                                                    </DataTemplate>
+                                                </ItemsControl.ItemTemplate>
+                                            </ItemsControl>
+                                        </Expander>
+                                        <Expander x:Name="MusicUnresolved" Visibility="Collapsed" Margin="0,0,0,8">
+                                            <TextBlock x:Name="MusicUnresolvedText" TextWrapping="Wrap" FontSize="12" Margin="4,6"
+                                                       Foreground="{DynamicResource TextSecondaryBrush}"/>
+                                        </Expander>
                                         <TextBlock x:Name="MusicUseTitle" FontWeight="SemiBold" Margin="0,3,0,5" Text="Playback purpose"/>
                                         <ComboBox x:Name="MusicUses" Margin="0,0,0,6" MinHeight="32" SelectionChanged="MusicUse_Changed"
                                                   Visibility="Collapsed" AutomationProperties.Name="Associated game events"
@@ -5493,36 +5844,90 @@
                                                 </ContextMenu>
                                             </ListBox.ContextMenu>
                                         </ListBox>
-                                        <Separator Margin="0,8"/>
-                                        <DockPanel>
-                                            <Button DockPanel.Dock="Right" Width="76" Margin="8,0,0,0" Content="Clear" Click="MusicClear_Click"/>
-                                            <Button DockPanel.Dock="Right" Width="76" Content="Remove" Click="MusicRemove_Click"/>
-                                            <TextBlock Text="{Binding Items.Count, ElementName=MusicQueue, StringFormat='Queue ({0})'}" VerticalAlignment="Center" FontWeight="SemiBold"/>
+                                    </StackPanel>
+                                    </ScrollViewer>
+                                    <DockPanel x:Name="MusicQueueView" Visibility="Collapsed" Margin="12,10">
+                                        <DockPanel DockPanel.Dock="Top" Margin="0,0,0,8">
+                                            <Button DockPanel.Dock="Right" Width="36" Margin="6,0,0,0" Content="⋯" Click="QueueOptions_Click"
+                                                    ToolTip="Queue actions" AutomationProperties.Name="Queue actions">
+                                                <Button.ContextMenu>
+                                                    <ContextMenu>
+                                                        <MenuItem Header="Clear played tracks" Click="ClearPlayed_Click"/>
+                                                        <MenuItem Header="Remove duplicates" Click="RemoveDuplicates_Click"/>
+                                                        <Separator/>
+                                                        <MenuItem Header="Clear queue" Click="MusicClear_Click"/>
+                                                    </ContextMenu>
+                                                </Button.ContextMenu>
+                                            </Button>
+                                            <StackPanel>
+                                                <DockPanel>
+                                                    <TextBlock DockPanel.Dock="Right" x:Name="MusicQueueTotal" FontWeight="SemiBold"
+                                                               Margin="4,0,0,0" VerticalAlignment="Center" ToolTip="Total for one pass, including the selected loop counts"/>
+                                                    <TextBlock x:Name="MusicQueueHeading" FontSize="15" TextTrimming="CharacterEllipsis" FontWeight="SemiBold"/>
+                                                </DockPanel>
+                                                <TextBlock x:Name="MusicQueueProgress" Foreground="{DynamicResource TextSecondaryBrush}" FontSize="12" TextTrimming="CharacterEllipsis"/>
+                                            </StackPanel>
                                         </DockPanel>
-                                        <CheckBox x:Name="MusicJoin" Content="Join queued cues" IsChecked="True" Visibility="Collapsed"
+                                        <DockPanel DockPanel.Dock="Bottom" Margin="0,8,0,0">
+                                            <Button DockPanel.Dock="Right" Width="36" Margin="6,0,0,0" Content="↓" Click="MusicDown_Click" ToolTip="Move down" AutomationProperties.Name="Move down"/>
+                                            <Button DockPanel.Dock="Right" Width="36" Margin="6,0,0,0" Content="↑" Click="MusicUp_Click" ToolTip="Move up" AutomationProperties.Name="Move up"/>
+                                            <Button Content="Remove selected" Click="MusicRemove_Click"/>
+                                        </DockPanel>
+                                        <CheckBox x:Name="MusicJoin" DockPanel.Dock="Bottom" Content="Join queued cues" IsChecked="True" Visibility="Collapsed"
                                                   Margin="0,8,0,0" Click="MusicJoin_Click" ToolTip="Prepare the following raid or dungeon cue in advance and join at the end of the current recording."/>
-                                        <ListBox x:Name="MusicQueue" Margin="0,8" DisplayMemberPath="Label" MinHeight="48" MaxHeight="104" MouseDoubleClick="Queue_DoubleClick" KeyDown="Queue_KeyDown" ScrollViewer.HorizontalScrollBarVisibility="Auto" AutomationProperties.Name="Play queue"
+                                        <ListBox x:Name="MusicQueue" Margin="0" MouseDoubleClick="Queue_DoubleClick" KeyDown="Queue_KeyDown" ScrollViewer.HorizontalScrollBarVisibility="Disabled" AutomationProperties.Name="Play queue"
                                                  PreviewMouseRightButtonDown="MusicList_RightClick" ContextMenuOpening="MusicList_ContextMenuOpening">
+                                            <ListBox.ItemTemplate>
+                                                <DataTemplate>
+                                                    <StackPanel Margin="2,3" ToolTip="{Binding Label}">
+                                                        <DockPanel>
+                                                            <TextBlock DockPanel.Dock="Right" Text="{Binding DurationLabel}" VerticalAlignment="Center" Margin="6,0,0,0"
+                                                                       FontSize="12" Foreground="{DynamicResource TextSecondaryBrush}"/>
+                                                            <TextBlock x:Name="QueueTitle" Text="{Binding Entry.Title}" TextTrimming="CharacterEllipsis"/>
+                                                        </DockPanel>
+                                                        <TextBlock Text="{Binding VersionLabel}" FontSize="12" Foreground="{DynamicResource TextSecondaryBrush}" TextTrimming="CharacterEllipsis"/>
+                                                    </StackPanel>
+                                                    <DataTemplate.Triggers>
+                                                        <DataTrigger Binding="{Binding Current}" Value="True">
+                                                            <Setter TargetName="QueueTitle" Property="Foreground" Value="{DynamicResource InfoTextBrush}"/>
+                                                            <Setter TargetName="QueueTitle" Property="FontWeight" Value="SemiBold"/>
+                                                            <Setter TargetName="QueueTitle" Property="Text" Value="{Binding Entry.Title, StringFormat='♫  {0}'}"/>
+                                                        </DataTrigger>
+                                                    </DataTemplate.Triggers>
+                                                </DataTemplate>
+                                            </ListBox.ItemTemplate>
                                             <ListBox.ContextMenu>
                                                 <ContextMenu>
-                                                    <MenuItem Header="Play" Click="MusicListPlay_Click"/>
+                                                    <MenuItem Header="Play from here" Click="MusicListPlay_Click"/>
                                                     <MenuItem Header="Show in library" Click="MusicListReveal_Click"/>
                                                     <MenuItem x:Name="QueuePhaseMenu" Visibility="Collapsed" Header="Switch at next exit" Click="PhaseListExit_Click"/>
                                                     <MenuItem x:Name="QueueStarMenu" Header="Add to favourites" Click="MusicListStar_Click"/>
                                                     <Separator/>
                                                     <MenuItem Header="Move up" Click="MusicUp_Click"/>
                                                     <MenuItem Header="Move down" Click="MusicDown_Click"/>
+                                                    <MenuItem Header="Move to top" Click="MusicTop_Click"/>
+                                                    <MenuItem Header="Move to bottom" Click="MusicBottom_Click"/>
                                                     <MenuItem Header="Remove from queue" Click="MusicRemove_Click"/>
                                                 </ContextMenu>
                                             </ListBox.ContextMenu>
                                         </ListBox>
-                                        <DockPanel>
-                                            <Button DockPanel.Dock="Right" Width="36" Margin="8,0,0,0" Content="↓" Click="MusicDown_Click" ToolTip="Move down" AutomationProperties.Name="Move down"/>
-                                            <Button DockPanel.Dock="Right" Width="36" Margin="8,0,0,0" Content="↑" Click="MusicUp_Click" ToolTip="Move up" AutomationProperties.Name="Move up"/>
-                                            <Button x:Name="MusicPlayQueue" Content="Play queue" Click="MusicQueuePlay_Click"/>
-                                        </DockPanel>
-                                    </StackPanel>
-                                </ScrollViewer>
+                                    </DockPanel>
+                                    <Border x:Name="MusicQueueFooter" Grid.Row="1" Visibility="Collapsed" BorderThickness="0,1,0,0"
+                                            BorderBrush="{DynamicResource BorderBrush}" Padding="12,9,12,11">
+                                        <StackPanel>
+                                            <DockPanel Margin="0,0,0,6">
+                                                <Button x:Name="MusicQueueUndo" DockPanel.Dock="Right" Content="Undo" Visibility="Collapsed" Margin="6,0,0,0"
+                                                        Padding="8,1" MinHeight="22" Click="UndoQueue_Click" ToolTip="Undo last queue edit"/>
+                                                <TextBlock x:Name="MusicUpNext" TextTrimming="CharacterEllipsis" VerticalAlignment="Center"
+                                                           Foreground="{DynamicResource InfoTextBrush}" ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}"/>
+                                            </DockPanel>
+                                            <UniformGrid x:Name="MusicQueueButtons" Columns="2">
+                                                <Button x:Name="MusicQueueToggle" Margin="0,0,4,0" Click="MusicQueueToggle_Click"/>
+                                                <Button x:Name="MusicPlayQueue" Margin="4,0,0,0" Content="Play queue" Click="MusicQueuePlay_Click" ToolTip="Play from the first item in the queue"/>
+                                            </UniformGrid>
+                                        </StackPanel>
+                                    </Border>
+                                </Grid>
                             </Border>
                         </Grid>
                     </DockPanel>

@@ -3,9 +3,20 @@ using System.Runtime.InteropServices;
 namespace Arkive.Core.Audio;
 
 /// <summary>One decoded recording, interleaved by frame. Only PCM data is held while playing.</summary>
-public sealed record MusicPcm(int Rate, int Channels, short[] Samples)
+public sealed record MusicPcm
 {
-    public int Frames => Samples.Length / Channels;
+    public int Rate { get; init; }
+    public int Channels { get; }
+    public float[] Data { get; }
+    public int Frames => Data.Length / Channels;
+
+    private MusicPcm(int rate, int channels, float[] samples) => (Rate, Channels, Data) = (rate, channels, samples);
+    public MusicPcm(int rate, int channels, short[] samples)
+        : this(rate, channels, Array.ConvertAll(samples, s => s / 32768f)) { }
+
+    // PCM16 is only needed by legacy callers and the 16-bit file writers.
+    public short[] Samples => Array.ConvertAll(Data, ToPcm16);
+    internal static short ToPcm16(float value) => (short)Math.Clamp(MathF.Round(value * 32768f), short.MinValue, short.MaxValue);
 
     public static MusicPcm Load(string path, CancellationToken token)
     {
@@ -14,7 +25,7 @@ public sealed record MusicPcm(int Rate, int Channels, short[] Samples)
         if (file.ReadUInt32() != 0x46464952) throw new InvalidDataException("Expected a RIFF preview.");
         input.Position = 8;
         if (file.ReadUInt32() != 0x45564157) throw new InvalidDataException("Expected a WAV preview.");
-        int rate = 0, channels = 0;
+        int rate = 0, channels = 0, bytesPerSample = 0;
         while (input.Position + 8 <= input.Length)
         {
             var tag = file.ReadUInt32();
@@ -27,19 +38,30 @@ public sealed record MusicPcm(int Rate, int Channels, short[] Samples)
                 channels = file.ReadUInt16();
                 rate = file.ReadInt32();
                 input.Position += 6;
-                if (codec != 1 || file.ReadUInt16() != 16 || channels is < 1 or > 8 || rate is < 8000 or > 192000)
-                    throw new InvalidDataException("Expected a 16-bit PCM preview.");
+                var bits = file.ReadUInt16();
+                if ((codec, bits) is not ((1, 16) or (3, 32)) || channels is < 1 or > 8 || rate is < 8000 or > 192000)
+                    throw new InvalidDataException("Expected PCM16 or 32-bit floating-point audio.");
+                bytesPerSample = bits / 8;
             }
-            else if (tag == 0x61746164 && rate > 0 && size is > 0 and <= 536870912 && size % (channels * 2) == 0)
+            else if (tag == 0x61746164 && rate > 0 && size is > 0 and <= 1073741824 && size % (channels * bytesPerSample) == 0)
             {
-                var samples = new short[size / 2];
-                var bytes = MemoryMarshal.AsBytes(samples.AsSpan());
-                while (!bytes.IsEmpty)
+                var samples = new float[checked((int)size / bytesPerSample)];
+                var remaining = samples.AsSpan();
+                while (!remaining.IsEmpty)
                 {
                     token.ThrowIfCancellationRequested();
-                    var count = Math.Min(bytes.Length, 262144);
-                    input.ReadExactly(bytes[..count]);
-                    bytes = bytes[count..];
+                    var block = remaining[..Math.Min(remaining.Length, 65536)];
+                    var bytes = MemoryMarshal.AsBytes(block)[..(block.Length * bytesPerSample)];
+                    input.ReadExactly(bytes);
+                    if (bytesPerSample == 2)
+                    {
+                        // Expand backwards so the destination never overwrites unread samples.
+                        var pcm = MemoryMarshal.Cast<byte, short>(bytes);
+                        for (int i = block.Length - 1; i >= 0; i--) block[i] = pcm[i] / 32768f;
+                    }
+                    else foreach (float value in block)
+                        if (!float.IsFinite(value)) throw new InvalidDataException("Invalid floating-point sample.");
+                    remaining = remaining[block.Length..];
                 }
                 return new(rate, channels, samples);
             }
@@ -52,10 +74,10 @@ public sealed record MusicPcm(int Rate, int Channels, short[] Samples)
     {
         if (Rate != other.Rate || Channels != other.Channels || Math.Abs(Frames - other.Frames) > Rate / 500) return 0;
         double a = 0, b = 0, dot = 0;
-        for (var i = 0; i < Math.Min(Samples.Length, other.Samples.Length); i++)
+        for (var i = 0; i < Math.Min(Data.Length, other.Data.Length); i++)
         {
             if ((i & 65535) == 0) token.ThrowIfCancellationRequested();
-            double x = Samples[i], y = other.Samples[i];
+            double x = Data[i], y = other.Data[i];
             a += x * x;
             b += y * y;
             dot += x * y;
@@ -67,7 +89,7 @@ public sealed record MusicPcm(int Rate, int Channels, short[] Samples)
 /// <summary>Sample-clock timeline shared by seeking, playback, waveform and export. Repeats reuse the same PCM.</summary>
 public sealed class MusicTimeline
 {
-    private sealed record Segment(MusicPcm Pcm, int First, int Last, int Offset, int Span, int Tail);
+    private sealed record Segment(MusicPcm Pcm, int First, int Last, int Offset, int Span, int Tail, MusicRateConverter? Converter);
     private readonly Segment[] _segments;
     private readonly int[] _starts;
     private readonly int _maxTail, _maxLead, _firstLoop;
@@ -81,6 +103,7 @@ public sealed class MusicTimeline
     public int Frames { get; }
     public int TailFrames { get; }
     public double Seconds => (double)Frames / Rate;
+    public bool ConvertedRate { get; }
 
     public static async Task<MusicTimeline> LoadAsync(MusicVersion version, int plays, SoundCatalog catalog,
         SoundPreviewService preview, CancellationToken token, int? outputRate = null)
@@ -96,7 +119,7 @@ public sealed class MusicTimeline
                 continue;
             }
             var clip = catalog.Clip(part.Source) ?? throw new InvalidDataException($"Missing source {part.Source}.");
-            var path = await preview.GetWavAsync(clip, token).ConfigureAwait(false);
+            var path = await preview.GetMusicWavAsync(clip, token).ConfigureAwait(false);
             var pcm = await Task.Run(() => MusicPcm.Load(path, token), token).ConfigureAwait(false);
             decoded.Add(part.Source, pcm);
             audio.Add(pcm);
@@ -117,6 +140,7 @@ public sealed class MusicTimeline
             throw new InvalidDataException("The segments have incompatible channels or no samples. Choose a single clip.");
         Plays = version.Loops ? plays : 1;
         var parts = new Segment[audio.Count];
+        var converters = new Dictionary<int, MusicRateConverter>();
         int FramesAt(double ms) => checked((int)Math.Round(ms * Rate / 1000));
         for (int i = 0; i < audio.Count; i++)
         {
@@ -131,8 +155,12 @@ public sealed class MusicTimeline
             var segmentEnd = FramesAt((part.SegmentMs ?? fileLength) - part.EntryMs);
             if (span <= 0 || last <= first || offset + first >= span || offset + last <= 0)
                 throw new InvalidDataException("The cue has invalid timing. Choose a single clip instead.");
-            parts[i] = new(pcm, first, last, offset, span, Math.Max(0, Math.Min(segmentEnd, offset + last) - span));
+            if (pcm.Rate != Rate && !converters.ContainsKey(pcm.Rate))
+                converters.Add(pcm.Rate, new MusicRateConverter(pcm.Rate, Rate));
+            parts[i] = new(pcm, first, last, offset, span, Math.Max(0, Math.Min(segmentEnd, offset + last) - span),
+                converters.GetValueOrDefault(pcm.Rate));
         }
+        ConvertedRate = converters.Count != 0;
         // Store references and sample offsets only. A long repeated raid passage never copies PCM.
         var segments = new List<Segment>();
         var starts = new List<int>();
@@ -171,7 +199,7 @@ public sealed class MusicTimeline
     }
 
     /// <summary>Mix only the incoming segment's pre-entry audio before its entry marker.</summary>
-    public void MixLead(int relativeStart, Span<short> samples)
+    public void MixLead(int relativeStart, Span<float> samples)
     {
         if (relativeStart >= 0 || relativeStart + samples.Length / Channels > 0)
             throw new ArgumentOutOfRangeException(nameof(relativeStart));
@@ -179,7 +207,7 @@ public sealed class MusicTimeline
     }
 
     /// <summary>Mix up to and past an exit without starting the segments being skipped.</summary>
-    public void MixUntilExit(int start, Span<short> samples, int exit, bool continuingLoop)
+    public void MixUntilExit(int start, Span<float> samples, int exit, bool continuingLoop)
     {
         if (continuingLoop) Mix(_segments[^1], IntroFrames - _segments[^1].Span - start, samples);
         int first = Array.BinarySearch(_starts, start - _maxTail);
@@ -201,11 +229,39 @@ public sealed class MusicTimeline
     // Repeat positions are absolute frame counts. Carry post-exit tails over the next entry without introducing a gap.
     public void Render(int start, Span<short> samples, int fadeFrames = 0, bool includeTail = false, bool continuingLoop = false)
     {
-        samples.Clear();
+        if (samples.Length % Channels != 0) throw new ArgumentOutOfRangeException(nameof(samples));
+        Span<float> buffer = stackalloc float[2048];
+        while (!samples.IsEmpty)
+        {
+            var block = buffer[..Math.Min(buffer.Length / Channels * Channels, samples.Length)];
+            RenderFloat(start, block, fadeFrames, includeTail, continuingLoop);
+            for (int i = 0; i < block.Length; i++) samples[i] = MusicPcm.ToPcm16(block[i]);
+            samples = samples[block.Length..];
+            start += block.Length / Channels;
+        }
+    }
+
+    public void RenderFloat(int start, Span<float> samples, int fadeFrames = 0, bool includeTail = false, bool continuingLoop = false)
+    {
         int count = samples.Length / Channels;
         int length = Frames + (includeTail ? TailFrames : 0);
         if (start < 0 || start > length || count > length - start || samples.Length % Channels != 0)
             throw new ArgumentOutOfRangeException(nameof(start));
+        // Bypass arithmetic on uninterrupted native-rate audio, including signed zero.
+        if (fadeFrames == 0 && !continuingLoop && _maxLead == 0 && _maxTail == 0)
+        {
+            int index = Array.BinarySearch(_starts, start);
+            if (index < 0) index = ~index - 1;
+            var part = _segments[index];
+            int local = start - _starts[index];
+            int source = local - part.Offset;
+            if (part.Converter == null && local + count <= part.Span && source >= part.First && source + count <= part.Last)
+            {
+                part.Pcm.Data.AsSpan(source * Channels, samples.Length).CopyTo(samples);
+                return;
+            }
+        }
+        samples.Clear();
         MixUntilExit(start, samples, Frames, continuingLoop);
         if (fadeFrames > 0)
         {
@@ -214,65 +270,51 @@ public sealed class MusicTimeline
             {
                 double gain = (double)(length - start - f - 1) / fadeFrames;
                 for (var c = 0; c < Channels; c++)
-                    samples[f * Channels + c] = (short)(samples[f * Channels + c] * gain);
+                    samples[f * Channels + c] *= (float)gain;
             }
         }
     }
 
-    private void Mix(Segment s, int entry, Span<short> output)
+    private void Mix(Segment s, int entry, Span<float> output)
     {
         int origin = entry + s.Offset;
         var from = Math.Max(0, origin + s.First);
         var to = Math.Min(output.Length / Channels, Math.Min(origin + s.Last, entry + s.Span + s.Tail));
         if (to <= from) return;
-        var src = s.Pcm.Samples;
-        for (var f = from; f < to; f++)
+        var src = s.Pcm.Data;
+        if (s.Converter == null)
         {
-            var dest = f * Channels;
-            var pos = f - origin;
-            if (Rate == s.Pcm.Rate)
-            {
-                for (int c = 0; c < Channels; c++)
-                    output[dest + c] = Saturate(output[dest + c] + src[pos * Channels + c]);
-                continue;
-            }
-            double exact = (double)pos * s.Pcm.Rate / Rate;
-            var a = Math.Min((int)exact, s.Pcm.Frames - 1);
-            var b = Math.Min(a + 1, s.Pcm.Frames - 1);
-            for (int c = 0; c < Channels; c++)
-            {
-                var value = src[a * Channels + c];
-                output[dest + c] = Saturate(output[dest + c] + value + (int)((src[b * Channels + c] - value) * (exact - a)));
-            }
+            int offset = origin * Channels;
+            for (int i = from * Channels; i < to * Channels; i++) output[i] += src[i - offset];
         }
+        else s.Converter.Mix(src, Channels, from - origin, output[(from * Channels)..(to * Channels)]);
     }
-
-    private static short Saturate(int sample) => (short)Math.Clamp(sample, short.MinValue, short.MaxValue);
 
     public double[] Peaks(int bars, CancellationToken token)
     {
         var peaks = new double[bars];
         const int blockFrames = 4096;
-        var scratch = new short[Channels * blockFrames];
+        var scratch = new float[Channels * blockFrames];
         for (var i = 0; i < bars; i++)
         {
             var start = (int)((long)Frames * i / bars);
             var end = Math.Max(start + 1, (int)((long)Frames * (i + 1) / bars));
-            var peak = 0;
+            float peak = 0;
             while (start < end)
             {
                 token.ThrowIfCancellationRequested();
                 var count = Math.Min(blockFrames, end - start);
                 foreach (var sample in PeakSamples(start, scratch.AsSpan(0, count * Channels)))
-                    peak = Math.Max(peak, Math.Abs((int)sample));
+                    peak = Math.Max(peak, Math.Abs(sample));
                 start += count;
             }
-            peaks[i] = peak / 32768d;
+            // Keep peaks above full scale for the player's gain calculation.
+            peaks[i] = peak;
         }
         return peaks;
     }
 
-    private ReadOnlySpan<short> PeakSamples(int start, Span<short> scratch)
+    private ReadOnlySpan<float> PeakSamples(int start, Span<float> scratch)
     {
         var index = Array.BinarySearch(_starts, start);
         if (index < 0) index = ~index - 1;
@@ -280,11 +322,13 @@ public sealed class MusicTimeline
         var from = start - _starts[index];
         var to = from + scratch.Length / Channels;
         // Read PCM directly only when no neighbouring lead or tail can enter this block.
-        if (segment.Pcm.Rate == Rate && from >= _maxTail && to <= segment.Span - _maxLead &&
+        if (segment.Converter == null && from >= _maxTail && to <= segment.Span - _maxLead &&
             from - segment.Offset >= segment.First && to - segment.Offset <= segment.Last)
-            return segment.Pcm.Samples.AsSpan((from - segment.Offset) * Channels, scratch.Length);
+        {
+            return segment.Pcm.Data.AsSpan((from - segment.Offset) * Channels, scratch.Length);
+        }
 
-        Render(start, scratch);
+        RenderFloat(start, scratch);
         return scratch;
     }
 }

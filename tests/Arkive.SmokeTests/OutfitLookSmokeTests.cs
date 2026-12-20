@@ -11,6 +11,7 @@ internal static class OutfitLookSmokeTests
         new("writes item looks into data4.lpk and puts the game's file back byte for byte", TestLookArchive),
         new("resolves item looks between mods, notices a game update and rebases the mod", TestLookMods),
         new("points a swapped piece's look at the donor's materials and their dyed versions", TestSwapLooks),
+        new("outfit swap previews missing colour variants and lost dye references without writing", TestSwapLookPreview),
         new("gives a swapped piece's colour variant look the donor's matching variant", TestSwapLookVariants),
         new("turns an outfit piece's options into item look changes and mesh links, and undoes them", TestPieceOptions),
         new("tells a picture that stores transparency from one that stores none", TestPngTransparency),
@@ -230,6 +231,30 @@ internal static class OutfitLookSmokeTests
             "added slots follow the look's own, a material with no dyed version stands for it");
         archive.WriteAsync(edits).GetAwaiter().GetResult();
         Assert(LiveLook(path).Materials.Count == 5, "the swap's look changes write into data4.lpk");
+    });
+
+    private static void TestSwapLookPreview() => InWorkspace((efGame, data) =>
+    {
+        var path = Path.Combine(efGame, "data4.lpk");
+        const string variant = OutfitLooks.Folder + "EFDLItem_PC_T-1_Upper.PC_T-1_Upper.loa";
+        LostArkDataArchive.Create([
+            new(UpperEntry, TargetUpper()), new(variant, TargetUpper()),
+            new(DonorEntry, Look("PC_D_Upper_SK", [Mat("PC_D_Upper_MI"), Mat("PC_D_Upper1_MI")], ["", ""])),
+        ], path);
+        var before = File.ReadAllBytes(path);
+        var notes = OutfitSwapLooks.Preview(new OutfitLookArchive(efGame, data, new NoGame()), ["PC_D_Upper_SK"], [SwapPiece()]);
+        Assert(notes.Count(n => n.Contains("variant -1")) == 1 && notes.Any(n => n.Contains("lose a separate dye")),
+            $"warn about fallback and lost dye before saving. {string.Join(" ", notes)}");
+        Assert(before.SequenceEqual(File.ReadAllBytes(path)), "preview leaves the game archive alone");
+        var other = Path.Combine(efGame, "other");
+        Directory.CreateDirectory(other);
+        LostArkDataArchive.Create([new(UpperEntry, Look("PC_T_Upper_SK",
+            [Mat("PC_T_Upper_MI"), Mat("PC_T_Upper1_MI"), Mat("PC_B_Base_Upper_MI")], [])),
+            new(DonorEntry, DonorUpper())], Path.Combine(other, "data4.lpk"));
+        var plain = OutfitSwapLooks.Preview(new OutfitLookArchive(other, data, new NoGame()), ["PC_D_Upper_SK"], [SwapPiece()]);
+        Assert(plain.Any(n => n.Contains("cannot store")) && plain.Any(n => n.Contains("0 of 2")) && plain.Any(n => n.Contains("Body skin uses 1")),
+            $"a target with no dye list drops donor references. {string.Join(" ", plain)}");
+        Assert(OutfitSwapLooks.Preview(null, [], []).Single().Contains("data4.lpk"), "missing archive is explained");
     });
 
     private static void TestSwapLookVariants() => InWorkspace((efGame, data) =>

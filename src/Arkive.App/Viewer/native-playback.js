@@ -2,7 +2,7 @@ import { captureFrame, writeFrame } from './native-frame.js';
 import { captureScene } from './native-scene.js';
 
 export function createEffectPreview(button, host, viewerWindow) {
-  let timer, available;
+  let timer, available, thumbnail;
   function awaitHost(handshake) {
     clearTimeout(timer);
     available = undefined;
@@ -15,6 +15,7 @@ export function createEffectPreview(button, host, viewerWindow) {
     () => !button.hidden, viewerWindow);
   host?.addEventListener('message', ({ data }) => {
     if (data?.type === 'load') {
+      thumbnail = data.libraryThumbnail;
       awaitHost(data.nativeHandshake);
       playback.switchAttack();
       button.hidden = true;
@@ -25,7 +26,18 @@ export function createEffectPreview(button, host, viewerWindow) {
       available = data.available;
       if (data.available) playback.enable();
       else viewerWindow()?.arkiveViewer?.requestRender();
-    } else if (data?.type === 'nativeResult') playback.show(data);
+    } else if (data?.type === 'nativeResult') {
+      const frame = playback.show(data);
+      if (!thumbnail || !frame) return;
+      const id = thumbnail;
+      thumbnail = null;
+      const still = document.createElement('canvas');
+      const scale = Math.min(1, 512 / Math.max(frame.width, frame.height));
+      still.width = Math.max(1, Math.round(frame.width * scale));
+      still.height = Math.max(1, Math.round(frame.height * scale));
+      still.getContext('2d').drawImage(frame, 0, 0, still.width, still.height);
+      host.postMessage({ type: 'libraryThumbnail', id, image: still.toDataURL('image/jpeg', .92).split(',')[1] });
+    }
   });
   return {
     render: playback.render, refresh: playback.refresh, capture: playback.capture,
@@ -175,6 +187,7 @@ export function createNativePlayback(button, status, post, ready, viewerWindow, 
       canvas.getContext('2d', { alpha: false }).putImageData(image, 0, 0);
       canvas.hidden = false;
       if (frame.redraw) frame.viewer.requestRender();
+      return canvas;
     } catch (error) { stop(error.message); }
   }
   async function capture(viewer, player, output, bakeSlot, size, lod) {

@@ -24,12 +24,18 @@ public partial class MainWindow
         UpdatePhaseControls();
     }
 
+    private MusicRow? RowFor(MusicEntry entry)
+    {
+        var rows = MusicGrid.Items.OfType<MusicRow>();
+        return (SpecificLocation ? rows.FirstOrDefault(r => r.Entry.Key == entry.Key) : null) ??
+            rows.FirstOrDefault(r => SameRecording(r.Entry, entry));
+    }
+
     private void UpdatePlayingRow()
     {
         UpdatePlayerCover();
         UpdatePlayingFavourite();
-        var next = _playing == null || _musicActivity == "" ? null :
-            MusicGrid.Items.OfType<MusicRow>().FirstOrDefault(r => SameRecording(r.Entry, _playing.Entry));
+        var next = _playing == null || _musicActivity == "" ? null : RowFor(_playing.Entry);
         if (_activeMusicRow != null && _activeMusicRow != next) _activeMusicRow.Activity = "";
         _activeMusicRow = next;
         if (next != null) next.Activity = _musicActivity;
@@ -62,7 +68,7 @@ public partial class MainWindow
     private void RevealMusic(MusicPick? pick, bool clearIfHidden = true)
     {
         if (pick == null || _music == null) return;
-        var row = MusicGrid.Items.OfType<MusicRow>().FirstOrDefault(r => SameRecording(r.Entry, pick.Entry));
+        var row = RowFor(pick.Entry);
         if (row == null && clearIfHidden)
         {
             _musicUpdating = true;
@@ -70,9 +76,10 @@ public partial class MainWindow
             MusicStars.IsChecked = false;
             MusicSection.SelectedIndex = 0;
             ChangeMusicSection();
-            row = MusicGrid.Items.OfType<MusicRow>().FirstOrDefault(r => SameRecording(r.Entry, pick.Entry));
+            row = RowFor(pick.Entry);
         }
         if (row == null) return;
+        if (clearIfHidden) ShowQueue(false);
         MusicGrid.SelectedItem = row;
         if (SelectedMusic != pick.Entry) SelectMusicVersion(pick.Version.Key);
         MusicVersions.SelectedItem = pick.Version;
@@ -109,14 +116,13 @@ public partial class MainWindow
     private void MusicNextInQueue_Click(object sender, RoutedEventArgs e)
     {
         if (SelectedPick is not { } pick) return;
-        int current = _queue.FindIndex(p => ReferenceEquals(p, _playing));
-        _queue.Insert(current + 1, pick);
+        BeforeQueueEdit();
+        var position = _resumeQueueAt is int gap
+            ? (gap < _order.Count ? _queue.IndexOf(_order[gap]) : _queue.Count)
+            : _queue.FindIndex(p => p == _playing) + 1;
+        _queue.Insert(position, pick);
+        _playNext = pick;
         SaveMusicQueue();
-        if (MusicShuffle.IsChecked == true)
-        {
-            _order.RemoveAt(_order.FindIndex(p => ReferenceEquals(p, pick)));
-            _order.Insert(_queueIndex + 1, pick);
-        }
         MusicCount.Text = $"Up next · {pick.Entry.Title}";
     }
 

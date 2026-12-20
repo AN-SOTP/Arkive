@@ -95,7 +95,7 @@ public partial class MainWindow
             : $"Update not installed: {failure.Reason}";
         Log($"Application update not installed: {failure.Reason} [{exception.GetType().Name}]");
         if (!cancelledByUser && !_applicationUpdateCancellation.IsCancellationRequested)
-            ArkiveDialog.Show(this, failure.Text, "Arkive update failed", MessageBoxButton.OK, MessageBoxImage.Warning);
+            ArkiveDialog.Show(this, failure.Text, "Arkive update failed", MessageBoxButton.OK, MessageBoxImage.Warning, showArtwork: true);
     }
 
     private static bool InstalledWithSetup => File.Exists(Path.Combine(AppContext.BaseDirectory, ArkiveRuntimePaths.InstallationMarker));
@@ -115,7 +115,7 @@ public partial class MainWindow
                 $"Arkive {release.Version.ToString(3)} is available (you have {ArkiveReleasePolicy.CurrentVersion.ToString(3)}).\n\n" +
                 "Install it now? Arkive closes, installs the update and opens again. Your mods, drafts and backups are kept.\n\n" +
                 "Choose No to carry on with this version. You can install the update later from the notice at the top.",
-                "Arkive update available", MessageBoxButton.YesNo, MessageBoxImage.Question) != MessageBoxResult.Yes)
+                "Arkive update available", MessageBoxButton.YesNo, MessageBoxImage.Question, showArtwork: true) != MessageBoxResult.Yes)
         {
             Log($"Startup update declined: version={release.Version.ToString(3)}.");
             return false;
@@ -139,7 +139,7 @@ public partial class MainWindow
             return;
         }
         if (ArkiveDialog.Show(this, $"Download and install Arkive {release.Version.ToString(3)}? Arkive will close and reopen. The installer is SHA-256 verified; this preview release is not code-signed.",
-            "Install application update", MessageBoxButton.YesNo, MessageBoxImage.Question) != MessageBoxResult.Yes) return;
+            "Install application update", MessageBoxButton.YesNo, MessageBoxImage.Question, showArtwork: true) != MessageBoxResult.Yes) return;
         await InstallApplicationUpdateAsync(release);
     }
 

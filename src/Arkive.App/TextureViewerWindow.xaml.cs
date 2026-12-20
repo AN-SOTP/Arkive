@@ -222,7 +222,7 @@ public partial class TextureViewerWindow : Window
         SaveButton.IsEnabled = !_savedChanges || HasPendingChange;
     }
 
-    private static BitmapSource ToBitmap(RgbaImage image)
+    internal static BitmapSource ToBitmap(RgbaImage image)
     {
         var bgra = new byte[image.Pixels.Length];
         for (var index = 0; index < bgra.Length; index += 4)

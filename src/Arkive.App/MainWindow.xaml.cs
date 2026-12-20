@@ -441,6 +441,7 @@ public partial class MainWindow : Window
         BannerArtworkManager.ApplyPalette(_activeBannerArtwork, _effectiveAppearanceTheme);
 
         InitializeComponent();
+        InitializeVisualLibrary();
         InitializeBodyProportionsTab();
         InitializeWorkshopKinds();
         ApplyBannerArtwork(_activeBannerArtwork);

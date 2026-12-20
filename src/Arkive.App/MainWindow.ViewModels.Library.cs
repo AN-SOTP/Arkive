@@ -43,6 +43,25 @@ public partial class MainWindow : Window
     {
         public string Size => $"{SerialSize:N0}";
 
+        public string Identity => IsLibrarySoundRow(this) ? $"{SourcePath}|{PackageAlias}|{ObjectName}" :
+            $"{SourcePath}|{ExportIndex}|{ClassName}|{ObjectName}";
+        public string Subtitle => string.IsNullOrEmpty(InGameNames) ? "No linked name" : ObjectName;
+        public string InspectorSubtitle => !string.IsNullOrEmpty(InGameNames) ? ObjectName : $"{PackageAlias} / {ClassName}";
+
+        public string Title => GameMetadata.FirstOrDefault(item => item.EntityType == "Item" &&
+            item.Relation == GameAssetAssociationRelation.LookFileReference)?.DisplayName
+            ?? (string.IsNullOrEmpty(InGameNames) ? ObjectName : InGameNames);
+
+        public string Glyph => Category switch
+        {
+            "SkeletalMesh" or "StaticMesh" => "M12 2 21 7v10l-9 5-9-5V7zM3 7l9 5 9-5M12 12v10",
+            "Texture" => "M2 4h20v16H2zM2 17l6-6 5 5 3-3 6 6M15 8h1",
+            "Material" => "M3 7 12 2l9 5-9 5zM3 12l9 5 9-5M3 17l9 5 9-5",
+            "Sound" => "M4 9h5l5-5v16l-5-5H4zM18 8q4 4 0 8",
+            "Animation" => "M6 3l15 9-15 9z",
+            _ => "M5 2h9l5 5v15H5zM14 2v6h5M9 12h6m-6 4h6"
+        };
+
         public string DisplaySize => ClassName == LibrarySoundClass ? "—" : FormatByteSize(SerialSize);
 
         public string TypeTitle => ClassName == LibrarySoundClass ? "Sound" :

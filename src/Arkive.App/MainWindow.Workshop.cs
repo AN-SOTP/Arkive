@@ -308,6 +308,8 @@ public partial class MainWindow : Window
             LibrarySearchTextBox.Text,
             archetype);
         LibrarySuggestionsGrid.ItemsSource = suggestions;
+        LibrarySuggestionsGrid.Visibility = suggestions.Count == 0 ? Visibility.Collapsed : Visibility.Visible;
+        LibraryFacetGroups.ItemsSource = null;
         LibraryDiscoveryExpander.IsExpanded = true;
         LibraryFacetText.Text = suggestions.Count == 0
             ? "No database name begins with every search term. Try a shorter item, character, or NPC name."
@@ -351,6 +353,7 @@ public partial class MainWindow : Window
         try
         {
             LibrarySearchScopeComboBox.SelectedIndex = 0;
+            LibraryCollection.SelectedIndex = 0;
             LibraryKindComboBox.SelectedIndex = 0;
             LibraryArchetypeComboBox.SelectedIndex = 0;
             LibrarySortComboBox.SelectedIndex = 0;
@@ -393,7 +396,11 @@ public partial class MainWindow : Window
 
     private async Task<PackageIndexSearchResult> ApplyLibraryFilterAsync(string trigger = "user")
     {
+        var generation = ++_libraryQuery;
+        _librarySearchCancellation?.Cancel();
+        StopPictures();
         await EnsureGameDatabaseAsync("Asset Library search");
+        if (generation != _libraryQuery) return new PackageIndexSearchResult([], 0, 0, 0, WasCancelled: true);
         if (LibraryGrid is null ||
             LibrarySearchTextBox is null ||
             LibrarySearchScopeComboBox is null ||
@@ -417,8 +424,13 @@ public partial class MainWindow : Window
             ? selectedScope
             : PackageIndexSearchScope.AllFields;
         _displayedLibrarySearch = null;
-        _librarySearchCancellation?.Cancel();
+        LibrarySuggestionsGrid.ItemsSource = null;
+        LibrarySuggestionsGrid.Visibility = Visibility.Collapsed;
+        LibraryFacetGroups.ItemsSource = null;
+        LibraryFacetText.Text = "Search to see category, class-type, and evidence counts.";
         _librarySearchCancellation = null;
+        LibraryZonePanel.Visibility = Visibility.Collapsed;
+        UpdateLibraryLegend();
         if (string.IsNullOrEmpty(_libraryRootPath))
         {
             LibraryGrid.ItemsSource = Array.Empty<LibraryAssetRow>();
@@ -426,7 +438,7 @@ public partial class MainWindow : Window
             return new PackageIndexSearchResult([], 0, 0, 0);
         }
 
-        if (category == LibrarySoundCategory) return await ApplyLibrarySoundFilterAsync(query);
+        if (category == LibrarySoundCategory) return await ApplyLibrarySoundFilterAsync(query, generation);
 
         if (string.IsNullOrEmpty(query) && string.IsNullOrEmpty(category) &&
             string.IsNullOrEmpty(archetype))
@@ -476,7 +488,7 @@ public partial class MainWindow : Window
             }
             if (!searchCancellation.IsCancellationRequested)
                 result = await AddMapNamesAsync(result, token);
-            if (!searchCancellation.IsCancellationRequested) await ShowZoneCardsAsync(query, category, archetype);
+            if (!searchCancellation.IsCancellationRequested) await ShowZoneCardsAsync(query, category, archetype, token);
             token.ThrowIfCancellationRequested();
             prepared = await Task.Run(() => PrepareLibraryRows(result.Matches, query, searchScope), token);
         }
@@ -579,20 +591,22 @@ public partial class MainWindow : Window
         var previous = LibraryGrid.SelectedItem as LibraryAssetRow;
         var rows = ranked.Select(item => item.Row).ToArray();
         LibraryGrid.ItemsSource = rows;
+        SchedulePictures();
         if (previous is not null && rows.Any(row => ReferenceEquals(row, previous)))
             LibraryGrid.SelectedItem = previous;
         var facets = _assetDiscoveryService.BuildFacets(ranked.Select(item => item.Match));
-        LibraryFacetText.Text = facets.Count == 0
-            ? "No result facets are available."
-            : string.Join(Environment.NewLine, facets
-                .GroupBy(item => item.Group)
-                .Select(group => $"{group.Key}: " + string.Join(", ", group.Take(6)
-                    .Select(item => $"{item.Value} {item.Count:N0}"))));
+        LibraryFacetText.Text = facets.Count == 0 ? "No result facets are available." : "";
+        LibraryFacetGroups.ItemsSource = facets.GroupBy(item => item.Group).Select(group => new
+        {
+            Title = group.Key.ToUpperInvariant(),
+            Values = string.Join(" / ", group.Select(item => $"{item.Value} {item.Count:N0}"))
+        }).ToArray();
         return rows.Length;
     }
 
     private void LibraryGrid_SelectionChanged(object sender, SelectionChangedEventArgs e)
     {
+        LibrarySelectionChanged();
         UpdateLibraryActionState();
         if (LibraryGrid.SelectedItem is LibraryAssetRow row)
         {
@@ -650,10 +664,11 @@ public partial class MainWindow : Window
     {
         if (e.ChangedButton != System.Windows.Input.MouseButton.Left ||
             e.OriginalSource is not DependencyObject source ||
-            ItemsControl.ContainerFromElement(LibraryGrid, source) is not DataGridRow)
-        {
+            source is FrameworkElement { TemplatedParent: CheckBox } ||
+            ItemsControl.ContainerFromElement((ItemsControl)sender, source) is not (DataGridRow or ListBoxItem) ||
+            LibraryGrid.SelectedItem is not LibraryAssetRow selected)
             return;
-        }
+        RememberLibraryOpen(selected);
 
         if (LibraryGrid.SelectedItem is LibraryAssetRow sound && IsLibrarySoundRow(sound))
             OpenLibrarySound(sound);

@@ -85,6 +85,7 @@ public partial class MainWindow
     {
         var client = (FrameworkElement)Content;
         NavigationRail.Width = Math.Clamp(Math.Round(client.ActualWidth * 0.14), 182, 215);
+        UpdateLibraryRail();
         // Keep the taller artwork on desktop, but return space to the tables on short displays.
         WorkspaceBanner.Height = Math.Clamp(Math.Round(86 + (client.ActualHeight - 768) / 3), 86, 116);
         foreach (Button tab in WorkspaceTabs.Children)
@@ -118,6 +119,7 @@ public partial class MainWindow
         var page = MainTabControl.SelectedItem == ModifiedUpksTab
             ? ModifiedUpksInnerTabControl.SelectedItem : MainTabControl.SelectedItem;
         var current = _destinations.FirstOrDefault(d => d.Page == page) ?? _destinations.First(d => d.Page == ModLibraryTab);
+        UpdateLibraryRail();
         if (_workspace != current.Workspace)
         {
             _workspace = current.Workspace;

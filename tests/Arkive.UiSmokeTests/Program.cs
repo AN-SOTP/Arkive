@@ -33,6 +33,8 @@ internal static class Program
             {
                 if (args is ["--public-screenshots", var destination])
                     await PublicScreenshotCapture.RunAsync(root, destination);
+                else if (args is ["--library", var packages, var index, var mapping, var images])
+                    await LibraryChecks.CaptureAsync(CreateWindow(root), packages, index, mapping, images);
                 else if (args is ["--studio", var indexPath, var metadataPath])
                     await StudioChecks.VerifyAsync(CreateWindow(root), indexPath, metadataPath);
                 else if (args is ["--particles", ..])

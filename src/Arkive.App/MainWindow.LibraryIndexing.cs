@@ -155,6 +155,7 @@ public partial class MainWindow : Window
             LibraryCancelButton.IsEnabled = false;
             LibraryWorkersComboBox.IsEnabled = true;
             ResetBossModels();
+            ResetPictures();
             await LoadLibraryDocumentsAsync("index build/update completion");
             await RefreshIndexHealthIfShownAsync();
             TrySaveSettings("index build/update finished");

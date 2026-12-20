@@ -1,4 +1,7 @@
+using System.IO;
 using System.Numerics;
+using System.Runtime.InteropServices;
+using Arkive.Core.Viewer;
 using Vortice.Direct3D;
 using Vortice.Direct3D11;
 using Vortice.DXGI;
@@ -10,6 +13,68 @@ public sealed partial class NativeParticleRenderer
 {
     private sealed partial class Pass
     {
+        private ID3D11Buffer? _incident;
+        private bool _gameCube;
+
+        private void UpdateEnvironment(NativeProbe? probe)
+        {
+            if (probe == null) return;
+            if (probe.Kind != 5)
+            {
+                UpdateMap(ref _environment, probe);
+                _gameCube = false;
+                return;
+            }
+            const int levels = GameEnvironmentCube.Levels, width = GameEnvironmentCube.Size;
+            if (probe.Pixels.Length != GameEnvironmentCube.Length) throw new InvalidDataException("Invalid reflection data.");
+            // The source is linear RGBM (sRGB disabled). The hardware interpolates RGB and M
+            // separately, across both mip levels and face boundaries, before the shader decodes.
+            using var cube = device.CreateTexture2D(Format.R8G8B8A8_UNorm, width, width, arraySize: 6,
+                mipLevels: levels, bindFlags: BindFlags.ShaderResource, miscFlags: ResourceOptionFlags.TextureCube);
+            int offset = 0;
+            for (int face = 0; face < 6; face++)
+                for (int mip = 0; mip < levels; mip++)
+                {
+                    int size = width >> mip, bytes = 4 * size * size;
+                    context.UpdateSubresource<byte>(probe.Pixels.AsSpan(offset, bytes), cube,
+                        (uint)(face * levels + mip), (uint)(size * 4));
+                    offset += bytes;
+                }
+            var sh = MemoryMarshal.Cast<byte, float>(probe.Pixels.AsSpan(offset));
+            var values = new Vector4[8];
+            var angle = probe.Values[0];
+            values[0] = new(MathF.Cos(angle), MathF.Sin(angle), probe.Values[1], sh[0] + sh[9] + sh[18] > 0 ? 1 : 2);
+            // Project the first three SH bands onto the cosine hemisphere, packed as three
+            // linear terms, three quadratics and the shared x² - y² term used by the game.
+            for (int i = 0; i < 3; i++)
+            {
+                var c = sh[(i * 9)..];
+                values[1 + i] = new(-1.023327f * c[3], -1.023327f * c[1], 1.023327f * c[2], .886227f * c[0] - .247708f * c[6]);
+                values[4 + i] = new(.858086f * c[4], -.858086f * c[5], .743124f * c[6], -.858086f * c[7]);
+                values[7][i] = .429043f * c[8];
+            }
+            if (_incident == null) _incident = Keep(device.CreateBuffer<Vector4>(values, BindFlags.ConstantBuffer));
+            else context.UpdateSubresource(values, _incident);
+            var next = device.CreateShaderResourceView(cube);
+            _environment?.Dispose();
+            _environment = next;
+            _gameCube = true;
+        }
+
+        private void BindEnvironment()
+        {
+            if (_gameCube)
+            {
+                context.PSSetConstantBuffer(8, _incident!);
+                context.PSSetShaderResource(25, _environment!);
+            }
+            else
+            {
+                context.PSUnsetConstantBuffers(8, 1);
+                if (_environment != null) context.PSSetShaderResource(4, _environment);
+            }
+        }
+
         private ID3D11PixelShader? _filterProbe;
         private const string ProbeShader = """
             Texture2D image : register(t0);

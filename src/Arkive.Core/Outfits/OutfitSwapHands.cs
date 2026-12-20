@@ -28,33 +28,44 @@ public static class OutfitSwapHands
         int[] On(bool skin) => mesh.Sections.Where(section => OutfitSwapBodies.IsSkin(mesh.Materials[section.Material]) == skin)
             .SelectMany(section => section.Triangles).Distinct().Where(v => hands[v] >= 0.5f).ToArray();
         var bare = On(true);
-        if (bare.Length < 200) return false;
+        if (bare.Length < 200 || bare.Count(v => mesh.Positions[v].Z < 0) < 100 ||
+            bare.Count(v => mesh.Positions[v].Z > 0) < 100) return false;
         // Cloth lying on the hand's skin (a glove), not hanging past it (a cuff's frill) or small on it (nails, rings).
         var small = SmallOnHands(mesh, hands);
         var tree = new OutfitSwapKdTree(bare.SelectMany(v => new[] { mesh.Positions[v].X, mesh.Positions[v].Y, mesh.Positions[v].Z }).ToArray(), 3);
         Span<int> index = stackalloc int[1];
         Span<float> distance = stackalloc float[1];
-        var covered = 0;
+        int left = 0, right = 0;
         foreach (var v in On(false))
             if (!small[v] && tree.Nearest([mesh.Positions[v].X, mesh.Positions[v].Y, mesh.Positions[v].Z], 1, index, distance) > 0 && distance[0] < 0.006f)
-                covered++;
-        return covered < 100;
+            {
+                if (mesh.Positions[v].Z < 0) left++;
+                else right++;
+            }
+        return left < 75 && right < 75 && left + right < 100;
     }
 
     /// <summary>
-    /// The outfit with its bare hands (and what lies on them: nails, rings) replaced by <paramref name="reference"/>'s,
+    /// The outfit with its bare hands replaced by <paramref name="reference"/>'s,
     /// with the positions the rest of it was fitted to (the new hands come at the reference's own, which is the new body).
     /// The new hands' skin keeps its picture layout (<see cref="OutfitSwapMesh.NativeSkin"/>).
     /// </summary>
     public static (OutfitSwapMesh Mesh, Vector3[] Fitted) WithBodyHands(OutfitSwapMesh mesh, Vector3[] fitted, float[] hands, OutfitSwapMesh reference)
     {
+        // Only use the wider cut if it yields a complete matched pair of wrist loops.
+        var wider = hands.Any(w => w >= 0.3f && w < 0.4f);
+        return Replace(mesh, fitted, hands, reference, wider ? 0.3f : 0.4f);
+    }
+
+    private static (OutfitSwapMesh Mesh, Vector3[] Fitted) Replace(OutfitSwapMesh mesh, Vector3[] fitted, float[] hands,
+        OutfitSwapMesh reference, float cut)
+    {
         var referenceHands = Shares(reference);
         var bones = new Dictionary<string, int>(StringComparer.Ordinal);
         for (var i = 0; i < mesh.BoneNames.Length; i++) bones.TryAdd(mesh.BoneNames[i], i);
 
-        // The outfit's hands go: skin wholly on the hand (a little short of the wrist, so the new hands overlap it there),
-        // and small pieces lying on the fingers (nails, rings).
-        var small = SmallOnHands(mesh, hands);
+        // Keep separate details and their original material. Seat them on the finished hands after layer fitting.
+        if (!SupportsHands(mesh, reference)) return (mesh, fitted);
         var sections = new List<OutfitSwapSection>();
         foreach (var section in mesh.Sections)
         {
@@ -64,7 +75,7 @@ public static class OutfitSwapHands
             for (var i = 0; i + 2 < t.Length; i += 3)
             {
                 int a = t[i], b = t[i + 1], c = t[i + 2];
-                var gone = skin ? hands[a] >= 0.4f && hands[b] >= 0.4f && hands[c] >= 0.4f : small[a] && small[b] && small[c];
+                var gone = skin && hands[a] >= cut && hands[b] >= cut && hands[c] >= cut;
                 if (!gone) kept.AddRange([a, b, c]);
             }
             sections.Add(new OutfitSwapSection(section.Material, kept.ToArray()));
@@ -80,7 +91,6 @@ public static class OutfitSwapHands
         var joints = mesh.Joints.ToList();
         var weights = mesh.Weights.ToList();
         var native = new HashSet<int>(mesh.NativeSkin);
-        var hand = bones.GetValueOrDefault("bip001-l-hand");
         foreach (var section in reference.Sections)
         {
             if (!OutfitSwapBodies.IsSkin(reference.Materials[section.Material])) continue;
@@ -105,7 +115,9 @@ public static class OutfitSwapHands
                         for (var k = 0; k < 4; k++)
                         {
                             var weight = reference.Weights[v * 4 + k];
-                            var bone = weight > 0 && bones.TryGetValue(reference.BoneNames[reference.Joints[v * 4 + k]], out var found) ? found : hand;
+                            // Never assign a missing right-hand joint to the left hand.
+                            if (weight > 0 && !bones.ContainsKey(reference.BoneNames[reference.Joints[v * 4 + k]])) return (mesh, fitted);
+                            var bone = weight > 0 ? bones[reference.BoneNames[reference.Joints[v * 4 + k]]] : 0;
                             joints.Add(bone);
                             weights.Add(weight);
                         }
@@ -120,7 +132,11 @@ public static class OutfitSwapHands
         }
         if (native.Count == mesh.NativeSkin.Count) return (mesh, fitted);
         var joint = new Attributes(positions, normals, tangents, uv0, uv1, colours, joints, weights);
-        Join(sections, materials, native, joint, hands);
+        if (!OutfitSwapSeams.Join(sections, materials, joint, hands.Length, v => v >= hands.Length || hands[v] >= 0.15f, true))
+        {
+            if (cut < 0.4f) return Replace(mesh, fitted, hands, reference, 0.4f);
+            Join(sections, materials, native, joint, hands);
+        }
         var result = new OutfitSwapMesh
         {
             Positions = positions.ToArray(), Normals = normals.ToArray(), Tangents = tangents.ToArray(), Uv0 = uv0.ToArray(), Uv1 = uv1.ToArray(),
@@ -135,7 +151,7 @@ public static class OutfitSwapHands
     /// Closes the wrist: the new hands' open edge is moved onto the outfit's skin edge it meets (and the hand just above
     /// it with it, fading out over 2 cm), taking that edge's bone weights, so no gap shows there, standing or moving.
     /// </summary>
-    private sealed record Attributes(List<Vector3> Positions, List<Vector3> Normals, List<Vector4> Tangents, List<Vector2> Uv0,
+    internal sealed record Attributes(List<Vector3> Positions, List<Vector3> Normals, List<Vector4> Tangents, List<Vector2> Uv0,
         List<Vector2> Uv1, List<byte> Colours, List<int> Joints, List<float> Weights)
     {
         /// <summary>The vertices at the same place as one (split along a picture seam), itself included.</summary>
@@ -353,6 +369,24 @@ public static class OutfitSwapHands
         if (strip.Count == 0) return;
         var at = sections.FindIndex(section => native.Contains(section.Material));
         sections[at] = new OutfitSwapSection(sections[at].Material, [.. sections[at].Triangles, .. strip]);
+    }
+
+    internal static bool SupportsHands(OutfitSwapMesh mesh, OutfitSwapMesh reference)
+    {
+        var names = mesh.BoneNames.ToHashSet(StringComparer.Ordinal);
+        var digits = new HashSet<string>();
+        foreach (var section in reference.Sections.Where(s => OutfitSwapBodies.IsSkin(reference.Materials[s.Material])))
+            foreach (var v in section.Triangles)
+                for (var k = v * 4; k < v * 4 + 4; k++)
+                {
+                    if (reference.Weights[k] <= 0) continue;
+                    var name = reference.BoneNames[reference.Joints[k]];
+                    if (!name.Contains("-finger", StringComparison.Ordinal)) continue;
+                    if (!names.Contains(name)) return false;
+                    digits.Add(name);
+                }
+        return new[] { "l", "r" }.All(side => names.Contains($"bip001-{side}-hand") &&
+            Enumerable.Range(0, 5).All(d => digits.Any(n => n.StartsWith($"bip001-{side}-finger{d}", StringComparison.Ordinal))));
     }
 
     /// <summary>Cloth vertices of small connected pieces lying wholly on the fingers and hand (nails, rings).</summary>

@@ -186,7 +186,7 @@ internal static class ModApplyDialogs
 
     public static bool Blocked(Window owner, ArkiveModApplyPlan plan)
     {
-        var dialog = new DialogWindow(owner, "Changes blocked", symbol: "alert", width: 674);
+        var dialog = new DialogWindow(owner, "Changes blocked", symbol: "alert", width: 674) { ShowArtwork = true };
         dialog.Note("Warning", "No game files changed", "Resolve the following problems before applying changes.");
         dialog.Rows(plan.BlockingProblems.Select(problem => new DialogRow("alert", problem)).ToArray());
         dialog.AllowCopy(string.Join(Environment.NewLine, plan.BlockingProblems));
@@ -207,7 +207,7 @@ internal static class ModApplyDialogs
         var complete = result.Succeeded && changes.Length > 0 && changes.All(p =>
             byName.TryGetValue(p.PhysicalPackageName, out var outcome) && outcome.Finalised);
         var dialog = new DialogWindow(owner, complete ? "Changes applied" : "Apply incomplete",
-            symbol: complete ? "shield" : "alert", width: 674);
+            symbol: complete ? "shield" : "alert", width: 674) { ShowArtwork = !complete };
         if (complete)
         {
             dialog.Note("Success", "All steps completed",

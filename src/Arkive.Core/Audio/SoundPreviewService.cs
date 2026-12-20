@@ -22,29 +22,37 @@ public sealed class SoundPreviewService
 
     public static string? FindDecoder() => UmodelLocator.FindTool(DecoderRelativePath);
 
-    public async Task<string> GetWavAsync(SoundClip clip, CancellationToken cancellationToken = default)
+    public Task<string> GetWavAsync(SoundClip clip, CancellationToken cancellationToken = default) =>
+        GetWavAsync(clip, false, cancellationToken);
+
+    // Keep floating-point music out of the PCM16 cache used by the clip inspector.
+    public Task<string> GetMusicWavAsync(SoundClip clip, CancellationToken cancellationToken = default) =>
+        GetWavAsync(clip, true, cancellationToken);
+
+    private async Task<string> GetWavAsync(SoundClip clip, bool music, CancellationToken cancellationToken)
     {
         await _decode.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
-            return await DecodeOnceAsync(clip, cancellationToken).ConfigureAwait(false);
+            return await DecodeOnceAsync(clip, music, cancellationToken).ConfigureAwait(false);
         }
         finally { _decode.Release(); }
     }
 
-    private async Task<string> DecodeOnceAsync(SoundClip clip, CancellationToken cancellationToken)
+    private async Task<string> DecodeOnceAsync(SoundClip clip, bool music, CancellationToken cancellationToken)
     {
         var wem = await Task.Run(() => SoundCatalog.ReadAudio(clip), cancellationToken).ConfigureAwait(false);
         Directory.CreateDirectory(_cacheDirectory);
         var hash = Convert.ToHexString(SHA256.HashData(wem), 0, 8);
-        var wavPath = Path.Combine(_cacheDirectory, $"once-{clip.SourceId}-{hash}.wav");
+        var format = WemAudio.ReadFormat(wem);
+        var prefix = music && format?.IsPcm != true ? "music-f32" : "once";
+        var wavPath = Path.Combine(_cacheDirectory, $"{prefix}-{clip.SourceId}-{hash}.wav");
         if (File.Exists(wavPath))
         {
             File.SetLastWriteTimeUtc(wavPath, DateTime.UtcNow);
             return wavPath;
         }
 
-        var format = WemAudio.ReadFormat(wem);
         if (format?.IsPcm == true)
         {
             var pending = wavPath + "." + Guid.NewGuid().ToString("N") + ".tmp";
@@ -64,7 +72,7 @@ public sealed class SoundPreviewService
             try
             {
                 await File.WriteAllBytesAsync(wemPath, wem, cancellationToken).ConfigureAwait(false);
-                await RunDecoderAsync(decoder, wemPath, partial, cancellationToken).ConfigureAwait(false);
+                await RunDecoderAsync(decoder, wemPath, partial, music, cancellationToken).ConfigureAwait(false);
                 File.Move(partial, wavPath, overwrite: true);
             }
             finally
@@ -73,11 +81,11 @@ public sealed class SoundPreviewService
                 TryDelete(partial);
             }
         }
-        Trim();
+        Trim(wavPath);
         return wavPath;
     }
 
-    private static async Task RunDecoderAsync(string decoder, string input, string output, CancellationToken cancellationToken)
+    private static async Task RunDecoderAsync(string decoder, string input, string output, bool music, CancellationToken cancellationToken)
     {
         var start = new ProcessStartInfo(decoder)
         {
@@ -88,6 +96,11 @@ public sealed class SoundPreviewService
             WorkingDirectory = Path.GetDirectoryName(decoder)!,
         };
         start.ArgumentList.Add("-i"); // One pass. The music player schedules loops itself.
+        if (music)
+        {
+            start.ArgumentList.Add("-W");
+            start.ArgumentList.Add("4"); // IEEE float, native rate and channel layout.
+        }
         start.ArgumentList.Add("-o");
         start.ArgumentList.Add(output);
         start.ArgumentList.Add(input);
@@ -111,7 +124,7 @@ public sealed class SoundPreviewService
             throw new InvalidDataException($"The sound could not be decoded: {(message.Length > 0 ? message : $"exit code {process.ExitCode}")}");
     }
 
-    private void Trim()
+    private void Trim(string current)
     {
         var files = new DirectoryInfo(_cacheDirectory).GetFiles("*.wav")
             .OrderByDescending(file => file.LastWriteTimeUtc)
@@ -120,7 +133,7 @@ public sealed class SoundPreviewService
         foreach (var file in files)
         {
             total += file.Length;
-            if (total > CacheLimitBytes) TryDelete(file.FullName);
+            if (total > CacheLimitBytes && !file.FullName.Equals(current, StringComparison.OrdinalIgnoreCase)) TryDelete(file.FullName);
         }
     }
 

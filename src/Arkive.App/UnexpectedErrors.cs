@@ -65,7 +65,7 @@ internal static class UnexpectedErrors
         {
             try
             {
-                var result = ArkiveDialog.Show(owner, notice.Message, notice.Title, buttons, image);
+                var result = ArkiveDialog.Show(owner, notice.Message, notice.Title, buttons, image, showArtwork: true);
                 return notice.OffersReport && result == MessageBoxResult.Yes;
             }
             catch (Exception exception) { SessionLog.WriteUnhandled("themed error dialog", exception); }

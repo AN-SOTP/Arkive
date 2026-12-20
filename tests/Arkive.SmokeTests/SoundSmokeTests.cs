@@ -1,4 +1,5 @@
 using Arkive.Core.Audio;
+using Arkive.Core.Extraction;
 
 namespace Arkive.SmokeTests;
 
@@ -13,8 +14,11 @@ internal static class SoundSmokeTests
         new("fits music segments and their intro to a replacement's length and restores the bank byte for byte", TestFitMusicLength),
         new("reads Jukebox music artwork without requiring newer game tables", TestMusicCovers),
         new("groups music only for equivalent playback and preserves all event uses", TestMusicRecordings),
+        new("searches music for actual gates without matching event fragments or source digits", TestMusicSearch),
+        new("links music to exact levels, triggers and scene handoffs", TestMusicReferences),
         new("maps raid and dungeon checkpoints, story areas and verified music titles", TestMusicActivities),
         new("orders raid gates by map, separates endings and resolves resumed playlists", TestRaidGates),
+        new("preserves Brelshaza battle music and separates original gates from current gates", TestBrelshazaMusic),
         new("renders full raid cycles, repeated intros and exact phase boundaries", TestRaidTimeline),
         new("renders music markers, repeats, cross-segment tails and tagged exports", TestMusicTimeline),
         new("keeps favourite sounds by name and finds them with or without a search", TestFavourites),
@@ -79,6 +83,89 @@ internal static class SoundSmokeTests
             "A playback difference was lost or identical events did not share a recording");
     }
 
+    private static void TestMusicSearch()
+    {
+        static MusicEntry Cue(string name, uint source)
+        {
+            var sound = new SoundEvent(name, "s_bgm_commanderraid", source, [source]);
+            var (group, album, stage) = MusicLibrary.Classify(sound);
+            return new(name, album, group, stage, [new("Clip", sound, [new(source)])]);
+        }
+
+        var target = Cue("bgm_valhatrond_ed_04_m04_battle_kamen", 12345);
+        var wrong = Cue("bgm_valhatrond_ed_01_m04_battle_ending4th", 44);
+        foreach (var term in new[] { "Thaemine G4", "gate 4 thaemine", "Gate:4 battle", "g04", "GATE4" })
+        {
+            var query = new MusicQuery(term);
+            Assert(query.HasGate && query.Matches(target) && !query.Matches(wrong), $"Wrong result for {term}");
+        }
+        Assert(new MusicQuery("44").Matches(wrong) && new MusicQuery(wrong.EventName).Matches(wrong) &&
+            !new MusicQuery("G4 -battle").Matches(target) && new MusicQuery("battle -g1").Matches(target) &&
+            !new MusicQuery("G1 G4").Matches(target), "Music search broke IDs, event names or exclusions");
+        var hidden = Cue("bgm_death_05_m01_scene_entry", 1);
+        var normal = Cue("bgm_death_04_m11_1_scene_clear_normal", 2);
+        var gate = new MusicQuery("G2");
+        Assert(gate.Matches(normal) && !gate.Matches(hidden) && !gate.Matches(normal, true) && gate.Matches(hidden, true),
+            "Gate search mixed two routes");
+        var last = Cue("bgm_death_06_m01_scene_fallingcastle", 3);
+        Assert(new MusicQuery("Denouement G2 Hard+").Matches(last) &&
+            !new MusicQuery("Denouement solo").Matches(last) &&
+            new MusicQuery("Denouement 2-2").Matches(hidden) && !new MusicQuery("Denouement 2-2").Matches(last) &&
+            new MusicQuery("Denouement gate 2-3").Matches(last), "Difficulty or subgate search mixed endings");
+    }
+
+    private static void TestMusicReferences()
+    {
+        const string set = "s_bgm_commanderraid";
+        const string first = "bgm_valhatrond_ed_04_m07_scene_2ndfakeclear";
+        const string second = first + "_skipend";
+        MusicReference At(string name, double time) => new(37124, "Dark Baratron", "level", "scene06a",
+            set + "." + name, "interpdata_3", Track: 482, Seconds: time, Replay: 3712126, Scene: "Apocalyptic Poem");
+        var a = At(first, 0);
+        var b = At(second, 140.00386);
+        var reference = new MusicReferenceIndex([a, a, b]);
+        Assert(reference.All.Count == 2 && reference.For(new(first, set.ToUpperInvariant(), 1, [])).Single() == a &&
+            reference.For(new(first, "s_bgm_other", 1, [])).Length == 0, "A different sound set inherited a scene");
+        var scene = new MusicEntry("Scene", "Thaemine", "Raids", "Cutscene",
+            [new MusicVersion("Full", new(first, set, 1, [11]), [new(11, ExitMs: 162126)]) { PlaylistId = 22 }])
+            { Assignments = [a] };
+        var handoff = new MusicEntry("Transition", "Thaemine", "Raids", "Cutscene",
+            [new MusicVersion("Intro", new(second, set, 2, [12, 13]), [new(12, ExitMs: 8), new(13, ExitMs: 12)], true) { PlaylistId = 33 }])
+            { Assignments = [b] };
+        Assert(new MusicQuery("Dark Baratron 3712126").Matches(scene), "Lost the zone or replay title in search");
+        List<MusicEntry> pair = [scene, handoff];
+        RaidMusic.LinkTransitions(pair, _ => [new(1, 0x0100, 22), new(2, 0x0400, 33), new(3, 0x0200, 33), new(4, 0x0300, 33)]);
+        var gate = RaidMusic.GateQueue(pair, scene, false);
+        var timed = RaidMusic.QueueVersion(pair[0], pair[1]);
+        Assert(gate.Count == 2 && pair[1].IsSceneHandoff && timed.Parts[0].ExitMs == 140003.86 &&
+            timed.Key != scene.Versions[0].Key && RaidMusic.QueueVersion(pair[0], null).Parts[0].ExitMs == 162126,
+            "Scheduled transition was dropped or replaced the standalone cue");
+        var pcm = new MusicPcm(1000, 1, new short[162126]);
+        var timeline = new MusicTimeline(timed, [pcm], 1);
+        Assert(timeline.Frames == 140004 && timeline.TailFrames == 0, "Timed transition bled into the next cue");
+        foreach (var mismatch in new[] { b with { Track = 483 }, b with { Zone = 37123 }, b with { Object = "other" } })
+        {
+            List<MusicEntry> separate = [scene, handoff with { Assignments = [mismatch] }];
+            RaidMusic.LinkTransitions(separate, _ => [new(1, 0x0100, 22), new(2, 0x0400, 33)]);
+            Assert(RaidMusic.GateQueue(separate, scene, false).SequenceEqual([scene]), "Unrelated timelines were joined");
+        }
+        List<MusicEntry> noStop = [scene, handoff];
+        RaidMusic.LinkTransitions(noStop, _ => [new(1, 0x0400, 33)]);
+        Assert(!noStop[1].IsSceneHandoff, "A second play action alone established a handoff");
+
+        var bytes = new byte[210];
+        BitConverter.GetBytes(37124).CopyTo(bytes, 8);
+        var unit = "CEFSequenceTriggerUnit\0"u8;
+        unit.CopyTo(bytes.AsSpan(12));
+        BitConverter.GetBytes(10004).CopyTo(bytes, 12 + unit.Length + 4);
+        "CEFSeqTN_Action_SceneEvent\0"u8.CopyTo(bytes.AsSpan(60));
+        BitConverter.GetBytes(10).CopyTo(bytes, 60 + 115);
+        "37124_599\0"u8.CopyTo(bytes.AsSpan(60 + 119));
+        Assert(MusicSceneLinks.TriggerEvents(bytes, 37124)[10004].Single() == "37124_599" &&
+            !MusicSceneLinks.TriggerEvents(bytes, 1).Any() && !MusicSceneLinks.TriggerEvents(bytes.AsSpan(0, 182), 37124).Any(),
+            "Trigger map zone, string bounds or remote identity lost");
+    }
+
     private static void TestMusicActivities()
     {
         static string Album(string name, string set = "mode") =>
@@ -97,7 +184,7 @@ internal static class SoundSmokeTests
             Album("bgm_cerevictory_1end_m04_scene_victorydeclaration", "kazerothraid_finalact").EndsWith("Allied Forces Site of Triumph"),
             "Sites of Triumph were confused");
         var intro = new SoundEvent("bgm_valhatrond_ed_04_m06_prop_startfinalkamen", "s_bgm_commanderraid", 1, [162876655,796872884]);
-        Assert(MusicActivities.Label("bgm_valhatrond_ed_04_m03_scene_meetagainkamen", "", "") == "Thaemine Approaches" &&
+        Assert(MusicActivities.Label("bgm_valhatrond_ed_04_m03_scene_meetagainkamen", "", "") == "Thaemine Revisited" &&
             MusicActivities.Label(intro.Name, "", "") == "Thaemine, Conqueror of Stars" &&
             RaidMusic.Title("bgm_death_04_m08_battle_kazeroth_3rdphase") == "Kazeros, The Great Evil" &&
             RaidMusic.Title("bgm_death_04_m05_battle_kazeroth") == "Archdemon Kazeros · Battle",
@@ -139,7 +226,7 @@ internal static class SoundSmokeTests
             RaidMusic.Position("bgm_pandemcl_ed_02_m08_ready3").Gate == 3 &&
             RaidMusic.Position("bgm_astalgiap_ed_02_m05_battle_ashutarote").Area == "Ashtarot" &&
             RaidMusic.Position("bgm_astalgiap_ed_02_m06_ready_toprimevalnightmare").Gate == 3 &&
-            RaidMusic.Position("bgm_astalgiap_ed_01_m19_ready_2ndgate").Gate == 0 &&
+            RaidMusic.Position("bgm_astalgiap_ed_01_m19_ready_2ndgate") is { LegacyBrelshaza: true, Gate: 2 } &&
             RaidMusic.Position("bgm_froztc_m08_battle_corvuth").Gate == 2,
             "Shared maps mixed up checkpoint or legacy bosses");
         var end = Cue("06_m01_scene_fallingcastle", 1);
@@ -151,6 +238,7 @@ internal static class SoundSmokeTests
         var first = Cue("03_m04_battle_kazeroth_1stphase", 7);
         var act4 = Cue("02_m01_scene_entry", 8);
         MusicEntry[] cues = [end, hidden, extra, normal, fight, first, act4, start, Cue("04_m02_keepgoing", 5),
+            Cue("05_m05_monsterskill_kazeroth_light_start", 12),
             Cue("06_m02_field_clearzone", 9), Cue("04_m04_scene_meetkazeroth_skipend", 10),
             Cue("04_m03_ready", 11) with { SetupOnly = true }];
         Assert(act4.Album != end.Album && first.Album == end.Album && first.Raid.Gate == 1 && end.Raid.Gate == 2 &&
@@ -158,13 +246,53 @@ internal static class SoundSmokeTests
             "Lost the map, scene or original event name");
         Assert(RaidMusic.InOrder(new[] { end, extra, fight, first, normal }).SequenceEqual([first, fight, normal, extra, end]),
             "Cue numbers from separate maps were interleaved");
-        Assert(RaidMusic.GateQueue(cues, fight, false).SequenceEqual([start, fight, normal, end]) &&
+        Assert(RaidMusic.GateQueue(cues, fight, false).SequenceEqual([start, fight, normal]) &&
             RaidMusic.GateQueue(cues, end, true).SequenceEqual([start, fight, hidden, extra, end]),
             "Gate route included another gate, alternative, duplicate, skip, setup or aftermath");
         Assert(RaidMusic.ActiveTarget([new(1, 0x0300, 22), new(2, 0x0400, 33), new(3, 0x0200, 33)]) == 22 &&
             RaidMusic.ActiveTarget([new(1, 0x0400, 33), new(2, 0x0300, 22)]) == null &&
             RaidMusic.ActiveTarget([new(1, 0x0400, 33), new(2, 0x0600, 33)]) == null,
             "A muted, paused or ambiguous playlist was treated as the active cue");
+    }
+
+    private static void TestBrelshazaMusic()
+    {
+        static MusicEntry Cue(string name, uint source)
+        {
+            var evt = new SoundEvent(name, name.StartsWith("bgm_global_") ? "s_music_global" : "s_bgm_commanderraid", source, [source]);
+            var (group, album, stage) = MusicLibrary.Classify(evt);
+            return new(RaidMusic.Title(name) ?? name, album, group, stage, [new("Test", evt, [new(source, ExitMs: 1000)])]);
+        }
+        var outside = Cue(BrelshazaMusic.Outside, 1);
+        var inside = Cue("bgm_astalgiap_ed_01_m21_battle_2ndgate_1p_inside", 2);
+        var oldFifth = Cue("bgm_astalgiap_ed_04_m03_battle_5thgate_abrelshud", 3);
+        var ashtarot = Cue("bgm_astalgiap_ed_02_m05_battle_ashutarote", 4);
+        var ready = Cue("bgm_global_astalgiap_ed_04_m07_ready_6thgate", 5);
+        var fight = Cue("bgm_astalgiap_ed_04_m08_battle_6thgate_abrelshud", 6);
+        var next = Cue(BrelshazaMusic.Continuation, 7);
+        MusicEntry[] all = [next, inside, fight, ashtarot, ready, oldFifth, outside, Cue(BrelshazaMusic.OutsideStart, 1)];
+        Assert(fight.Raid.Gate == 4 && next.Stage.Contains("Battle") && ready.Album == fight.Album &&
+            RaidMusic.GateQueue(all, fight, false).SequenceEqual([ready, fight, next]), "Missing final combat or original G5 leaked into G4");
+        var local = Cue("bgm_astalgiap_ed_04_m07_ready_6thgate", 5);
+        var global = ready with { Assignments = [new(37094, "Phantom Astalgia", "level", "map", ready.EventName, "ready")] };
+        Assert(RaidMusic.GateQueue([local, global, fight], fight, false).SequenceEqual([global, fight]) &&
+            MusicRecording.Preference(global) < MusicRecording.Preference(local), "The assigned ready event was hidden by its alias");
+        Assert(oldFifth.Raid.Gate == 5 && oldFifth.Album == RaidMusic.BrelshazaLegacy && oldFifth.Title.Contains("Monarch of Nightmares") &&
+            RaidMusic.GateQueue(all, oldFifth, false).SequenceEqual([oldFifth]) &&
+            RaidMusic.GateQueue(all, outside, false).SequenceEqual([outside, inside]) &&
+            RaidMusic.GateQueue(all, ashtarot, false).SequenceEqual([ashtarot]), "Original gates were combined or duplicated");
+        Assert(!new MusicQuery("Brelshaza G2").Matches(outside) && new MusicQuery("Brelshaza G2").Matches(ashtarot) &&
+            new MusicQuery("Brelshaza Legacy G2").Matches(inside) && new MusicQuery("G2").Matches(inside, legacyAlbum: true),
+            "Legacy search overrode the current G2");
+        SoundAction[] prepared = [new(1, 0x400, 10), new(2, 0x400, 11), new(3, 0x400, 12), new(4, 0x600, 11)];
+        SoundAction[] change = [new(5, 0x600, 12), new(6, 0x700, 11), new(7, 0x600, 10)];
+        SoundAction[] restore = [new(8, 0x700, 12), new(9, 0x600, 11), new(10, 0x700, 10)];
+        Assert(BrelshazaMusic.SplitBattle([10,11,12], prepared, change, restore, out var live, out var alt) &&
+            live.SequenceEqual((uint[])[10,12]) && alt == 11 &&
+            !BrelshazaMusic.SplitBattle([10,11,12], prepared[..3], change, restore, out _, out _) &&
+            !BrelshazaMusic.SplitBattle([10,11,12], prepared, change, restore[..2], out _, out _) &&
+            !BrelshazaMusic.SplitBattle([10,11], prepared, restore, change, out _, out _),
+            "The foreground and illusion mixes need reciprocal switches and a confirmed initial mute");
     }
 
     private static void TestRaidTimeline()
@@ -226,6 +354,23 @@ internal static class SoundSmokeTests
         var stereo = new MusicTimeline(new("Clip", sound, [new(1)]), [new(48000, 2, samples)], 1);
         Assert(stereo.Peaks(4, default).SequenceEqual([1d, 0, 0, .5]),
             "Waveform missed a stereo transient or filled a silent bar");
+        // Downsampling must preserve the 3 kHz tone and reject a 19 kHz tone above the new Nyquist limit.
+        var tones = new short[4800 * 2];
+        for (int i = 0; i < tones.Length / 2; i++)
+        {
+            tones[i * 2] = (short)Math.Round(16384 * Math.Sin(i * Math.Tau * 3000 / 48000));
+            tones[i * 2 + 1] = (short)Math.Round(16384 * Math.Sin(i * Math.Tau * 19000 / 48000));
+        }
+        var converted = new MusicTimeline(new("Clip", sound, [new(1)]), [new(48000, 2, tones)], 1, 22050);
+        var down = new float[converted.Frames * 2];
+        converted.RenderFloat(0, down);
+        var seek = new float[800];
+        converted.RenderFloat(193, seek);
+        Assert(converted.ConvertedRate && converted.Frames == 2205 && down.AsSpan(386, 800).SequenceEqual(seek),
+            "Rate conversion drifted after seeking");
+        for (int i = 128; i < converted.Frames - 128; i++)
+            Assert(Math.Abs(down[i * 2] - .5 * Math.Sin(i * Math.Tau * 3000 / 22050)) < .00005 &&
+                Math.Abs(down[i * 2 + 1]) < .00005, "Rate conversion changed the passband or aliased high frequencies");
         arrangement.Render(2, result.AsSpan(0, 2), continuingLoop: true);
         Assert(result[0] == 40 && result[1] == 20, "a repeated loop replayed the tail of the intro");
         arrangement.Render(2, result.AsSpan(0, 6), fadeFrames: 2);

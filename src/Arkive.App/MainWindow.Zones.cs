@@ -171,7 +171,7 @@ public partial class MainWindow
     private static bool MapsHave(string? category) =>
         string.IsNullOrEmpty(category) || category is "Texture" or "Material" or "MaterialInstanceConstant" or "StaticMesh";
 
-    private async Task ShowZoneCardsAsync(string query, string? category, string? archetype)
+    private async Task ShowZoneCardsAsync(string query, string? category, string? archetype, CancellationToken token)
     {
         var zones = !string.IsNullOrEmpty(archetype) || !MapsHave(category) ? [] : ZoneMapSidecar.Match(_zoneMap, query);
         if (zones.Count is 0 or > MaximumZonesPerSearch || _gameMetadataIndex is not { } metadata ||
@@ -188,10 +188,12 @@ public partial class MainWindow
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or InvalidDataException)
         {
+            token.ThrowIfCancellationRequested();
             Log($"Map cards were not shown: {exception.Message}");
             LibraryZonePanel.Visibility = Visibility.Collapsed;
             return;
         }
+        token.ThrowIfCancellationRequested();
         // A matched zone's map includes every other zone that loads the same levels (a gate and its hard mode).
         var allZones = _zoneMap!.Zones;
         var keys = zones.Select(ZoneMap.KeyOf).ToHashSet(StringComparer.OrdinalIgnoreCase);
@@ -290,16 +292,16 @@ public partial class MainWindow
         return (directory, scene);
     }
 
-    private const string ZoneCubemapsFile = "cubemaps.json";
+    private const string ZoneCubemapsFile = "cubemaps-v2.json";
 
     /// <summary>
     /// Copies the game's environment cubemaps the map's lighting names (exported once for the Asset Viewer, a few
-    /// hundred kilobytes each) beside its 3D scene, with cubemaps.json listing each one's six faces. A name the game's
+    /// hundred kilobytes each) beside its 3D scene, with a manifest listing each probe and its six fallback faces. A name the game's
     /// cubemap package lacks gets its first general cubemap instead, so the map is still lit by one.
     /// </summary>
     private async Task CopyZoneCubemapsAsync(ZoneMapScene scene, string directory, CancellationToken cancellationToken)
     {
-        var faces = new Dictionary<string, string[]>(StringComparer.OrdinalIgnoreCase);
+        var faces = new Dictionary<string, object>(StringComparer.OrdinalIgnoreCase);
         try
         {
             if (await ZoneEnvironmentsAsync(scene.Environments.Select(e => e.Cubemap), cancellationToken) is { Environments.Count: > 0 } set)
@@ -316,7 +318,13 @@ public partial class MainWindow
                         Directory.CreateDirectory(Path.GetDirectoryName(target)!);
                         if (!File.Exists(target)) File.Copy(Path.Combine(set.Directory, cubemap.Faces[face]), target);
                     }
-                    faces[name] = copied;
+                    string? probe = null;
+                    if (cubemap.Probe != null)
+                    {
+                        probe = $"cube/{cubemap.Name}/reflection.bin";
+                        File.Copy(Path.Combine(set.Directory, cubemap.Probe), Path.Combine(directory, probe), overwrite: true);
+                    }
+                    faces[name] = new { faces = copied, probe };
                 }
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)

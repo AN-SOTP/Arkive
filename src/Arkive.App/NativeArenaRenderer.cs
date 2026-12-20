@@ -94,7 +94,7 @@ public sealed partial class NativeParticleRenderer
                 uint channels = asuint(glowTint.w);
                 bool localKey = !baked && (channels & asuint(lightCount.y)) != 0;
                 float3 fill = baked ? pow(depth.Sample(filtered,i.uv.zw).rgb,2) :
-                    zoneAmbient.rgb*(.725+.275*n.y)+radiance(environment,n,-2)*(localKey ? 1/3.14159 : 1);
+                    zoneAmbient.rgb*(.725+.275*n.y)+irradiance(n)*(localKey ? 1/3.14159 : 1);
                 if (lightCount.z && !any(sunColour.rgb))
                     fill = max(fill, zoneAmbient.rgb*3.14159*(.725+.275*n.y));
                 float shadow = visibility(i.world,n);
@@ -104,7 +104,7 @@ public sealed partial class NativeParticleRenderer
                 float3 fresnel = envSpecular(f0,r,saturate(dot(n,v)));
                 lit += base*(1-metal)*(1-fresnel)*fill*ao;
                 lit += particleLighting(i.world,base,r,metal,n,v,specular);
-                float3 reflected = probe(environment,normalize(lerp(reflect(-v,n),n,r*r)),r);
+                float3 reflected = probe(environment,cubeParams.w ? reflect(-v,n) : normalize(lerp(reflect(-v,n),n,r*r)),r);
                 reflected = max(0,lerp(.5,reflected,reflection.w))*reflection.rgb*brightness.w;
                 if (lightCount.z && !any(sunColour.rgb) && brightness.w > 0)
                     reflected = max(reflected, zoneAmbient.rgb*metal*reflection.rgb*(.725+.275*n.y));
@@ -361,6 +361,13 @@ public sealed partial class NativeParticleRenderer
             bool moved = previous == null || !next.Focus.AsSpan().SequenceEqual(previous.Focus);
             bool changed = _mapEnvironment != env;
             _mapEnvironment = env;
+            if (changed && string.IsNullOrEmpty(env.Cubemap))
+            {
+                // There is no upload when a volume has no probe. Drop the previous volume's reflection.
+                _environment?.Dispose();
+                _environment = null;
+                _gameCube = false;
+            }
             if (_arenaLayout == null) UploadArena(level, token);
             else
             {
@@ -399,9 +406,11 @@ public sealed partial class NativeParticleRenderer
             var focus = _mapView == null ? Vector3.Zero : Rgb(_mapView.Focus);
             var lights = level.Map.Lights
                 .Select(l => (Light: l, Offset: Rgb(l.Position) - level.Spawn.Origin))
-                .Where(x => Vector3.Distance(x.Offset, focus) <= (x.Light.Radius > 0 ? x.Light.Radius + 40 : 100))
-                .OrderBy(x => !level.FullMap && (x.Light.Radius == 0 ||
-                    Vector3.DistanceSquared(x.Offset, focus) < x.Light.Radius * x.Light.Radius) ? 0 : 1)
+                // A directional light has no position falloff. Keep channel-specific keys in
+                // the GPU light list even when the focus is far from the editor gizmo.
+                .Where(x => x.Light.Radius == 0 || Vector3.Distance(x.Offset, focus) <= x.Light.Radius + 40)
+                .OrderBy(x => x.Light.Radius == 0 ? 0 :
+                    Vector3.DistanceSquared(x.Offset, focus) < x.Light.Radius * x.Light.Radius ? 1 : 2)
                 .ThenBy(x => Vector3.DistanceSquared(x.Offset, focus)).Take(32);
             var data = new Vector4[1 + 32 * 4];
             uint directionalChannels = 0;
@@ -511,11 +520,23 @@ public sealed partial class NativeParticleRenderer
             var dds = DdsBlockTexture.Parse(path, bytes);
             if (dds.Width != item.Width || dds.Height != item.Height || dds.BytesPerBlock != (item.Format == "DXT1" ? 8 : 16))
                 throw new InvalidDataException("Arena texture does not match its scene entry.");
+            // D3D11 requires a block-aligned top level for BC resources. Some scenery
+            // uses odd dimensions (e.g. 853 x 682). Padding would move the UVs and
+            // introduce a seam at wrap boundaries, so retain each original mip extent.
+            bool expand = ((item.Width | item.Height) & 3) != 0;
+            if (expand) format = srgb && item.Format != "ATI2" ? Format.R8G8B8A8_UNorm_SRgb : Format.R8G8B8A8_UNorm;
             using var texture = device.CreateTexture2D(format, (uint)item.Width, (uint)item.Height,
                 mipLevels: (uint)dds.MipCount, bindFlags: BindFlags.ShaderResource);
             foreach (var mip in dds.Mips)
-                context.UpdateSubresource<byte>(bytes.AsSpan(mip.Offset, mip.Length), texture, (uint)mip.Index,
+            {
+                if (expand)
+                {
+                    var image = dds.DecodeMip(mip.Index, editableView: false);
+                    context.UpdateSubresource(image.Pixels, texture, (uint)mip.Index, (uint)image.Stride);
+                }
+                else context.UpdateSubresource<byte>(bytes.AsSpan(mip.Offset, mip.Length), texture, (uint)mip.Index,
                     (uint)((mip.Width + 3) / 4 * dds.BytesPerBlock));
+            }
             return Keep(device.CreateShaderResourceView(texture));
         }
 
@@ -858,7 +879,7 @@ public sealed partial class NativeParticleRenderer
             context.VSSetConstantBuffer(1, constants);
             context.PSSetConstantBuffer(1, constants);
             context.PSSetSampler(1, _tile!);
-            if (_environment != null) context.PSSetShaderResource(4, _environment);
+            BindEnvironment();
             DrawBatches(_arenaDraws);
             if (_ground.Count > 0)
             {
@@ -904,7 +925,7 @@ public sealed partial class NativeParticleRenderer
                 DrawBatches(_glassDraws);
                 context.OMSetBlendState(null);
             }
-            context.PSUnsetShaderResources(0, 24);
+            context.PSUnsetShaderResources(0, 26);
         }
 
         private void DrawBatches(List<ZoneDraw> draws)

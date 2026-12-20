@@ -295,6 +295,21 @@ internal static class CascadeSmokeTests
     {
         var location = Module("particlemodulelocation", ("startlocation", Vector(100, 0, 0)));
         var orbit = Module("particlemoduleorbit", ("offsetamount", Vector(100, 0, 0)), ("rotationrateamount", Vector(0, 0, .25f)));
+        foreach (bool adjust in new[] { false, true })
+        {
+            var spin = Module("efparticlemodulelocationprimitivecylinderspin_seeded", ("startradius", Scalar(100)),
+                ("surfaceonly", true), ("badjustforworldspace", adjust));
+            var cylinder = new CascadeEmitter(Plan(Model(1, spin)), 1);
+            var facing = Anchor * Matrix4x4.CreateRotationY(MathF.PI / 2) * Matrix4x4.CreateTranslation(2, 0, 1);
+            cylinder.Advance(1, int.MaxValue, facing, 0);
+            Near(Vector3.Distance(cylinder.Write(new float[CascadeEmitter.Stride], 1),
+                adjust ? new(2, 0, 0) : new(3, 0, 1)), 0);
+        }
+        var xSpin = Module("efparticlemodulelocationprimitivecylinderspin", ("spinaxis", "pmlpcs_axis_x"),
+            ("startradius", Scalar(200)), ("surfaceonly", true), ("startcylinderrot", Scalar(90)));
+        var xCylinder = new CascadeEmitter(Plan(Model(1, xSpin)), 1);
+        xCylinder.Advance(1, int.MaxValue, Anchor, 0);
+        Near(Vector3.Distance(xCylinder.Write(new float[CascadeEmitter.Stride], 1), new(0, 0, 2)), 0);
         var vortex = Module("efparticlemodulevortex", ("power", 90f));
         var data = new float[CascadeEmitter.Stride];
         foreach (var model in new[] { Model(1, orbit), Model(1, location, vortex) })
@@ -321,6 +336,10 @@ internal static class CascadeSmokeTests
     private static void Decals()
     {
         var decal = Module("efparticlemoduletypedatadecal", ("defaultsize", new float[] { 400, 250 }));
+        var depth = Plan(Model(1, Module("efparticlemoduletypedatadecal", ("nearplane", -150f),
+            ("farplane", 250f), ("blendrange", new float[] { 50, 300 })))).DecalDepth;
+        Assert(depth is { } range && Vector4.Distance(range, new(-1.5f, 2.5f, .5f, 2.5f)) < .0001f,
+            "Decal projection must convert centimetres to metres and cap the fade at the projector origin.");
         var data = new float[CascadeEmitter.Stride];
         foreach (var (model, x, y) in new[] {
             (Model(1, decal), 4f, 2.5f),

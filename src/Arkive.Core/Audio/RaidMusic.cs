@@ -7,12 +7,16 @@ namespace Arkive.Core.Audio;
 public sealed record RaidPosition(int Gate, int Section, int Cue, string? Area = null, string? Album = null)
 {
     public bool Denouement => Album == RaidMusic.Denouement;
-    public string OrderLabel => (Gate > 0 ? $"Gate {Gate} · " : "") +
-        (Cue > 0 ? (Section > 0 ? $"{Section:00}.{Cue:00} · " : $"{Cue:00} · ") : "");
+    public bool LegacyBrelshaza => Album == RaidMusic.BrelshazaLegacy;
+    public string OrderLabel => LegacyBrelshaza ? $"Original G{Gate} · {Cue:00} · " : Denouement && Gate == 2
+        ? $"Gate 2-{Section - 3} · " + (Cue > 0 ? $"{Cue:00} · " : "")
+        : (Gate > 0 ? $"Gate {Gate} · " : "") +
+          (Cue > 0 ? (Section > 0 ? $"{Section:00}.{Cue:00} · " : $"{Cue:00} · ") : "");
 }
 
 public static class RaidMusic
 {
+    public const string BrelshazaLegacy = "Legion Raid · Brelshaza · Legacy";
     internal const string Denouement = "Kazeros Raid · Denouement · Final Day";
     private const string Fortress = "Kazeros Raid · Act 4 · Fortress of Destruction";
     private static readonly Regex Map = new(@"^(?:bgm_)?death_0([1-6])(?:_|$)", RegexOptions.IgnoreCase);
@@ -39,6 +43,7 @@ public static class RaidMusic
     // at 37542 and 37544. The hidden branch and epilogue follow 37544 in DungeonGroupOrder.
     public static RaidPosition Position(string name)
     {
+        name = BrelshazaMusic.LocalName(name);
         static int Number(Match m) => m.Success && int.TryParse(m.Groups[1].Value, out var n) ? n : 0;
         var cue = Number(Cue.Match(name));
         int section = Number(Map.Match(name));
@@ -50,8 +55,8 @@ public static class RaidMusic
                 2 => "Armoche, Sentinel of the Abyss",
                 3 => "Abyss Lord Kazeros",
                 4 => "Archdemon Kazeros",
-                5 => "Land of Death and Order · hidden route",
-                _ => "Collapsed Diaspero · ending"
+                5 => "Land of Death and Order · Hard+",
+                _ => "Collapsed Diaspero · Hard+"
             };
             return new(section switch { 1 or 3 => 1, _ => 2 }, section, cue, area,
                 section < 3 ? Fortress : Denouement);
@@ -70,8 +75,8 @@ public static class RaidMusic
         {
             case "pandemcl" when map == 2 && cue >= 7: gate = 3; break;
             case "astalgiap":
-                if (map == 1 && cue >= 16 || map == 4 && cue is > 0 and < 6)
-                    return new(0, map, cue, "Legacy gate events", "Legion Raid · Brelshaza · Legacy");
+                if (map == 1 && cue >= 16) return new(2, map, cue, "Prokel", BrelshazaLegacy);
+                if (map == 4 && cue is > 0 and < 6) return new(5, map, cue, "Brelshaza, Monarch of Nightmares", BrelshazaLegacy);
                 section = map;
                 gate = map switch { 2 when cue >= 6 => 3, 3 or 4 => 4, _ => map };
                 break;
@@ -84,6 +89,7 @@ public static class RaidMusic
     // describe the event, and are not presented as official soundtrack titles.
     internal static string? Title(string name)
     {
+        if (BrelshazaMusic.Title(name) is { } brelshaza) return brelshaza;
         var p = Position(name);
         if (p.Album is not (Fortress or Denouement)) return null;
         if (p.Cue == 0) return p.Area + " · Playlists";
@@ -116,12 +122,12 @@ public static class RaidMusic
             (4, 5) => "Archdemon Kazeros · Battle",
             (4, 7) => "To the Flickering Land",
             (4, 8) => "Kazeros, The Great Evil",
-            (4, 11) => "Raging Sandstorm Within Illusions · Normal ending",
-            (4, 12) => "Beyond the Storm · Hidden route",
+            (4, 11) => "Raging Sandstorm Within Illusions · Solo / Normal",
+            (4, 12) => "Beyond the Storm · Hard+",
             (5, 1) => "Land of Death and Order",
             (5, 3) => "Death Incarnate Kazeros",
             (5, 4) => "Death Incarnate Kazeros · Battle",
-            (5, 5) => "Kazeros · Light",
+            (5, 5) => "Kazeros · Light · Mechanic",
             (5, 6) => "Brilliance of Twisted Order",
             (5, 7) => "Death Incarnate Kazeros · Final battle",
             (6, 1) => "Diaspero Collapses · Falling Castle",
@@ -145,9 +151,65 @@ public static class RaidMusic
         !item.Raid.Denouement || item.Raid.Gate != 2 || (item.Raid.Section, item.Raid.Cue) switch
         {
             (4, 11) => !hidden,
-            (4, 12) or (5, _) => hidden,
+            // 37544 clear 203 ends Solo/Normal. Only 204 warps to 37545, then 37546.
+            (4, 12) or (5 or 6, _) => hidden,
             _ => true
         };
+
+    public static MusicVersion QueueVersion(MusicEntry item, MusicEntry? next) =>
+        next == null ? item.Versions[0] : item.Versions.FirstOrDefault(v => v.NextSceneEvent == next.EventName) ?? item.Versions[0];
+
+    // Only time an existing pair when the same enabled track posts the next event,
+    // the new event stops the previous playlist and the measured intervals agree.
+    // Keep the full cue and its saved key for standalone playback.
+    internal static void LinkTransitions(List<MusicEntry> entries, Func<uint, IReadOnlyList<SoundAction>> actionsOf)
+    {
+        var tracks = entries.SelectMany((e, i) => e.Assignments.Where(r => e.IsActivity && r.IsScene)
+            .Select(r => (Index: i, Link: r))).GroupBy(p => (p.Link.Zone, p.Link.Package, p.Link.Object, p.Link.Track));
+        var intervals = new Dictionary<(int From, int To), HashSet<double>>();
+        foreach (var track in tracks)
+        {
+            var ordered = track.OrderBy(p => p.Link.Seconds).ToArray();
+            for (int j = 1; j < ordered.Length; j++)
+            {
+                var (from, a) = ordered[j - 1];
+                var (to, b) = ordered[j];
+                if (from == to || a.Seconds == null || b.Seconds == null || b.Seconds <= a.Seconds) continue;
+                if (!intervals.TryGetValue((from, to), out var times)) intervals[(from, to)] = times = [];
+                times.Add(Math.Round((b.Seconds.Value - a.Seconds.Value) * 1000, 3));
+            }
+        }
+        foreach (var ((from, to), times) in intervals)
+        {
+            var first = entries[from];
+            var second = entries[to];
+            var full = first.Versions[0];
+            if (times.Count != 1 || first.Album != second.Album || first.Raid.Gate != second.Raid.Gate ||
+                first.SetupOnly || second.SetupOnly || full.Loops || full.PlaylistId is not { } old ||
+                full.Parts is not [{ ExitMs: not null, Repetitions: 1 } part] ||
+                second.Versions[0].PlaylistId is not { } next || old == next) continue;
+            var actions = actionsOf(second.Versions[0].Sound.EventId);
+            if (!actions.Any(a => a.Type == "stop" && a.TargetId == old) || ActiveTarget(actions) != next) continue;
+            double ms = times.Single();
+            if (ms < 1 || ms > part.ExitMs.Value - part.EntryMs + 5000) continue;
+            // Only this audited skip-named event is promoted to a new gate queue position.
+            // It starts a distinct intro and loop during Apocalyptic Poem.
+            if (second.EventName.Contains("skip"))
+            {
+                if (first.EventName != "bgm_valhatrond_ed_04_m07_scene_2ndfakeclear" ||
+                    second.EventName != first.EventName + "_skipend" || !second.Versions[0].IsIntroLoop) continue;
+                entries[to] = second with { IsSceneHandoff = true };
+            }
+            var timed = full with
+            {
+                Key = full.Key + "/scene/" + second.EventName,
+                NextSceneEvent = second.EventName,
+                Label = $"Scene timing · {ms / 1000:0.###} s",
+                Parts = [part with { ExitMs = part.EntryMs + ms, SegmentMs = part.EntryMs + ms }]
+            };
+            entries[from] = first with { Versions = [.. first.Versions, timed] };
+        }
+    }
 
     public static IReadOnlyList<MusicEntry> GateQueue(IEnumerable<MusicEntry> entries, MusicEntry selected, bool hidden)
     {
@@ -158,7 +220,10 @@ public static class RaidMusic
         {
             var name = item.EventName;
             var v = item.Versions[0];
-            if (item.SetupOnly || name.Contains("_weatherchange_") || name.EndsWith("_out") || item.Raid.Cue == 99 || name.EndsWith("_field_clearzone") || name.Contains("skip") ||
+            if (item.SetupOnly || name.Contains("_weatherchange_") || name.EndsWith("_out") || item.Raid.Cue == 99 || name.EndsWith("_field_clearzone") ||
+                name == "bgm_death_05_m05_monsterskill_kazeroth_light_start" ||
+                name.Contains("skip") && (!item.IsSceneHandoff || result.Count == 0 ||
+                    QueueVersion(result[^1], item).NextSceneEvent == null) ||
                 name.Contains("fail") || name.EndsWith("_fromsolo") || name.EndsWith("_battlemusicstart") ||
                 name.EndsWith("_abyss") || name.EndsWith("_abyss_slow") || name.EndsWith("_finishhard") ||
                 v.Parts[0].ExitMs == null && item.Versions.Length > 1) continue;
@@ -168,7 +233,9 @@ public static class RaidMusic
                 var previous = result[^1].Versions[0];
                 if (previous.Parts.SequenceEqual(v.Parts))
                 {
-                    if (name.Contains("battle")) result[^1] = item;
+                    if (name.Contains("battle") && name != BrelshazaMusic.OutsideStart ||
+                        name == BrelshazaMusic.GlobalReady && item.Assignments.Length != 0)
+                        result[^1] = item;
                     continue;
                 }
                 if (previous.IsIntroLoop && previous.Parts.Skip(previous.CycleStart).SequenceEqual(v.Parts)) continue;

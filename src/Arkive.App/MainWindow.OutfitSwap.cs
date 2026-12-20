@@ -265,15 +265,24 @@ public partial class MainWindow
         try
         {
             var window = new OutfitSwapWindow(ModelViewerService(), OutfitSwapLibrary(),
-                new OutfitSwapService(OutfitSwapLibrary(), Path.Combine(_projectRoot, "cache", "outfit-swap")),
+                new OutfitSwapService(OutfitSwapLibrary(), Path.Combine(_projectRoot, "cache", "outfit-swap"))
+                {
+                    Feet = OutfitSwapFootChoice.SelectedIndex switch
+                    {
+                        1 => OutfitFootMode.Original, 2 => OutfitFootMode.Recipient, _ => OutfitFootMode.Automatic,
+                    },
+                },
                 wear.Pieces.Select(piece => piece.ObjectName).ToArray(), replace.Pieces.Select(piece => piece.ObjectName).ToArray(),
                 await OutfitSwapUpscaleChoicesAsync(replace),
                 Path.Combine(_projectRoot, "cache", "outfit-swap", "work"), Path.Combine(_projectRoot, "cache", "webview2"),
                 _effectiveAppearanceTheme, await CurrentGameBuildAsync() ?? "unknown", SaveOutfitSwapModAsync, Log)
             {
+                Looks = _arkiveModContext.LooksFor(await _arkiveModLibrary.LoadAsync())?.Archive,
+                HairStyle = OutfitSwapHairChoice.SelectedIndex - 1,
                 Animations = FindViewerAnimationsAsync,
                 Environments = FindViewerEnvironmentsAsync,
-                OwnMaterials = OutfitSwapOwnMaterialsCheckBox.IsChecked == true,
+                OwnMaterials = OutfitSwapMaterials.SelectedIndex == 1,
+                AutoMaterials = OutfitSwapMaterials.SelectedIndex == 0,
                 InnerAvatars = await OutfitSwapInnerAvatarsAsync(replace),
                 Owner = this,
             };
@@ -364,7 +373,8 @@ public partial class MainWindow
         var description = $"Outfit swap: {string.Join(", ", request.Donors)} ({report.From.DisplayName}) worn in place of " +
                           $"{string.Join(", ", request.Targets.Select(target => target.ObjectName))} ({report.To.DisplayName})" +
                           (request.Upscale.Settings is null ? "" : $", shaped by {request.Upscale.Label}") +
-                          (request.OwnMaterials ? ", with the outfit's own materials." : ".");
+                          (request.OwnMaterials ? ", with the outfit's own materials." : ".") +
+                          (request.Hair is { } style ? $" Also replaces shared hairstyle {style.Source.ObjectName} across outfits." : "");
         _authoringDraft = await _modAuthoringWorkspace.CreateAsync(new ArkiveModMetadata(request.ModName, "1.0.0", "", description,
             Tags: request.OwnMaterials
                 ? ["outfit-swap", "outfit-swap:own-materials", $"outfit-swap:from={report.From.Id}", $"outfit-swap:to={report.To.Id}"]
@@ -381,6 +391,12 @@ public partial class MainWindow
             var row = await OutfitSwapRowAsync(source.CleanPackagePath, source.ObjectName, "SkeletalMesh");
             // The meshes are already reshaped by the chosen body shape in the preview.
             rows.Add((row, (edit, token) => writer.WriteMeshAsync(edit, mesh, null, token)));
+        }
+        // Hair is a shared skeletal mesh. Its material references travel with the mesh, outside the outfit item looks.
+        if (request.Hair is { } hair)
+        {
+            var row = await OutfitSwapRowAsync(hair.Source.CleanPackagePath, hair.Source.ObjectName, "SkeletalMesh");
+            rows.Add((row, (edit, token) => writer.WriteMeshAsync(edit, hair.Mesh, null, token)));
         }
         var packages = request.TargetScenes.SelectMany(scene => scene.Scene.ObjectPackages ?? new Dictionary<string, string>())
             .GroupBy(pair => pair.Key, StringComparer.OrdinalIgnoreCase).ToDictionary(group => group.Key, group => group.First().Value, StringComparer.OrdinalIgnoreCase);

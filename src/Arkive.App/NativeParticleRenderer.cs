@@ -341,7 +341,7 @@ public sealed partial class NativeParticleRenderer : IDisposable
             if (frame.Omitted > 0) skipped["unsupported or over budget"] = frame.Omitted;
             var bindings = new ParticleBindings();
             float? plane = null;
-            Vector4? fan = null;
+            Vector4? fan = null, decalDepth = null;
             var terrain = _floorDepth != null && _floorFound;
             int projections = 0;
             foreach (var group in frame.Groups)
@@ -356,15 +356,16 @@ public sealed partial class NativeParticleRenderer : IDisposable
                         assets.Textures.GetValueOrDefault(group.Material)?.Shader?.BlendMode.ToLowerInvariant()
                             is "blend_translucent" or "blend_additive" or "blend_alphacomposite"
                         ? ground : (float?)null;
-                    if (plane is float y && (next == null || Math.Abs(next.Value - y) > .005f || group.Fan != fan))
+                    if (plane is float y && (next == null || Math.Abs(next.Value - y) > .005f || group.Fan != fan || group.DecalDepth != decalDepth))
                     {
-                        ProjectGroundEffects(y, fan, terrain, bindings);
+                        ProjectGroundEffects(y, fan, decalDepth, terrain, bindings);
                         plane = null;
                     }
                     if (plane == null && next != null && projections < 16)
                     {
                         BeginGroundEffects(terrain);
                         fan = group.Fan;
+                        decalDepth = group.DecalDepth;
                         plane = next;
                         projections++;
                     }
@@ -391,7 +392,7 @@ public sealed partial class NativeParticleRenderer : IDisposable
                 if (reason == null) drawn++;
                 else skipped[reason] = skipped.GetValueOrDefault(reason) + 1;
             }
-            if (plane is float pending) ProjectGroundEffects(pending, fan, terrain, bindings);
+            if (plane is float pending) ProjectGroundEffects(pending, fan, decalDepth, terrain, bindings);
             var summary = $"{frame.Time:0.00}s · {driver} · {drawn} emitter draws";
             if (projections != 0) summary += $" · ground layers: {projections}";
             if (frame.Scene is { } scene) summary += $" · native scene · {scene.Lights.Length / 8} lights";
@@ -412,13 +413,19 @@ public sealed partial class NativeParticleRenderer : IDisposable
                 if (skipped.Count != 0) return new(null, summary, drawn, 0);
                 _compositor ??= new NativeSceneCompositor(device, context);
                 ID3D11Buffer? adjustments = null;
+                bool bloom = true;
                 if (arena == null && frame.Scene is { Lighting: { Channel: 0, Grade: { } grade } } && (_flags & 7) == 0)
+                {
                     adjustments = Buffer(new[] { new Vector4(MathF.Pow(2, grade.X), grade.Y, grade.Z, 1) }, BindFlags.ConstantBuffer, 41);
+                    bloom = grade.Z > 0;
+                }
+                if (arena != null && _mapView?.Environment != -1 && frame.Scene != null)
+                    bloom = (_mapEnvironment ?? arena.Lighting).PostProcess.BloomScale > 0;
                 var readback = _compositor.Draw(_target!, _textures[(ParticleShaderPlanner.SceneColour, false)], width, height, output,
                     offsets > 0 ? _offsets : null, frame.Scene == null || _mapView?.Environment == -1 ? null : _zoneGrade, _zoneLut,
                     _modulated ? _transmission : null, _hdrScene && arena != null ? (_mapEnvironment ?? arena.Lighting).PostProcess.BloomKernelSize : 0,
                     slot, frame.Output == NativeOutput.Live,
-                    frame.Scene is { Lighting.Channel: 0 } && arena == null && (_flags & 7) == 0, frame.Resolve2x, adjustments);
+                    frame.Scene is { Lighting.Channel: 0 } && arena == null && (_flags & 7) == 0, frame.Resolve2x, adjustments, bloom);
                 return new(null, summary, drawn, 0, true, _hdrScene && arena != null ? _floorFound : null, readback);
             }
             using var staging = device.CreateTexture2D(Hdr, width, height, mipLevels: 1,

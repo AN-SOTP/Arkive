@@ -12,7 +12,10 @@ public sealed record OutfitSwapMaterial(
     bool Translucent,
     IReadOnlyDictionary<string, string> Textures,
     IReadOnlyDictionary<string, float[]> Vectors,
-    IReadOnlyDictionary<string, float> Scalars);
+    IReadOnlyDictionary<string, float> Scalars)
+{
+    public string? ShaderId { get; init; }
+}
 
 /// <summary>An outfit piece taking part in a swap.</summary>
 public sealed record OutfitSwapPiece(string ObjectName, OutfitSwapMesh Mesh, IReadOnlyList<OutfitSwapMaterial> Materials);
@@ -20,6 +23,9 @@ public sealed record OutfitSwapPiece(string ObjectName, OutfitSwapMesh Mesh, IRe
 /// <summary>Donor pictures that share one target picture, each in its own square of it.</summary>
 public sealed record OutfitSwapCanvas(string Key, IReadOnlyList<(int Piece, int Material)> Tiles)
 {
+    // A diffuse map can be shared by masked and translucent slots with different shaders.
+    internal IReadOnlySet<(int Piece, int Slot)> Slots { get; init; } = new HashSet<(int, int)>();
+    internal IReadOnlySet<(int Piece, int Material)> Flattened { get; init; } = new HashSet<(int, int)>();
     public int Grid => Tiles.Count == 1 ? 1 : Tiles.Count <= 4 ? 2 : 4;
 
     /// <summary>Where a tile sits in the picture, as a UV rectangle (u0, v0, u1, v1); null for a picture of its own.</summary>
@@ -65,7 +71,8 @@ public static partial class OutfitSwapPlanner
         IReadOnlyList<Vector3[]> fitted,
         IReadOnlyList<OutfitSwapPiece> targets,
         OutfitSwapBody? targetBody,
-        OutfitSwapMaterialSources? ownMaterials = null)
+        OutfitSwapMaterialSources? ownMaterials = null,
+        OutfitSwapMotion? motion = null)
     {
         var notes = new List<string>();
         // Which target piece draws which donor triangles.
@@ -86,7 +93,7 @@ public static partial class OutfitSwapPlanner
             }
         }
 
-        if (ownMaterials is { KeepOwn: true }) return PlanOwnMaterials(donors, fitted, targets, targetBody, assign, ownMaterials, notes);
+        if (ownMaterials is { KeepOwn: true }) return PlanOwnMaterials(donors, fitted, targets, targetBody, assign, ownMaterials, notes, motion);
 
         var slots = new List<Slot>();
         for (var t = 0; t < targets.Count; t++)
@@ -146,7 +153,8 @@ public static partial class OutfitSwapPlanner
                            ?? AddSkin(t, OutfitSwapBodies.IsLowerSkin(donorMaterial));
                 if (skin is not null) { where[(t, piece, material)] = (skin, null); continue; }
             }
-            var translucent = donors[piece].Materials.FirstOrDefault(m => m.Slot == material)?.Translucent ?? false;
+            var source = donors[piece].Materials.FirstOrDefault(m => m.Slot == material);
+            var translucent = source?.Translucent ?? false;
             var options = slots.Where(slot => slot.Piece == t && !slot.Skin && slot.Own).Select(slot => slot.Key).Distinct().ToArray();
             var tile = (piece, material);
             var canvas = options.FirstOrDefault(option => canvases.TryGetValue(option, out var tiles) && tiles.Contains(tile));
@@ -154,15 +162,34 @@ public static partial class OutfitSwapPlanner
             {
                 // A see-through slot for see-through cloth and a solid one for solid cloth, then the emptiest picture.
                 canvas = options.OrderBy(option => !slots.Any(slot => slot.Piece == t && slot.Key == option && slot.Material.Translucent == translucent))
+                    .ThenByDescending(option => slots.Where(s => s.Piece == t && s.Key == option && s.Material.Translucent == translucent)
+                        .Select(s => OutfitSwapEffects.Score(source, s.Material, targets[t].ObjectName)).DefaultIfEmpty().Max())
                     .ThenBy(option => canvases.TryGetValue(option, out var tiles) ? tiles.Count : 0).First();
                 if (!canvases.TryGetValue(canvas, out var list)) canvases[canvas] = list = [];
                 if (list.Count >= 16) throw new InvalidDataException("The outfit has too many materials to fit into the one it replaces.");
                 list.Add(tile);
             }
             var candidates = slots.Where(slot => slot.Piece == t && slot.Key == canvas && !slot.Skin && slot.Own).ToArray();
-            where[(t, piece, material)] = (candidates.FirstOrDefault(slot => slot.Material.Translucent == translucent) ?? candidates[0], canvas);
+            var chosen = candidates.OrderBy(s => s.Material.Translucent != translucent)
+                .ThenByDescending(s => OutfitSwapEffects.Score(source, s.Material, targets[t].ObjectName)).First();
+            where[(t, piece, material)] = (chosen, canvas);
+            if (source is not null && source.Translucent != chosen.Material.Translucent)
+                notes.Add(source.Translucent ? $"{source.Name} loses partial transparency in {chosen.Material.Name}."
+                    : $"{source.Name} uses a translucent shader in {chosen.Material.Name}.");
         }
-        var finished = canvases.Select(pair => new OutfitSwapCanvas(pair.Key, pair.Value)).ToArray();
+        var finished = canvases.Select(pair => new OutfitSwapCanvas(pair.Key, pair.Value)
+        {
+            Slots = where.Values.Where(v => v.Canvas == pair.Key).Select(v => (v.Slot.Piece, v.Slot.Material.Slot)).ToHashSet(),
+            Flattened = where.Where(v => v.Value.Canvas == pair.Key && !v.Value.Slot.Material.Translucent)
+                .Select(v => (v.Key.Piece, v.Key.Material)).ToHashSet(),
+        }).ToArray();
+        foreach (var canvas in finished)
+        {
+            var layers = canvas.Tiles.Select(tile => donors[tile.Piece].Materials.FirstOrDefault(m => m.Slot == tile.Material))
+                .OfType<OutfitSwapMaterial>().ToArray();
+            foreach (var holder in where.Values.Where(v => v.Canvas == canvas.Key).Select(v => v.Slot).Distinct())
+                OutfitSwapEffects.Check(layers, holder.Material, targets[holder.Piece].ObjectName, notes);
+        }
         var byKey = finished.ToDictionary(canvas => canvas.Key, StringComparer.Ordinal);
 
         var results = new List<OutfitSwapPieceResult>();
@@ -174,7 +201,7 @@ public static partial class OutfitSwapPlanner
                 {
                     var (slot, canvas) = where[(t, piece, material)];
                     return (slot.Material.Slot, canvas is null ? null : byKey[canvas].Rect(piece, material), slot.Skin ? slot.LowerSkin : null);
-                }, lower => slots.FirstOrDefault(slot => slot.Piece == t && slot.Skin && slot.LowerSkin == lower)?.Material.Slot, targetBody);
+                }, lower => slots.FirstOrDefault(slot => slot.Piece == t && slot.Skin && slot.LowerSkin == lower)?.Material.Slot, targetBody, motion, notes);
             if (!hidden[t] && assign[t].Count > 0 && addedSkin.TryGetValue(t, out var added))
                 mesh = new OutfitSwapMesh
                 {
@@ -182,6 +209,7 @@ public static partial class OutfitSwapPlanner
                     Colours = mesh.Colours, Joints = mesh.Joints, Weights = mesh.Weights, Sections = mesh.Sections,
                     Materials = [.. mesh.Materials, .. added.Select(item => item.Slot.Material.Name)],
                     BoneNames = mesh.BoneNames, BonePositions = mesh.BonePositions, BoneParents = mesh.BoneParents,
+                    SkinVertices = mesh.SkinVertices,
                     MaterialReferences = added.ToDictionary(item => item.Slot.Material.Slot, item => new SkeletalMeshMaterialReference(item.Material, null)),
                 };
             results.Add(new OutfitSwapPieceResult(targets[t].ObjectName, mesh, hidden[t] || assign[t].Count == 0));
@@ -201,7 +229,7 @@ public static partial class OutfitSwapPlanner
         OutfitSwapBody? targetBody,
         IReadOnlyList<(int Piece, int Section, int[] Triangles)>[] assign,
         OutfitSwapMaterialSources sources,
-        List<string> notes)
+        List<string> notes, OutfitSwapMotion? motion)
     {
         assign = KeepInnerAvatarsInTheirSlots(donors, targets, assign, sources, notes);
         var results = new List<OutfitSwapPieceResult>();
@@ -215,12 +243,14 @@ public static partial class OutfitSwapPlanner
             }
             var materials = target.Materials.ToList();
             var references = new Dictionary<int, SkeletalMeshMaterialReference>();
-            var free = new Queue<int>(Enumerable.Range(0, materials.Count).Where(slot => !OutfitSwapBodies.IsSkin(materials[slot])));
+            // The mesh compiler addresses replacements by name. Several meshes list "None"
+            // repeatedly, so only the first occurrence can be replaced. Append the rest.
+            var free = new Queue<string>(Replaceable(materials));
             var byPath = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
             int SlotFor(PackageObjectReference material)
             {
                 if (byPath.TryGetValue(material.Path, out var at)) return at;
-                var replaces = free.Count > 0 ? target.Materials[free.Dequeue()] : null;
+                var replaces = free.Count > 0 ? free.Dequeue() : null;
                 materials.Add($"{material.ClassName}'{material.Path}'");
                 at = materials.Count - 1;
                 references[at] = new SkeletalMeshMaterialReference(material, replaces);
@@ -269,7 +299,7 @@ public static partial class OutfitSwapPlanner
                 if (reference is null)
                     throw new InvalidDataException($"Arkive cannot tell which game material {donors[piece].ObjectName} draws {name} with.");
                 return (SlotFor(reference), null, null);
-            }, SkinSlot, targetBody);
+            }, SkinSlot, targetBody, motion, notes);
             var replaced = references.Values.Count(reference => reference.Replaces is not null);
             if (references.Count > replaced)
                 notes.Add($"{targets[t].ObjectName} gains {references.Count - replaced} material slot(s) for the outfit's own materials.");
@@ -278,7 +308,7 @@ public static partial class OutfitSwapPlanner
                 Positions = mesh.Positions, Normals = mesh.Normals, Tangents = mesh.Tangents, Uv0 = mesh.Uv0, Uv1 = mesh.Uv1,
                 Colours = mesh.Colours, Joints = mesh.Joints, Weights = mesh.Weights, Sections = mesh.Sections, Materials = materials,
                 BoneNames = mesh.BoneNames, BonePositions = mesh.BonePositions, BoneParents = mesh.BoneParents,
-                MaterialReferences = references,
+                SkinVertices = mesh.SkinVertices, MaterialReferences = references,
             }, false));
         }
         notes.Add("The outfit keeps its own materials, so nothing is repainted.");
@@ -333,7 +363,7 @@ public static partial class OutfitSwapPlanner
         List<string> notes)
     {
         var result = assign.ToArray();
-        int Free(int t) => targets[t].Mesh.Materials.Count(material => !OutfitSwapBodies.IsSkin(material));
+        int Free(int t) => Replaceable(targets[t].Mesh.Materials).Count();
         // The cloth materials a piece's slots must hold, and a slot for the body's skin when it has none of its own.
         int Need(int t, IEnumerable<(int Piece, int Section, int[] Triangles)> parts)
         {
@@ -365,6 +395,9 @@ public static partial class OutfitSwapPlanner
         return result;
     }
 
+    internal static IEnumerable<string> Replaceable(IEnumerable<string> materials) =>
+        materials.Where(m => !OutfitSwapBodies.IsSkin(m)).Distinct(StringComparer.OrdinalIgnoreCase);
+
     // Donor triangles drawn with the body's own skin (not the outfit's own skin picture that bare feet and hands keep).
     private static bool BodySkin(IReadOnlyList<OutfitSwapPiece> donors, (int Piece, int Section, int[] Triangles) part)
     {
@@ -380,7 +413,7 @@ public static partial class OutfitSwapPlanner
         IReadOnlyList<(int Piece, int Section, int[] Triangles)> parts,
         Func<int, int, (int Slot, Vector4? Rect, bool? SkinLower)> placement,
         Func<bool, int?> skinSlot,
-        OutfitSwapBody? targetBody)
+        OutfitSwapBody? targetBody, OutfitSwapMotion? motion, List<string> notes)
     {
         // Variant tells copies of one donor vertex apart: -1 as it is, 0/1 on upper/lower skin, 2+ a corner of one triangle.
         var index = new Dictionary<(int Piece, int Vertex, Vector4? Rect, Vector2 Tile, int Variant), int>();
@@ -399,6 +432,7 @@ public static partial class OutfitSwapPlanner
         var skinUnder = new Dictionary<int, SleeveSkin?>();
         for (var i = 0; i < target.BoneNames.Length; i++) targetBones.TryAdd(target.BoneNames[i], i);
 
+        var replacements = new Dictionary<int, Dictionary<int, int>>();
         var skinVertices = new HashSet<int>();
         foreach (var (piece, section, triangles) in parts)
         {
@@ -436,7 +470,23 @@ public static partial class OutfitSwapPlanner
                     uv0.Add(uv);
                     uv1.Add(donor.Uv1[vertex]);
                     for (var c = 0; c < 4; c++) colours.Add(donor.Colours[vertex * 4 + c]);
-                    if (!boneTargets.TryGetValue(piece, out var boneFor)) boneTargets[piece] = boneFor = BoneTargets(donor, target, targetBones);
+                    if (!boneTargets.TryGetValue(piece, out var boneFor))
+                    {
+                        boneTargets[piece] = boneFor = motion?.HairBones ?? BoneTargets(donor, target, targetBones);
+                        if (motion is { HairBones: null })
+                            replacements[piece] = motion.Match(donors[piece], fitted[piece], target, boneFor,
+                                parts.Where(p => p.Piece == piece).Select(p => (p.Section, p.Triangles)), notes);
+                    }
+                    if (!bareSkin && replacements.TryGetValue(piece, out var weightsFrom) && weightsFrom.TryGetValue(vertex, out var native))
+                    {
+                        for (var j = native * 4; j < native * 4 + 4; j++)
+                        {
+                            joints.Add(target.Joints[j]);
+                            weights.Add(target.Weights[j]);
+                        }
+                        list.Add(at);
+                        continue;
+                    }
                     if (!arms.TryGetValue(piece, out var arm)) arms[piece] = arm = ArmSkin.Of(target);
                     var bones = RemapWeights(donor, vertex, position, target, targetBones, boneFor, targetBody, arm);
                     if (!skinUnder.TryGetValue(piece, out var under))
@@ -530,7 +580,7 @@ public static partial class OutfitSwapPlanner
     /// (<see cref="FollowArm"/>): held rigidly by the upper arm, a sleeve's cuff stays put while the forearm bends and
     /// twists, opening a hole at the wrist. -1 for the body's own weights.
     /// </summary>
-    private static int[] BoneTargets(OutfitSwapMesh donor, OutfitSwapMesh target, Dictionary<string, int> targetBones, float reach = 0.03f,
+    internal static int[] BoneTargets(OutfitSwapMesh donor, OutfitSwapMesh target, Dictionary<string, int> targetBones, float reach = 0.03f,
         float borrow = 0.04f)
     {
         var maps = OutfitSwapFitting.BoneMaps(donor, new OutfitSwapSkeleton([target]));

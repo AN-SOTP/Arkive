@@ -12,6 +12,49 @@ registerHooks({
 });
 
 const THREE = await import('three');
+const { secondaryMotion } = await import(new URL('secondary-motion.js', viewer));
+{
+  const root = new THREE.Group(), parent = new THREE.Bone(), hair = new THREE.Bone(), tip = new THREE.Bone();
+  hair.name = 'b_hair01_b_01__ARKIVE_0001';
+  tip.name = 'b_hair01_b_02__ARKIVE_0002';
+  root.add(parent); parent.add(hair); hair.add(tip);
+  tip.position.set(0, -0.2, 0);
+  const geometry = new THREE.BufferGeometry();
+  geometry.setAttribute('skinIndex', new THREE.Uint16BufferAttribute([2, 0, 0, 0], 4));
+  geometry.setAttribute('skinWeight', new THREE.Float32BufferAttribute([1, 0, 0, 0], 4));
+  const mesh = new THREE.SkinnedMesh(geometry);
+  mesh.bind(new THREE.Skeleton([parent, hair, tip]));
+  root.add(mesh);
+  const clip = { tracks: [], bones: [], frames: 31, rate: 30 };
+  const identity = hair.quaternion.clone();
+  function swing(fps) {
+    const solver = secondaryMotion(root, clip);
+    assert.equal(solver.count, 1);
+    for (let i = 0; i <= fps / 2; i++) {
+      solver.restore();
+      assert.ok(identity.equals(hair.quaternion));
+      parent.position.x = .5 * i / fps;
+      solver.step(i / fps);
+    }
+    tip.updateWorldMatrix(true, false);
+    assert.ok(tip.matrixWorld.elements[12] < parent.position.x, 'tip should lag moving root');
+    assert.ok(Math.abs(tip.position.length() - .2) < 1e-8);
+    const angle = identity.angleTo(hair.quaternion);
+    assert.ok(angle > .01 && angle < .361);
+    solver.restore(); solver.step(.1);
+    assert.ok(identity.equals(hair.quaternion), 'scrub should clear history');
+    return angle;
+  }
+  assert.ok(Math.abs(swing(30) - swing(120)) < 1e-6);
+  const keyed = { ...clip, tracks: [{ rotations: 2, positions: 1 }], bones: [[hair]] };
+  assert.equal(secondaryMotion(root, keyed).count, 0, 'preserve keyed motion');
+  hair.name = 'b_necktwist_01';
+  assert.equal(secondaryMotion(root, clip).count, 0);
+  hair.name = 'b_skirt_front_01'; tip.name = 'b_skirt_front_02';
+  assert.equal(secondaryMotion(root, clip).count, 1);
+  geometry.attributes.skinWeight.array.fill(0);
+  assert.equal(secondaryMotion(root, clip).count, 0, 'unused skeleton chains must stay still');
+}
 const { crossingCues } = await import(new URL('boss-audio.js', viewer));
 {
   const events = [
@@ -572,6 +615,18 @@ assert.ok(writeFrame(sceneBytes, captureFrame(sceneViewer, sample, true, next)) 
   delete sceneViewer.state.legacyMaterials;
   delete sceneViewer.state.debugOutput;
   assert.deepEqual(captureScene(sceneViewer, sample, comparison.scene).lighting.pixels, [target, sky]);
+  const rgbm = { ...target, width: 128, height: 768, pixels: new Uint8Array(128 * 768 * 4),
+    reflection: new Uint8Array(524268).fill(17) };
+  sceneViewer.nativeLighting = () => ({ target: rgbm });
+  const high = captureScene(sceneViewer, sample, lit.scene);
+  assert.equal(high.lighting.pixels[0].kind, 5);
+  assert.equal(high.lighting.pixels[0].pixels, rgbm.reflection);
+  const bytesUsed = writeFrame(memory, captureFrame(sceneViewer, sample, true, high));
+  assert.equal(new Uint8Array(memory)[bytesUsed - 5], 17);
+  assert.equal(captureScene(sceneViewer, sample, high.scene).lighting.pixels[0], null);
+  sceneViewer.state.legacyMaterials = true;
+  assert.equal(captureScene(sceneViewer, sample, high.scene).lighting.pixels[0].kind, 3);
+  delete sceneViewer.state.legacyMaterials;
   sceneViewer.nativeLighting = () => ({ target: { ...target, width: 300 } });
   assert.throws(() => captureScene(sceneViewer, sample, lit.scene), /environment map/);
   delete sceneViewer.nativeLighting;

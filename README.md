@@ -141,10 +141,14 @@ https://github.com/user-attachments/assets/81b639c8-ce7a-41b1-869f-009deb6645c7
 
 - [Install and first run](#user-content-install-and-first-run)
 - [GUI workflow](#user-content-gui-workflow)
+  - [Visual Asset Library](#user-content-asset-library-1)
+  - [Outfit Swap](#user-content-outfit-swap)
   - [Character Studio and presets](#user-content-character-studio)
   - [Simple Upscale](#user-content-simple-upscale)
   - [Tweaks, Audio Limits and buff priorities](#user-content-tweaks)
   - [Music](#user-content-music)
+    - [By location](#user-content-music-locations)
+    - [Raid music and gate order](#user-content-raid-music-and-gate-order)
   - [Sounds](#user-content-sounds)
   - [3D viewers and Direct3D 11](#user-content-3d-viewers-and-direct3d-11)
   - [Boss Attacks](#user-content-boss-attacks)
@@ -231,7 +235,11 @@ Press **Ctrl+K** to find a tool, mod or asset from any workspace. Use the pictur
 <details>
 <summary><strong>Asset Library</strong></summary>
 
-<a name="asset-library-1"></a>
+<a name="asset-library-1" id="user-content-asset-library-1"></a>
+
+**Explore → Asset library** has three views of the same search results. **List** shows icons beside names, **Gallery** has resizable tiles and **Technical** shows the underlying package and object information. Switch views without repeating the search. Star items to find them in **Favourites**, or use **Recent** for previews opened this session.
+
+The inspector shows the source of each picture. A game icon represents an item, not a render of the mesh. Check **Appearances** when several items use the same mesh. Some assets have only a type icon. Hide the inspector to give the results more space.
 
 Search **All names and filenames** by package filename, object, class or in-game name; the index includes assets whose class is not moddable. Filter by asset type and class: a base body's class filter also finds the classes built on it, so Female Warrior shows Slayer and Valkyrie skins too. From a result you can inspect it in UModel, browse its package, export it, copy its identity or follow its relationships, each labelled as a database link, a verified dependency or a candidate.
 
@@ -243,7 +251,7 @@ The index is resumable and keeps itself up to date: each time the Asset Library 
 
 - Every LOD of skeletal and static meshes from Arkive's own decoder, with LOD and UV switching, wireframe, normals, skeleton and sockets, UV layout, material IDs, vertex colours, texture channels and screenshots. PgUp/PgDn steps through the results.
 - Select **Game shader** under **Colours** to preview supported materials, including packed masks, glow and transparency. Compare with colour recipes or stored textures, or use **Export colours** to save the colours as textures. The first preview can take longer while Arkive indexes the game’s shaders.
-- **Animation** plays the character's own animations (idles, emotes, dances, walking and running), so clipping shows in motion. **Lighting**, **Game environment** and **Sky** light the model with the game's own environment maps and skies, with a sun you can aim and recolour and a few presets.
+- **Animation** plays the character's own animations (idles, emotes, dances, walking and running), so clipping shows in motion. **Hair and cloth motion** adds spring motion to supported weighted bones during ordinary animation playback. Turn it off to inspect the original clip. Keyed bones keep their animation. The preview has no cloth collision solver. **Lighting**, **Game environment** and **Sky** light the model with the game's own environment maps and skies, with a sun you can aim and recolour and a few presets.
 - **Preview with edits** shows a mod's edited mesh, pictures and material values on the clean asset and refreshes when they are saved; **Your edits** (E) switches back to the original. The view also refreshes when a package it reads changes, for example after Apply.
 - For renderer controls, fallback modes and performance information, see [3D viewers and Direct3D 11](#user-content-3d-viewers-and-direct3d-11).
 
@@ -325,14 +333,15 @@ For a skirt stored on a separate top, include the matching lower piece in the se
 <details>
 <summary><strong>Outfit Swap</strong></summary>
 
-<a name="outfit-swap"></a>
+<a name="outfit-swap" id="user-content-outfit-swap"></a>
 
 **Workshop → Outfit swap** puts any player outfit in place of another, on any body: for example an Assassin's anniversary outfit worn as a Slayer's class skin. Search on the left for the outfit to wear and on the right for the one it replaces, by in-game or object name. The class box above each list shows one class's own skins and its body's outfits. Select one of each and choose **Preview swap…**; right-click an outfit to open it alone in the Asset Viewer.
 
 - The outfit is moved onto the other body's skeleton and given that body's shape, learned from costumes the game makes for both bodies. The first swap between two bodies learns this (about a minute); later swaps reuse it.
 - Cloth that would end up inside the new body is pushed back out. Bare skin takes the new body's shape, skin picture and layout so it matches the head and skin tone, and bare hands are the new body's own. Feet and shoes keep their shape, see-through cloth stays see-through, and panels hanging at the back follow the back rather than the arms.
-- By default the outfit is painted into the replaced outfit's own pictures and materials with the game's shaders, so nothing is added to the game. Dyeing it in game has no effect, because its colours are in the pictures.
-- **Keep the outfit's own materials (experimental)** draws it with its own game materials instead (sheen, see-through cloth and glow included). The mod also changes the item looks in `data4.lpk` that draw the replaced outfit, colour variants included, and the outfit's own package must stay in the game.
+- **Materials → Auto** favours original materials for transparency, glow and animated textures. **Keep original** uses the source outfit’s materials, so its package must remain installed. This also changes the receiving item’s looks in `data4.lpk`, including colour variants. **Repaint** uses the receiving outfit’s shaders and bakes colours into its textures, so dyeing in game has no effect.
+- **Feet → Auto** keeps closed boots and detailed footwear. **Keep original** keeps the source feet. **Recipient** uses the receiving body’s feet where exposed skin and compatible geometry allow.
+- **Shared hair** defaults to **Unchanged**. Choosing a compatible style (00–07) replaces that hairstyle on the receiving body **across all outfits**. Check collars and headwear in the preview before saving.
 - **Body shape** reshapes the swapped outfit with your Simple Upscale mod or preset for that body. Where both mods change the same pieces, give the swap the higher priority.
 - The preview shows the new body's face and hair and plays its animations. **Save as mod** saves the swap through the usual mesh, skeleton and animation checks.
 - Outfit Swap is not 100% accurate, and there will be issues: see [Limitations and known issues](#user-content-limitations-and-known-issues).
@@ -359,10 +368,20 @@ Open **Explore → Music** for the soundtrack. On the first visit, Arkive checks
 
 Choose **Jukebox** and use **Illustrated list** or **Cover grid** next to the filters. Both layouts keep the same selection, sorting and right-click actions. If your installation lacks artwork for a track, you can still find and play it by title.
 
-Use **+ Queue** for one recording or **+ Queue results** for all matching recordings in list order. In raid and dungeon albums, the latter button reads **+ Queue visible**.
+Use **+ Queue** for one recording or **+ Queue results** for all matching recordings in list order. In raid and dungeon albums, the latter button reads **+ Queue visible**. Both actions keep the version you selected. An exact event name or source ID selects the matching version.
+
+Open **Queue** beside the track details or use the queue button on the player from any page. The list shows playback order, including shuffle. **Up next** stays visible in Music while you browse. Adding more tracks keeps a **Play next** choice in place. Removing the current item lets it finish and continues with its successor.
+
+The queue shows individual lengths, a total for one pass and the estimated time left, including the chosen loop counts. Right-click a cue to **Play from here** or move it to the top or bottom. Use **⋯** to clear played tracks, remove duplicates or clear the queue. Duplicate removal keeps distinct versions and loop counts. **Undo** restores the last queue edit, including a cleared queue.
+
+Expand **Where this plays** to open a specific area, scene, raid gate or Jukebox entry for the recording. **Back to previous selection** restores your filters and version. **Area reference** means the level assigns that event to a music volume. **Scene reference** means the game schedules it on a scene track. A **Listening arrangement** is Arkive’s gate order. **Unresolved** means there is no confirmed area or scene assignment for this event. Hover over a label or link for details.
+
+Music playback uses 32-bit floating point at the source sample rate and channel count. Parts with different rates use a shared clock and band-limited conversion. The player applies the volume before sending audio to Windows through shared WASAPI. If a recording would exceed full scale, Arkive reduces the gain equally across channels for that recording. Crossfades and overlapping cues are mixed separately. Hover over the playing version for the output format and any gain limit. The game’s encoding, Windows mixer and audio device still affect what you hear. WAV and FLAC exports remain 16-bit.
 
 * Search by title, album, boss, area, event name or source ID. Choose **Jukebox** to compare 2D and 3D versions. **Favourite** saves the selected version. **Favourites only** narrows the current search, collection and album to starred entries. **Compare** looks for closely matching recordings with similar durations. A waveform match is a suggestion. A shared source means the events actually use the same clip.
-* Choose a raid or dungeon album from **All music**, **Raids** or **Abyssal Dungeons**. A gate selector appears for multi-gate encounters. The banner shows the location or boss when artwork is available. Select a recording and use **Game events** to inspect its different playback purposes and original names. **+ Queue gate** appends the estimated route and **Play queue** starts it. **Join queued cues** prepares the next recording and lets the current sequence finish. Denouement Gate 2 offers a hidden route. See [raid music and gate order](#user-content-raid-music-and-gate-order).
+* Choose **By location** and select a place, then choose **Area music** or **Story scenes**. Search for a zone ID, replay title, event or source. Try **Ereonnor · 10501** or **Nia Village · 11401**. [How locations are matched](#user-content-music-locations)
+* Search **All music** for `Thaemine G4`, `Thaemine Gate 4` or `Thaemine gate:4` to find recordings for that gate. Denouement accepts searches such as `Denouement G2 Solo`, `Denouement G2 Hard+` and `Denouement 2-3`.
+* **+ Queue gate** appends a listening arrangement for the gate, even when search or stage filters hide some cues. It turns off shuffle and single-track repeat. **Play queue** starts at the beginning. Double-click the highlighted entry to start at the newly added gate. **Join queued cues** prepares the next recording. Use **Game events** to inspect each recording’s playback purposes and original names. See [raid music and gate order](#user-content-raid-music-and-gate-order).
 * Hover over waveform lines and the label under the waveform to identify segment changes, loop passes, the playhead and scheduled switches.
 * To change raid phase, play one cue and select another. Choose **At next exit** or **Crossfade now** in the details panel. The bar above the player shows the destination and time remaining. **Resume at** lets you return to a timed playlist you left earlier.
 * Right-click a track to play it next, queue it, favourite the selected version, compare recordings, inspect the event or export audio. Right-click a queue item or related recording to show it in the library. The queue and favourites are saved with your settings.
@@ -382,6 +401,20 @@ The player stays at the bottom of Arkive when you switch workspaces. Click the t
 </details>
 
 <details>
+<summary><strong>Music by location</strong></summary>
+
+<a name="music-locations" id="user-content-music-locations"></a>
+
+On first use Arkive reads the installed game's levels and caches their music references. The cache is checked against the game tables, trigger archive and package file metadata. **Refresh** rebuilds the links. The player can still load ordinary recordings when location data is unavailable.
+
+* **Area music** follows the zone's level and its streamed packages to each music volume's entry event. The names of sublocations describe the volume or event. Some zones share the same level. Overlapping volumes, quests and character position can change which recording plays.
+* **Story scenes** shows music events on enabled scene tracks. Times are relative to that scene. English replay names require a matching zone, trigger unit, remote event and scene timeline. Hover over the track details for the source package and track.
+* Selecting one location shows the individual events, including different areas that share the same recording. **+ Queue results** adds each recording once. Expand **Unresolved at this location** for events without a confirmed playable arrangement. Some clips remain available separately by their original event names.
+* **Jukebox** keeps its own arrangements and song IDs. Titles and durations alone cannot establish a location match. For example, replay 1001418 in Nia Village calls source 43559702 at 36.396 seconds. A different recording, 313795450, has the same length.
+
+</details>
+
+<details>
 <summary><strong>Raid music and gate order</strong></summary>
 
 <a name="raid-music-and-gate-order" id="user-content-raid-music-and-gate-order"></a>
@@ -395,7 +428,7 @@ In **Explore → Music**, choose **Raids** or **Abyssal Dungeons** and pick an a
 
 A row represents one playback arrangement. **Game events** in the details panel lists where that recording is used. Selecting an event updates its purpose, original name, versions and inspection target. Search, stage and activity filters match the individual uses. When several match, Arkive favours ordinary battle and ready cues over skips and setup events. Saved queues and favourites retain the original event and version keys.
 
-For example, **Stairs of Worship · Skip** starts playlist 28611325 after a cutscene skip. **Abyss Lord Kazeros · Ready** resumes it while the group prepares. Both play source 998009821 with the same timing. They share a row. The two game events still have different actions, and the resume action has no directly editable clip.
+For example, a **Stairs of Worship** transition and **Abyss Lord Kazeros · Ready** both use playlist 28611325. Both play source 998009821 with the same timing. They share a row. The two game events still have different actions, and the resume action has no directly editable clip.
 
 The comparison checks source identity, order, trims, segment boundaries, repetition counts and the loop start. Where different IDs have matching timing, size and audio formats, Arkive checks the full WEM data with SHA-256 before grouping. If a read fails, the sources stay separate. Different mixes, cuts and intro arrangements can share a song title and still have their own rows.
 
@@ -409,6 +442,8 @@ The comparison checks source identity, order, trims, segment boundaries, repetit
 * **Abyss Raid · Argos** has three phases in the Temple of Reconstructed Memory. Gate 3 puts the introduction before the main phase, despite its higher event number. Choose a weather cue manually for an alternative. The default queue avoids playing every weather change.
 * **Epic Raid · Behemoth** uses Neglected Ancient Ruin and Behemoth's Hideout. Their loading events are `DesertedAR` and `BeheN` in the mode bank.
 * **Legion Raid · Thaemine** has four gates. Valtan and Vykas have two current gates. Kakul-Saydon and Akkan have three. Brelshaza has four. The older Vykas and Brelshaza encounters are accessible separately.
+* **Legion Raid · Brelshaza → Gate 4** includes **Brelshaza · Battle** and **Battle continuation**. The game calls the final encounter gate 6 internally. The battle starts with a separate localized recording that fills the playlist’s empty first segment. The second segment loops. Choose **Illusion** under either battle cue to hear the alternate music. The encounter decides when to switch mixes.
+* **Legion Raid · Brelshaza · Legacy** has separate filters and queues for **Original gate 2** and **Original gate 5**. Try `Brelshaza Legacy G2` for Prokel, or `Brelshaza G5` for Brelshaza, Monarch of Nightmares. The Prokel queue plays the outside group’s music and then the inside duel so you can hear both perspectives. The fifth gate offers the main battle track and the Skill B layer separately. The ready event prepares clips but its own music is unresolved in this client.
 * **Abyssal Dungeons** includes Kayangel, Ivory Tower of Chaos, Horizon Cathedral and the earlier dungeons. Dungeons with their own entrance and no internal checkpoints are listed separately. The retired Firehorn fight is in the Ivory Tower legacy album.
 
 </details>
@@ -429,7 +464,7 @@ The December 2026 review covered 994 table databases, 255 Jukebox entries and 3,
 | Dear Friends (#4010) | 351022808 | 83430391 | The alternate playback events use the same recording. |
 | Apocalypse Poem (#5026) | 261732192 | 797240252 | This source plays inside longer Thaemine arrangements. The title applies only to this part. |
 
-The opening of Thaemine Gate 4 event `bgm_valhatrond_ed_04_m06_prop_startfinalkamen` and **Thaemine, Conqueror of Stars** (#5027) have the same length and very similar musical content. Their WEM data and decoded samples differ. No direct title link was found, so Arkive keeps the encounter label. Audio similarity, event numbering, timing and names alone cannot establish a soundtrack title.
+The opening of Thaemine Gate 4 event `bgm_valhatrond_ed_04_m06_prop_startfinalkamen` and **Thaemine, Conqueror of Stars** (#5027) have the same length and very similar musical content. Their WEM data and decoded samples differ. Arkive uses the title as a descriptive cue label. A direct link to the Jukebox recording remains unverified.
 
 </details>
 
@@ -438,13 +473,15 @@ The opening of Thaemine Gate 4 event `bgm_valhatrond_ed_04_m06_prop_startfinalka
 
 <a name="play-a-gate-in-order"></a>
 
-1. Choose the encounter and gate. For **Kazeros Raid · Denouement · Final Day**, choose **Gate 2** for the normal ending or **Gate 2 + hidden** for the alternate route.
-2. Select a cue and choose **+ Queue gate** or **+ Queue hidden route**. This appends the gate to your existing queue, turns off shuffle and single-track repeat, and applies **Loop plays** to looping recordings. The gate uses the album and route, even when search, stage or favourites filters hide some of the music.
+1. Choose the encounter and gate. For **Kazeros Raid · Denouement · Final Day**, choose **G2 · Solo / Normal** for 2-1 or **G2 · Hard+** for 2-1 through 2-3.
+2. Select a cue and choose its queue gate button. This appends the gate to your existing queue, turns off shuffle and single-track repeat, and applies **Loop plays** to looping recordings. The gate uses the album and route, even when search, stage or favourites filters hide some of the music.
 3. Choose **Play queue** to start from the top or double-click the first new entry to start the gate. Move or remove cues to customise the order.
 
 With **Join queued cues** enabled, Arkive prepares the next raid or dungeon recording during the last 20 seconds of the current one. It plays every segment and requested loop pass before joining on the same audio device. You can still choose a manual switch. A–B, **One** and **Loop part** hold the current track. If the next recording loads too late or needs another channel layout, regular queue playback takes over and a gap is possible.
 
-Gate queues estimate a listening order. They omit setup events, skips, known alternatives and consecutive duplicates. Where a transition already includes the next phase's loop, it plays once as a single arrangement. **+ Queue visible** adds each visible recording once in list order.
+Gate queues estimate a listening order. They omit setup events, skip-only alternatives and consecutive duplicates. Where a transition already includes the next phase's loop, it plays once as a single arrangement. **+ Queue visible** adds each visible recording once in list order.
+
+**Scene timing** uses the interval between two events on the same track when the second event stops the first playlist and starts or resumes a different one. The gate queue selects this version for the linked pair. The full cue stays available separately. A scene can end a cue early or leave a gap before the next event. Battles, player actions and retries can change the timing outside these scenes.
 
 </details>
 
@@ -481,6 +518,7 @@ The destination is decoded before the switch and rendered at the current device 
 
 * Search for `bgm_valhatrond_ed_04_m02_ready`. The event resumes playlist 525582070. One pass plays source 75526553 five times, 902093467 once, then 75526553 five times. **Loop plays** repeats the whole cycle.
 * The battle event `bgm_valhatrond_ed_04_m04_battle_kamen` resumes 26609474 and prepares 525582070 in a paused state. Its first version plays the resumed intro and loop. The other playlist is still available in the version list.
+* **Thaemine Revisited** is the replay name for M03. During **Apocalyptic Poem**, the same scene track posts a transition at 140.004 seconds. Its event name ends in `_skipend`, but the timeline schedules it during the scene. The gate queue follows it into playlist 668814192 before **Return to Arkesia**.
 * Search for `valhatrond_ed_04` and select **Multi-playlist** to see the event that prepares four playlists. Right-click a related recording to open it or add it to the queue.
 
 </details>
@@ -515,11 +553,11 @@ The local level minimaps name zones 37541–37546 `LV_KUR_DEATH_ED_01_PS` throug
 | `death_01` | Act 4 · Fortress of Destruction, Gate 1 | Covetous Master Echidna |
 | `death_02` | Act 4, Gate 2 | Armoche, Sentinel of the Abyss |
 | `death_03` | Denouement · Final Day, Gate 1 | Abyss Lord Kazeros |
-| `death_04` | Denouement, Gate 2 | Archdemon Kazeros |
-| `death_05` | Gate 2 hidden route | Land of Death and Order |
-| `death_06` | Gate 2 ending | Collapsed Diaspero |
+| `death_04` | Denouement, Gate 2-1 | Archdemon Kazeros |
+| `death_05` | Gate 2-2, Hard+ | Land of Death and Order |
+| `death_06` | Gate 2-3, Hard+ | Collapsed Diaspero |
 
-Cue numbers restart on each map. Arkive sorts by gate and map before the cue number. The normal and hidden exits use separate `04_m11` and `04_m12` events. Both listening routes end with `06_m01_scene_fallingcastle`. The field music after that scene remains available separately. The last Denouement replay record, 3755113 in zone 37546, is **Diaspero Collapses**. Arkive infers the event match from the map, replay order and name. Scene descriptions and phase names are listening labels. They do not establish official soundtrack titles or the exact time a game mechanic triggers music.
+Cue numbers restart on each map. Solo and Normal end at **Raging Sandstorm Within Illusions** (`04_m11`, trigger 203 in zone 37544). Hard and above take **Beyond the Storm** (`04_m12`, trigger 204) to zone 37545 and then zone 37546. Only this route includes **Diaspero Collapses** (replay 3755113, `06_m01_scene_fallingcastle`). The later field music and the conditional **Kazeros · Light** mechanic remain individually selectable. Existing personal queues retain their saved choices.
 
 </details>
 
@@ -646,6 +684,8 @@ Arkive uses **D3D11** by default when available in the Asset Viewer, Character S
 
 **Native scene** means Direct3D draws the model and effects. **Hybrid** uses WebGL colour and depth for the scene and Direct3D for supported effects. Unsupported materials can use a colour recipe or stored textures. A matching game shader does not guarantee that lighting, reflections or glow will match the game.
 
+For supported game cubemaps, Direct3D reads six reflection levels from the package and uses the stored spherical harmonics for diffuse light. The model and map viewers share the same sampling code. Older probes can still use the filtered PNG path. The reflection maps are static, so nearby characters and effects do not appear in them.
+
 The first preview can take longer while Arkive indexes shaders and uploads textures. Switching attacks on the same model reuses its native shaders and textures. Seeking through long effects can be slower than playback because the simulation has to rebuild particle history.
 
 Model screenshots with transparency and colour, surface and lit texture exports also use Direct3D when available. In the particle editor, moving a slider updates the working preview, then rebuilds the native preview when you stop dragging. This does not save or apply your edit.
@@ -716,7 +756,7 @@ For a second view of a problem frame, choose **Inspect VFX → D3D11 snapshot**.
 
 **Sim** measures C# particle simulation and packing, **draw** measures rendering work, and **readback** measures copying the result back for display. These timings exclude WebView work.
 
-Moving effects can spawn by distance travelled. Ribbons follow attachment poses or up to 32 sequential particle sources, with camera-facing, source-up or world-up orientation. Native simulation supports orbit, vortex, local vector fields, velocity, flipbooks, decals and chains of up to eight source links. Several emitters can send the same named spawn, death or collision event to one receiver. When source names repeat, the preview uses the last named emitter in system order. Cycles, unsupported event rules and unsupported trail modes can still need browser simulation. Proprietary module behaviour is reconstructed, not verified against the game's runtime.
+Moving effects can spawn by distance travelled. Ribbons follow attachment poses or up to 32 sequential particle sources, with camera-facing, source-up or world-up orientation. Native simulation supports orbit, vortex, local vector fields, velocity, flipbooks, decals and chains of up to eight source links. Several emitters can send the same named spawn, death or collision event to one receiver. When source names repeat, the preview uses the last named emitter in system order. Cycles, unsupported event rules and unsupported trail modes can still need browser simulation. Spinning cylinders account for the emitter's world-space adjustment flag. Ground-projected native decals use the near and far planes and blend ranges on sampled arena surfaces. These behaviours are approximations based on the module settings.
 
 Arena collision uses sampled ground and a bounded set of nearby steep static faces, not the game's collision meshes, players or moving scenery. Structural surfaces take priority over fine detail. On first use, Arkive rebuilds older arena caches to include additional lighting settings. It prepares model textures and effect shaders while loading the scene, then reuses unchanged particle meshes between frames. Opening a new arena can take longer than replaying an attack.
 

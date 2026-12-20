@@ -11,6 +11,69 @@ public static class OutfitSwapFeet
     /// <summary>How far above the ankle joint the outfit's skin gives way to the new body's feet.</summary>
     private const float Cut = 0.03f;
 
+    // Only replace feet shown on both sides. Closed boots have no skin to replace, but resizing them
+    // alone can lift their soles. In automatic mode keep detailed feet and raised heels unless slots are tight.
+    internal static bool ShouldReplace(OutfitSwapMesh mesh, float[] shares, float ankle, OutfitFootMode mode,
+        bool slotPressure, bool sameSex)
+    {
+        if (mode == OutfitFootMode.Original || !mesh.BoneNames.Contains("bip001-r-foot")) return false;
+        var exposed = mesh.Sections.Where(s => OutfitSwapBodies.IsSkin(mesh.Materials[s.Material]))
+            .SelectMany(s => s.Triangles).Distinct().Where(v => shares[v] >= 0.5f && mesh.Positions[v].Y < ankle - 0.01f).ToArray();
+        var shoe = mesh.Sections.Where(s => !OutfitSwapBodies.IsSkin(mesh.Materials[s.Material]))
+            .SelectMany(s => s.Triangles).Distinct().Where(v => shares[v] >= 0.5f).ToArray();
+        foreach (var side in new[] { -1, 1 })
+        {
+            var foot = exposed.Where(v => Math.Sign(mesh.Positions[v].Z) == side).ToArray();
+            if (foot.Length < 30) return false;
+            if (mode == OutfitFootMode.Recipient) continue;
+            var sole = shoe.Where(v => Math.Sign(mesh.Positions[v].Z) == side).ToArray();
+            if (!sameSex || sole.Length < 30 || foot.Min(v => mesh.Positions[v].Y) - sole.Min(v => mesh.Positions[v].Y) > 0.018f)
+                return false;
+        }
+        return mode == OutfitFootMode.Recipient || slotPressure || exposed.Length < 600;
+    }
+
+    // Only inspect surviving skin triangles. Hidden base-body vertices can lie below an insole.
+    internal static float BelowSole(OutfitSwapMesh mesh, Vector3[] points, float[] shares, bool[] cloth)
+    {
+        var exposed = mesh.Sections.Where(s => OutfitSwapBodies.IsSkin(mesh.Materials[s.Material]))
+            .SelectMany(s => s.Triangles).Where(v => v >= shares.Length).Distinct().ToArray();
+        var worst = 0f;
+        foreach (var side in new[] { -1, 1 })
+        {
+            var shoe = Enumerable.Range(0, shares.Length)
+                .Where(i => cloth[i] && shares[i] >= 0.5f && Math.Sign(points[i].Z) == side)
+                .Select(i => points[i].Y).DefaultIfEmpty(float.PositiveInfinity).Min();
+            if (!float.IsFinite(shoe)) continue;
+            foreach (var v in exposed)
+                if (Math.Sign(points[v].Z) == side) worst = Math.Max(worst, shoe - points[v].Y);
+        }
+        return worst;
+    }
+
+    /// <summary>Move each shoe and its enclosed skin together, fading to zero before the ankle overlap.</summary>
+    internal static float AlignSoles(Vector3[] before, Vector3[] after, float[] shares, bool[] cloth, float ankle)
+    {
+        var largest = 0f;
+        foreach (var side in new[] { -1, 1 })
+        {
+            var sole = Enumerable.Range(0, before.Length)
+                .Where(i => cloth[i] && shares[i] >= 0.5f && Math.Sign(before[i].Z) == side).ToArray();
+            if (sole.Length == 0) continue;
+            var delta = sole.Min(i => before[i].Y) - sole.Min(i => after[i].Y);
+            if (!float.IsFinite(delta)) continue;
+            delta = Math.Clamp(delta, -0.03f, 0.03f);
+            largest = Math.Max(largest, Math.Abs(delta));
+            for (var i = 0; i < after.Length; i++)
+            {
+                if (Math.Sign(after[i].Z) != side || i < before.Length && shares[i] < 0.05f) continue;
+                var t = Math.Clamp((ankle + Cut - after[i].Y) / 0.075f, 0, 1);
+                after[i].Y += delta * t * t * (3 - 2 * t);
+            }
+        }
+        return largest;
+    }
+
     /// <summary>A foot's shape as a box along it: heel-to-toe, up and across axes from the heel, and its extent on each.</summary>
     public readonly record struct FootBox(Vector3 Origin, Vector3 Forward, Vector3 Up, Vector3 Across, Vector3 Low, Vector3 High)
     {
@@ -149,7 +212,7 @@ public static class OutfitSwapFeet
     }
 
     /// <summary>Rays against a set of triangles (shoes and socks), nearest hit only.</summary>
-    private sealed class Caster
+    internal sealed class Caster
     {
         private readonly Vector3[] _positions;
         private readonly int[] _triangles;

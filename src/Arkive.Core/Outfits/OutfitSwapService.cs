@@ -13,8 +13,11 @@ public sealed record OutfitSwapReport(
     double StretchedPercent,
     IReadOnlyList<string> Notes)
 {
+    public int SeatedDetails { get; init; }
     public bool CrossesSex => From.Female != To.Female;
 }
+
+public enum OutfitFootMode { Automatic, Original, Recipient }
 
 public sealed record OutfitSwapFit(OutfitSwapPlan Plan, OutfitSwapReport Report);
 
@@ -27,12 +30,19 @@ public sealed class OutfitSwapService(IOutfitSwapLibrary library, string cacheDi
 {
     private readonly OutfitSwapLearning _learning = new(library, Path.Combine(cacheDirectory, "fields"));
 
-    /// <summary>
-    /// Experimental: put the new body's base-body feet in place of the outfit's and reshape the shoes around them. Off by
-    /// default: base-body feet are modelled in less detail than outfits' own feet, so the outfit's feet (fitted to the
-    /// new legs) look better.
-    /// </summary>
-    public bool BodyFeet { get; init; } = Environment.GetEnvironmentVariable("ARKIVE_SWAP_BODY_FEET") == "1";
+    public OutfitFootMode Feet { get; init; } = Environment.GetEnvironmentVariable("ARKIVE_SWAP_BODY_FEET") switch
+    {
+        "1" => OutfitFootMode.Recipient,
+        "0" => OutfitFootMode.Original,
+        _ => OutfitFootMode.Automatic,
+    };
+
+    // Preserve the explicit setting used by command-line integrations.
+    public bool BodyFeet
+    {
+        get => Feet == OutfitFootMode.Recipient;
+        init => Feet = value ? OutfitFootMode.Recipient : OutfitFootMode.Original;
+    }
 
     public async Task<OutfitSwapFit> FitAsync(
         IReadOnlyList<OutfitSwapPiece> donors,
@@ -72,7 +82,7 @@ public sealed class OutfitSwapService(IOutfitSwapLibrary library, string cacheDi
             (neck, head) = (Vector3.Zero, Vector3.Zero);
         // The new body's own bare feet, to put in place of the outfit's.
         var targetFeet = new List<OutfitSwapMesh>();
-        if (BodyFeet && targetBody is { Native: true })
+        if (Feet != OutfitFootMode.Original && targetBody is { Native: true } && !foreignSkin && from.Profile.Id != to.Profile.Id)
             foreach (var name in to.BaseBody)
                 if (await library.LoadAsync(name, cancellationToken).ConfigureAwait(false) is { } part) targetFeet.Add(part);
         var targetFootPoints = targetFeet.SelectMany(part => part.Sections.Where(section => OutfitSwapBodies.IsSkin(part.Materials[section.Material]))
@@ -85,6 +95,15 @@ public sealed class OutfitSwapService(IOutfitSwapLibrary library, string cacheDi
             ? await library.LoadAsync(handsPiece, cancellationToken).ConfigureAwait(false) : null;
         var fitted = new List<Vector3[]>();
         var shaded = new List<OutfitSwapPiece>();
+        var replacedFeet = new List<(int Index, bool SlotPressure)>();
+        // Rebuild from the donor so an unsuccessful substitution cannot leave reshaped shoes behind.
+        async Task<OutfitSwapFit> OriginalFeet(string reason)
+        {
+            progress?.Report("Refitting with the original feet");
+            var retry = new OutfitSwapService(library, cacheDirectory) { Feet = OutfitFootMode.Original };
+            var result = await retry.FitAsync(donors, targets, gameBuild, progress, cancellationToken, ownMaterials).ConfigureAwait(false);
+            return result with { Report = result.Report with { Notes = [$"Auto kept the original feet. {reason}", .. result.Report.Notes] } };
+        }
         long judged = 0, clippedBefore = 0, clippedAfter = 0, stretched = 0, faces = 0;
         foreach (var donor in donors)
         {
@@ -106,6 +125,11 @@ public sealed class OutfitSwapService(IOutfitSwapLibrary library, string cacheDi
             var movable = cloth.Select((value, v) => value && feet[v] < 0.1f).ToArray();
             var onHands = OutfitSwapHands.Shares(mesh);
             var newHands = bodyHands is not null && OutfitSwapHands.Bare(mesh, onHands);
+            if (newHands && !OutfitSwapHands.SupportsHands(mesh, bodyHands!))
+            {
+                newHands = false;
+                notes.Add($"{donor.ObjectName} keeps its own hands because the finger skeletons differ.");
+            }
             if (field is not null)
             {
                 var all = Enumerable.Range(0, mesh.VertexCount).ToArray();
@@ -135,7 +159,13 @@ public sealed class OutfitSwapService(IOutfitSwapLibrary library, string cacheDi
             }
             // Shoes and socks are reshaped around the new body's own feet, which replace the outfit's (see the end).
             var ankleJoint = DonorAnkle(mesh);
-            var newFeet = BodyFeet && targetFeet.Count > 0 && ankleJoint is not null;
+            var slotPressure = ownMaterials is { KeepOwn: true } && targets.Any(t =>
+                ownMaterials.InnerAvatarPieces.Contains(t.ObjectName) && !t.Mesh.Materials.Any(OutfitSwapBodies.IsSkin));
+            var newFeet = targetFeet.Count > 0 && donorBody != null && ankleJoint is { } ankleHeight &&
+                OutfitSwapFeet.ShouldReplace(mesh, feet, ankleHeight, Feet, slotPressure, from.Female == to.Female) &&
+                OutfitSwapFeet.FootBox.Of(targetFootPoints, -1, targetFootAnkle) != null &&
+                OutfitSwapFeet.FootBox.Of(targetFootPoints, 1, targetFootAnkle) != null;
+            var sole = newFeet ? (Vector3[])moved.Clone() : null;
             OutfitSwapFeet.Stance? stance = null;
             if (newFeet && feet.Any(share => share >= 0.1f))
             {
@@ -256,7 +286,20 @@ public sealed class OutfitSwapService(IOutfitSwapLibrary library, string cacheDi
                     (finished, moved) = OutfitSwapFeet.Finish(finished, moved, mesh.VertexCount, mesh.Positions,
                         cloth.Select((value, v) => value && feet[v] >= 0.05f).ToArray(), donorBody, shownFoot);
             }
-            if (!newFeet) finished = BendWithShoes(finished, feet);
+            if (newFeet && moved.Length > mesh.VertexCount)
+            {
+                replacedFeet.Add((shaded.Count, slotPressure));
+                var change = OutfitSwapFeet.AlignSoles(sole!, moved, feet, cloth, targetFootAnkle);
+                var below = OutfitSwapFeet.BelowSole(finished, moved, feet, cloth);
+                if (below > 0.002f)
+                {
+                    var reason = $"The replacement foot extends {1000 * below:F1} mm below the shoe.";
+                    if (Feet == OutfitFootMode.Automatic) return await OriginalFeet(reason).ConfigureAwait(false);
+                    notes.Add(reason);
+                }
+                notes.Add($"{donor.ObjectName} uses recipient feet. Sole adjustment {1000 * change:F1} mm. Check toe clearance.");
+            }
+            else finished = BendWithShoes(finished, feet);
             if (newHands) (finished, moved) = OutfitSwapHands.WithBodyHands(finished, moved, onHands, bodyHands!);
             fitted.Add(moved);
             shaded.Add(OwnPictureFeetAndHands(donor with { Mesh = finished }, feet, foreignSkin));
@@ -341,12 +384,51 @@ public sealed class OutfitSwapService(IOutfitSwapLibrary library, string cacheDi
                 var kept = OutfitSwapClearance.KeepUnder(innerMesh, fitted[inner][..count], innerCloth, before, after);
                 Array.Copy(kept, fitted[inner], count);
             }
+        var seated = 0;
+        for (var k = 0; k < shaded.Count; k++)
+            if (bodyHands is not null && shaded[k].Mesh.NativeSkin.Count > 0 &&
+                shaded[k].Mesh.NativeSkin.Any(slot => !OutfitSwapBodies.IsLowerSkin(shaded[k].Mesh.Materials[slot])))
+                seated += OutfitSwapDetails.FinishHands(donors[k].Mesh, shaded[k].Mesh, fitted[k], bodyHands, targetSkeleton, notes);
+        foreach (var (k, tight) in replacedFeet)
+        {
+            var joined = OutfitSwapSeams.Ankles(shaded[k].Mesh, fitted[k], donors[k].Mesh.VertexCount, targetFootAnkle);
+            if (joined is null)
+            {
+                if (Feet == OutfitFootMode.Automatic && !tight)
+                    return await OriginalFeet("The replacement ankle edges could not be matched.").ConfigureAwait(false);
+                notes.Add("Ankle edges could not be matched. Check coverage while walking.");
+                continue;
+            }
+            shaded[k] = shaded[k] with { Mesh = joined };
+            fitted[k] = joined.Positions;
+            notes.Add("Joined both ankles with matching skin weights.");
+        }
         progress?.Report("Placing the outfit in the new materials");
-        var plan = OutfitSwapPlanner.Plan(shaded, fitted, targets, targetBody, ownMaterials);
+        OutfitSwapMotion? motion = null;
+        var sourceCode = OutfitSwapMotion.ClassCode(donors[0].ObjectName, from.AvatarCode);
+        var targetCode = OutfitSwapMotion.ClassCode(targets[0].ObjectName, to.AvatarCode);
+        if (sourceCode != targetCode)
+        {
+            try
+            {
+                motion = await OutfitSwapMotion.LoadAsync(library, sourceCode, targetCode, cancellationToken).ConfigureAwait(false);
+            }
+            catch (Exception ex) when (ex is IOException or InvalidDataException or UnauthorizedAccessException)
+            {
+                notes.Add($"Physics check unavailable. {ex.Message}");
+            }
+            if (motion is null) notes.Add("Using skeleton fallback. Clothing physics could not be verified.");
+        }
+        var plan = OutfitSwapPlanner.Plan(shaded, fitted, targets, targetBody, ownMaterials, motion);
+        foreach (var piece in plan.Pieces.Where(p => !p.Hidden))
+        {
+            if (OutfitSwapDetails.WristEdges(piece.Mesh, piece.Mesh.Positions, targetSkeleton) is var edges && edges > 0)
+                notes.Add($"{piece.ObjectName} has {edges} open wrist edges. Check cuff coverage during wrist bends.");
+        }
         notes.AddRange(plan.Notes);
         var report = new OutfitSwapReport(from.Profile, to.Profile, field?.CostumeCount ?? 0,
             judged == 0 ? 0 : 100.0 * clippedBefore / judged, judged == 0 ? 0 : 100.0 * clippedAfter / judged,
-            faces == 0 ? 0 : 100.0 * stretched / faces, notes);
+            faces == 0 ? 0 : 100.0 * stretched / faces, notes) { SeatedDetails = seated };
         return new OutfitSwapFit(plan, report);
     }
 

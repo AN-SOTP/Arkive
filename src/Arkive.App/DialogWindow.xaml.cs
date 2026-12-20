@@ -21,6 +21,7 @@ internal partial class DialogWindow : Window
 {
     internal string Category { get; }
     internal string Symbol { get; }
+    internal bool ShowArtwork { get; init; }
     internal bool Busy { get; set; }
     private MessageBoxResult _answer = MessageBoxResult.Cancel;
     private Button? _default;

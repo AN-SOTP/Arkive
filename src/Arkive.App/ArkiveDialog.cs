@@ -7,7 +7,7 @@ internal static class ArkiveDialog
 {
     public static MessageBoxResult Show(Window owner, string message, string title = "Arkive",
         MessageBoxButton buttons = MessageBoxButton.OK, MessageBoxImage image = MessageBoxImage.None,
-        MessageBoxResult defaultResult = MessageBoxResult.None)
+        MessageBoxResult defaultResult = MessageBoxResult.None, bool showArtwork = false)
     {
         var (category, symbol, tone) = image switch
         {
@@ -16,7 +16,10 @@ internal static class ArkiveDialog
             MessageBoxImage.Question => ("Confirmation", "help", "Info"),
             _ => ("Information", "file", "Info")
         };
-        var dialog = new DialogWindow(owner, title, category, symbol, message.Length > 360 ? 674 : 546);
+        var dialog = new DialogWindow(owner, title, category, symbol, message.Length > 360 ? 674 : 546)
+        {
+            ShowArtwork = image == MessageBoxImage.Error || showArtwork
+        };
         dialog.AllowCopy(message);
         var paragraphs = message.ReplaceLineEndings("\n").Split("\n\n", 2);
         if (tone != "Info") dialog.Note(tone, "", paragraphs[0]);

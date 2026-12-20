@@ -108,6 +108,8 @@ public sealed partial class NativeParticleRenderer
             Texture2D albedo : register(t2);
             Texture2D depth : register(t3);
             Texture2D environment : register(t4);
+            TextureCube gameEnvironment : register(t25);
+            cbuffer Incident : register(b8) { float4 cubeParams, shR, shG, shB, shR2, shG2, shB2, shFinal; };
             Texture2D backdrop : register(t5);
             Texture2D materialData : register(t6);
             Texture2D characterLight : register(t7);
@@ -125,16 +127,28 @@ public sealed partial class NativeParticleRenderer
                 if (edge>=1 || p.z<=0 || p.z>=1) return 1;
                 float2 uv = p.xy*float2(.5,-.5)+.5;
                 float bias = .00025+.00055*(1-cosine);
+                // Combine adjacent taps of a 1:3:4:3:1 tent in the comparison sampler.
+                // Nine bilinear comparisons cover a five-texel kernel that follows the subpixel centre.
+                uint w,h;
+                shadowDepth.GetDimensions(w,h);
+                float2 resolution = float2(w,h);
+                float2 texel = uv*resolution-.5;
+                float2 f = frac(texel), origin = floor(texel)+.5;
+                float2 weights[3] = { 4-3*f, float2(7,7), 1+3*f };
+                float2 taps[3] = { -2+(3-2*f)/weights[0], (3+f)/7, 2+f/weights[2] };
                 float lit = 0;
-                [unroll] for (int y=-1; y<=1; ++y)
-                    [unroll] for (int x=-1; x<=1; ++x)
-                        lit += shadowDepth.SampleCmpLevelZero(shadowFilter,uv,p.z-bias,int2(x,y));
-                return lerp(lit/9,1,smoothstep(.90,1,edge));
+                [unroll] for (int y=0; y<3; ++y)
+                    [unroll] for (int x=0; x<3; ++x) {
+                        float2 sampleUV = (origin+float2(taps[x].x,taps[y].y))/resolution;
+                        lit += weights[x].x*weights[y].y*shadowDepth.SampleCmpLevelZero(shadowFilter,sampleUV,p.z-bias);
+                    }
+                return lerp(lit/144,1,smoothstep(.90,1,edge));
             }
             float3 fogColour(float3 ray) {
                 float toward = smoothstep(oppositeFog.w-.15,oppositeFog.w+.15,dot(ray,sun.xyz));
                 return lerp(oppositeFog.rgb,zoneFogColour.rgb,toward);
             }
+            float3 probeTint(float3 light, float3 d);
             // Three r160 PMREM: 256px faces, then smaller levels and six extra roughness bands.
             float3 radiance(Texture2D atlas, float3 d, float level) {
                 float3 a = abs(d);
@@ -153,7 +167,10 @@ public sealed partial class NativeParticleRenderer
                 float size = exp2(max(4,level));
                 float2 tile = float2(face,lower)*size + float2(48*max(0,4-level),1024-4*size);
                 float3 light = atlas.SampleLevel(filtered, (tile + 1 + (uv*.5+.5)*(size-2)) / float2(768,1024), 0).rgb;
-                // An unassigned arena uses the shared probe for light distribution, not its sunset colours.
+                return probeTint(light,d);
+            }
+            // Avoid tinting an unassigned arena with the default sunset probe.
+            float3 probeTint(float3 light, float3 d) {
                 if (zoneAmbient.w == 2) {
                     float3 ambient = zoneAmbient.rgb*3.14159;
                     float3 sky = lerp(max(ambient,fogColour(d)),ambient,saturate(d.y));
@@ -164,7 +181,25 @@ public sealed partial class NativeParticleRenderer
             }
             struct MapLight { float4 position, colour, axis, cone; };
             cbuffer MapLights : register(b3) { float4 lightCount; MapLight lamps[32]; };
-            float3 probe(Texture2D atlas, float3 dir, float r) {
+            float3 cubeDirection(float3 d) {
+                d.xz = d.xz*cubeParams.x + float2(-d.z,d.x)*cubeParams.y;
+                return d;
+            }
+            float3 gameReflection(float3 d, float r) {
+                float4 rgbm = gameEnvironment.SampleLevel(filtered,cubeDirection(d),saturate(r)*5);
+                return probeTint(rgbm.rgb * (6*rgbm.a*cubeParams.z),d);
+            }
+            float3 irradiance(float3 n) {
+                if (!cubeParams.w) return radiance(environment,n,-2);
+                if (cubeParams.w == 2) return gameReflection(n,1);
+                float4 d = float4(cubeDirection(n),1);
+                float4 q = d.yyzx * d.xzzz;
+                float3 l = float3(dot(shR,d),dot(shG,d),dot(shB,d))
+                         + float3(dot(shR2,q),dot(shG2,q),dot(shB2,q)) + shFinal.rgb*(d.x*d.x-d.y*d.y);
+                return probeTint(max(0,l)*cubeParams.z,n);
+            }
+            float3 probe(Texture2D atlas, float3 dir, float r, bool sky = false) {
+                if (!sky && cubeParams.w) return gameReflection(dir,r);
                 float mip = r >= .8 ? 3-5*r : r >= .4 ? 5-7.5*r :
                             r >= .21 ? 2+(.4-r)/.095 : min(8,-2*log2(max(.001,1.16*r)));
                 float level = floor(mip);
@@ -179,11 +214,12 @@ public sealed partial class NativeParticleRenderer
                 n.xy -= sign(xy)*saturate(-n.z);
                 return normalize(n);
             }
-            float3 envSpecular(float3 f0, float r, float nv) {
+            float3 envSpecular(float3 f0, float r, float nv, bool game = false) {
                 float4 c = r*float4(-1,-.0275,-.572,.022)+float4(1,.0425,1.04,-.04);
                 float a = min(c.x*c.x,exp2(-9.28*nv))*c.x+c.y;
                 float2 ab = float2(-1.04,1.04)*a+c.zw;
                 float3 singleBounce = saturate(f0*ab.x+ab.y*saturate(50*f0.g));
+                if (game) return singleBounce;
                 float lost = saturate(1-ab.x-ab.y);
                 float3 average = f0+(1-f0)/21;
                 return saturate(singleBounce / max(.001,1-lost*average));
@@ -310,7 +346,7 @@ public sealed partial class NativeParticleRenderer
                         return float4(fogged(sky+sunColour.rgb*scatter*.025,eye.xyz-v*800),1);
                     }
                     if (sun.w == 1) c = probe(environment,-v,sunColour.w);
-                    if (sun.w == 2) c = probe(backdrop,-v,sunColour.w);
+                    if (sun.w == 2) c = probe(backdrop,-v,sunColour.w,true);
                     float dist = (eye.y-bg.w)/v.y;
                     if (dist>0 && zoneAmbient.w == 0) {
                         pos = eye.xyz - v*dist;
@@ -339,7 +375,7 @@ public sealed partial class NativeParticleRenderer
                 float r = pbr ? saturate(m.z) : antialiased, metal = saturate(m.w);
                 float3 lit = base;
                 if (viewport.w != 2) {
-                    float3 ambient = radiance(environment,n,-2);
+                    float3 ambient = irradiance(n);
                     float shadow = (zoneAmbient.w > 0 || character.y > 0) && any(sunColour.rgb) ? visibility(pos,n) : 1;
                     if (zoneAmbient.w > 0) {
                         float2 settings = lerp(platform.zw,float2(sunColour.w,bg.w),shadow);
@@ -351,13 +387,16 @@ public sealed partial class NativeParticleRenderer
                     float3 reflected = pbr ? reflect(-v,n) : normalize(lerp(reflect(-v,n), n, r*r));
                     float3 f0 = lerp(.08*specular,base,metal);
                     float nv = saturate(dot(n,v));
-                    float3 fresnel = envSpecular(f0,r,nv);
+                    // Filter unresolved normal variation only in the reflection lobe. The direct
+                    // game light and the exported surface retain the material's actual roughness.
+                    float reflectionRoughness = pbr ? max(r,antialiased) : r;
+                    float3 fresnel = envSpecular(f0,reflectionRoughness,nv,pbr && cubeParams.w != 0);
                     float3 diffuse = base*(1-metal);
-                    float3 reflection = probe(environment,reflected,r)*fresnel;
+                    float3 reflection = probe(environment,reflected,reflectionRoughness)*fresnel;
                     if (pbr) {
                         float ao = saturate(data.y);
                         float specAo = saturate(pow(max(.00001,nv+ao),r*r)+ao-1);
-                        ambient *= multiBounce(ao,diffuse);
+                        ambient *= multiBounce(ao,base);
                         reflection *= multiBounce(specAo,dot(f0,float3(.30,.59,.11)));
                     }
                     lit = diffuse*(1-fresnel)*ambient + reflection + particleLighting(pos,base,r,metal,n,v,specular);
@@ -439,6 +478,7 @@ public sealed partial class NativeParticleRenderer
             public bool Deferred => Preview != null || Info?.GameShader?.AlbedoOutput == 3;
             public DirectionalPass? Directional { get; init; }
             public bool RealPbr { get; init; }
+            public bool DepthOnlyShadow { get; init; }
             public float[]? PassConstants { get; set; }
             public uint? GlossSlot { get; init; }
             public Vector4[]? Hair { get; init; }
@@ -560,6 +600,11 @@ public sealed partial class NativeParticleRenderer
                 GlossSlot = GlossSlot(info, slots.Keys),
                 Hair = directional == null ? HairLighting(info) : null,
                 Directional = directional,
+                // An opaque pixel program without coverage or depth changes cannot affect a shadow map.
+                DepthOnlyShadow = !transparent && !info.Masked &&
+                    !assembly.Contains("discard", StringComparison.OrdinalIgnoreCase) &&
+                    !assembly.Contains("oDepth", StringComparison.OrdinalIgnoreCase) &&
+                    !assembly.Contains("oMask", StringComparison.OrdinalIgnoreCase),
                 RealPbr = !LegacyMaterials && plan.RealPbr
             };
         }
@@ -799,7 +844,7 @@ public sealed partial class NativeParticleRenderer
                 throw new InvalidDataException("Invalid native scene camera.");
             var light = scene.Lighting;
             _materialTime = frame.Time;
-            UpdateMap(ref _environment, light.Environment);
+            UpdateEnvironment(light.Environment);
             UpdateMap(ref _sky, light.Sky);
             if (_environment == null && scene.Poses.Length > 0 || light.Background == 2 && _sky == null)
                 throw new InvalidDataException("Missing native environment map.");
@@ -930,13 +975,13 @@ public sealed partial class NativeParticleRenderer
             context.PSSetConstantBuffer(1, constants);
             for (uint i = 0; i < 3; i++) context.PSSetShaderResource(i, _inputs[i]);
             context.PSSetShaderResource(3, layer ? _layerInput! : _textures[(ParticleShaderPlanner.SceneDepth, false)]);
-            if (_environment != null) context.PSSetShaderResource(4, _environment);
+            BindEnvironment();
             if (_sky != null) context.PSSetShaderResource(5, _sky);
             context.PSSetShaderResource(6, _inputs[3]);
             if (_lightInput != null) context.PSSetShaderResource(7, _lightInput);
             context.PSSetSampler(0, _filtered!);
             context.Draw(3, 0);
-            context.PSUnsetShaderResources(0, 16);
+            context.PSUnsetShaderResources(0, 26);
         }
 
         private void DrawOverlays(NativeSceneFrame scene)
@@ -978,7 +1023,8 @@ public sealed partial class NativeParticleRenderer
                 var translucent = baking ? material.Transparent : lighting ? only >= 0 : pass is not (SurfacePass.Opaque or SurfacePass.Shadow);
                 if (!baking && translucent != material.Transparent && (translucent || material.PassFlag < 0)) continue;
                 if (!baking && translucent && material.Deferred != (pass == SurfacePass.Layer || lighting)) continue;
-                if (lighting || pass == SurfacePass.Coverage) context.OMSetBlendState(null);
+                bool depthOnly = pass == SurfacePass.Shadow && material.DepthOnlyShadow;
+                if (lighting || depthOnly || pass == SurfacePass.Coverage) context.OMSetBlendState(null);
                 else if (pass == SurfacePass.Emissive) context.OMSetBlendState(BlendFor(material.Info!.BlendMode));
                 else context.OMSetBlendState(material.Preview == null && material.Info?.GameShader is
                     { AlbedoOutput: 3, Unlit: false, EmitsSceneColour: false } ? _noEmission : null);
@@ -1001,7 +1047,7 @@ public sealed partial class NativeParticleRenderer
                 {
                     if (material.Directional is { } light) BindDirectional(light, pose);
                 }
-                else if (pass != SurfacePass.Coverage)
+                else if (!depthOnly && pass != SurfacePass.Coverage)
                 {
                     if (material.Preview is { } preview) BindPreview(preview);
                     else BindGame(material, pose, translucent);
@@ -1013,7 +1059,7 @@ public sealed partial class NativeParticleRenderer
                 context.IASetIndexBuffer(section.Indices, Format.R32_UInt, 0);
                 context.VSSetShader(lighting ? material.Directional?.Vertex ?? material.Vertex :
                     pass == SurfacePass.Coverage ? _coverageVertex : material.Vertex);
-                context.PSSetShader(lighting ? material.Directional?.Pixel ?? _realPbrTag :
+                context.PSSetShader(depthOnly ? null : lighting ? material.Directional?.Pixel ?? _realPbrTag :
                     pass == SurfacePass.Coverage ? _coveragePixel : material.Pixel);
                 context.DrawIndexed(section.Count, 0, 0);
                 if (!lighting && (baking || material.Directional == null) && pass is not (SurfacePass.Coverage or SurfacePass.Shadow) &&

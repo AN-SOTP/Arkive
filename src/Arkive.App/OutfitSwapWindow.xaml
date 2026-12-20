@@ -35,8 +35,10 @@
                             Style="{StaticResource PrimaryButtonStyle}" Click="SaveButton_Click"
                             ToolTip="Saves the swap as a new mod in your mod library. Game files stay unchanged until you apply it in Mods." />
                 </StackPanel>
-                <TextBlock x:Name="StatusText" Margin="14,0,0,0" VerticalAlignment="Center" TextWrapping="Wrap"
-                           Foreground="{DynamicResource TextSecondaryBrush}" Text="Preparing the outfits…" />
+                <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" MaxHeight="120" Margin="14,0,0,0">
+                    <TextBlock x:Name="StatusText" VerticalAlignment="Center" TextWrapping="Wrap"
+                               Foreground="{DynamicResource TextSecondaryBrush}" Text="Preparing the outfits…" />
+                </ScrollViewer>
             </DockPanel>
         </Border>
     </Grid>

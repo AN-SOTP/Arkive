@@ -11,7 +11,7 @@ public partial class DialogHeader : UserControl
 
     private static readonly DependencyProperty BannerProperty = DependencyProperty.Register(
         "Banner", typeof(Banner), typeof(DialogHeader),
-        new PropertyMetadata(null, (owner, _) => ((DialogHeader)owner).UpdateArtwork()));
+        new PropertyMetadata(null, (owner, _) => ((DialogHeader)owner).UpdateBanner()));
 
     public DialogHeader()
     {
@@ -27,7 +27,6 @@ public partial class DialogHeader : UserControl
         Maximise.Visibility = resize is ResizeMode.CanResize or ResizeMode.CanResizeWithGrip ? Visibility.Visible : Visibility.Collapsed;
         if (window is MainWindow)
         {
-            // The in-workspace progress overlay uses the same artwork without window controls.
             Actions.Visibility = Visibility.Collapsed;
             Frame.Height = 74;
             Layout.Margin = new Thickness(22, 0, 16, 0);
@@ -47,6 +46,13 @@ public partial class DialogHeader : UserControl
             TitleText.FontSize = prompt.Width >= 650 ? 25 : 23;
             TitleText.TextWrapping = TextWrapping.Wrap;
             TitleText.MaxHeight = 62;
+            if (prompt.ShowArtwork)
+            {
+                Artwork.Visibility = Visibility.Visible;
+                SizeChanged -= Header_SizeChanged;
+                SizeChanged += Header_SizeChanged;
+                SetWidth();
+            }
         }
         else if (window.SizeToContent == SizeToContent.Height)
         {
@@ -54,10 +60,7 @@ public partial class DialogHeader : UserControl
             TitleText.FontSize = 19;
             Layout.Margin = new Thickness(18, 0, 12, 0);
         }
-        SizeChanged -= Header_SizeChanged;
-        SizeChanged += Header_SizeChanged;
-        SetWidth();
-        UpdateArtwork();
+        UpdateBanner();
     }
 
     private void Header_SizeChanged(object sender, SizeChangedEventArgs e) => SetWidth();
@@ -83,7 +86,12 @@ public partial class DialogHeader : UserControl
             Viewbox = new Rect(0, (1 - height) * focus, 1, height),
             Stretch = Stretch.UniformToFill
         };
-        if (banner.Definition.LightHeader)
+    }
+
+    private void UpdateBanner()
+    {
+        if (Artwork.Visibility == Visibility.Visible) UpdateArtwork();
+        if (GetValue(BannerProperty) is Banner { Definition.LightHeader: true })
         {
             Tint.Visibility = Visibility.Collapsed;
             Frame.Background = Brushes.AliceBlue;

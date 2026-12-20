@@ -140,6 +140,8 @@ function captureLighting(viewer, cached) {
   const legacy = !!viewer.state.legacyMaterials;
   const pixels = maps.map((map, i) => {
     if (!map || (map === cached?.maps?.[i] && legacy === cached.legacy)) return null;
+    if (!legacy && i === 0 && map.kind === 3 && map.width === 128 && map.height === 768 &&
+        map.reflection?.byteLength === 524268) return { ...map, kind: 5, pixels: map.reflection };
     if (![2, 3, 4].includes(map.kind) || map.values?.length !== 6 ||
         map.pixels?.byteLength !== map.width * map.height * 4) throw new Error('unsupported environment map');
     return map;

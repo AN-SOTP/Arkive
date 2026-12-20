@@ -1,0 +1,31 @@
+Arkive 0.9.6 adds a visual Asset Library, music browsing by location and story scene, and more control over Outfit Swap. It also improves raid music playback, character motion and Direct3D 11 lighting.
+
+### Explore → Music and Sounds
+
+- **By location** shows area music and story scenes. **Where this plays** links a recording back to its locations, events, raid gates or Jukebox entries. Return to the previous selection without losing your filters or version. The first location lookup builds a local cache.
+- Search by gate, event or source ID. Try `Brelshaza G4 battle` or `Denouement G2 Hard+`. Gate queues follow the selected route even when filters hide some of its tracks. Confirmed scene transitions can now use scene timing while the full recording stays available separately.
+- **Brelshaza:** restored the Gate 4 battle opening and continuation. Listen to the alternate Illusion mix separately. The **Legacy** album separates original gates 2 and 5 from the current raid, including both sides of the Prokel fight and the Monarch of Nightmares battle layers.
+- **Kazeros and Thaemine:** separate Solo / Normal and Hard+ routes for Denouement Gate 2, better transitions through Thaemine Gate 4 and clearer titles including *Thaemine, Conqueror of Stars* and *Kazeros, The Great Evil*.
+- Open **Queue** from the player on any page. See what plays next, the shuffled order, total duration and time left. Move tracks, play from a chosen cue, clear played tracks, remove duplicates or undo the last queue edit. Distinct versions and loop counts are preserved.
+- Playback now uses 32-bit floating-point audio, handles mixed sample rates and limits gain on recordings that would clip. WAV and FLAC exports remain 16-bit. Music and Sounds show loading progress and a volume icon that follows the slider. Improved waveform sampling keeps short peaks visible.
+
+### Explore → Asset library
+
+- Switch between **List** with icons beside names, a resizable **Gallery** and **Technical** columns without repeating the search. Existing name, category, class and database filters remain available.
+- The inspector shows pictures, asset details and linked appearances for shared meshes. Labels distinguish item icons, textures and assets without a picture. Collapse the inspector for more room.
+- Star assets to keep them in **Favourites** or use **Recent** to revisit previews from this session. Thumbnails load as you browse.
+
+### Workshop → Outfit Swap
+
+- **Materials** now offers **Auto**, **Keep original** and **Repaint**. Auto favours original materials for transparency, glow and moving textures. Keeping originals requires the source package and updates the receiving item’s looks in `data4.lpk`.
+- Choose how to handle exposed feet and footwear. Improved hand and finger fitting, seams, small details and how moving pieces follow the receiving skeleton.
+- **Shared hair** optionally transfers a compatible numbered hairstyle. It defaults to **Unchanged** because replacing a shared style affects every outfit that uses it. Preview collars, hands and footwear in motion before saving.
+
+### 3D viewers and interface
+
+- Direct3D 11 uses additional reflection levels and diffuse lighting from supported game environments. Improved shadow filtering, surface reflections and arena lighting. Reflections use static environment maps.
+- **Hair and cloth motion** adds secondary movement to supported bones during animation playback. Turn it off to inspect the original animation. This is a preview, not full cloth collision simulation.
+- Improved ground decal projection on arena surfaces and spinning particle placement.
+- The Asset Viewer and routine dialogs now use the selected theme without artwork. Errors, blocked or incomplete changes and major update prompts keep the illustrated header. Language has its own translation icon.
+
+Gate queues are listening arrangements, not a recording of a live fight. Conditional transitions, some location references and the original Brelshaza Gate 5 ready music remain unresolved. No game assets or mods are included.

@@ -6,6 +6,10 @@ namespace Arkive.Core.Outfits;
 /// <summary>Where outfit swaps read outfit pieces from: the indexed game library.</summary>
 public interface IOutfitSwapLibrary
 {
+    /// <summary>Bones with a non-fixed body in the class physics asset. Null means the data is unavailable.</summary>
+    Task<IReadOnlySet<string>?> MovingBonesAsync(string code, CancellationToken cancellationToken) =>
+        Task.FromResult<IReadOnlySet<string>?>(null);
+
     /// <summary>The names of the library's skeletal meshes that start with <paramref name="prefix"/>.</summary>
     Task<IReadOnlyCollection<string>> FindAsync(string prefix, CancellationToken cancellationToken);
 

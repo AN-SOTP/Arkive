@@ -60,7 +60,8 @@ public partial class MainWindow
         if (art != null)
         {
             string tag = album == null ? "Music  /  Collection" : _activityGroup ?? section;
-            string title = album ?? section;
+            string title = ByLocation && album?.LastIndexOf(" · ", StringComparison.Ordinal) is >= 0 and var splitAt
+                ? album[..splitAt] : album ?? section;
             if (album != null && section is "Raids" or "All music" or "Intro + loop")
             {
                 var parts = album.Split(" · ");
