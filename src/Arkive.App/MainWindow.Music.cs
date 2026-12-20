@@ -129,8 +129,9 @@ public partial class MainWindow
                 return;
             }
             InvalidateMusic();
-            MusicProgress.Visibility = Visibility.Visible;
-            MusicCount.Text = "Checking the sound index…";
+            BeginAudioLoad(MusicProgress);
+            if (_readingSounds != null) MusicProgress.Value = Math.Max(2, SoundProgress.Value / 2);
+            MusicCount.Text = _readingSounds != null ? SoundStatusText.Text : "Checking the sound index…";
             if (!string.IsNullOrWhiteSpace(_libraryRootPath))
                 await System.Windows.Threading.Dispatcher.Yield(System.Windows.Threading.DispatcherPriority.Background);
             token.ThrowIfCancellationRequested();
@@ -139,6 +140,11 @@ public partial class MainWindow
             if (catalog == null) { MusicCount.Text = SoundStatusText.Text; return; }
             var efGame = LoginScreenService.EfGameFromPackages(_libraryRootPath);
             var progress = new Progress<string>(message => { if (_musicLoading) MusicCount.Text = message; });
+            var completion = new Progress<double>(fraction =>
+            {
+                if (_musicLoading) MusicProgress.Value = 62 + 36 * fraction;
+            });
+            MusicProgress.Value = 54;
             MusicCount.Text = "Looking up Jukebox titles and albums…";
             var library = await Task.Run(async () =>
             {
@@ -163,7 +169,7 @@ public partial class MainWindow
                 {
                     warning ??= "Music Box titles unavailable. Showing the affected event names.";
                 }
-                return MusicLibrary.Build(catalog, titles, progress, token, warning, boxTitles);
+                return MusicLibrary.Build(catalog, titles, progress, token, warning, boxTitles, completion);
             }, token);
             token.ThrowIfCancellationRequested();
             if (!ReferenceEquals(catalog, _soundCatalog))
@@ -172,6 +178,7 @@ public partial class MainWindow
                 return;
             }
             ShowMusic(library, catalog);
+            _ = CompleteAudioLoadAsync(MusicProgress);
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested) { }
         catch (Exception ex)
@@ -179,7 +186,12 @@ public partial class MainWindow
             MusicCount.Text = $"Could not read music. {ex.Message}";
             Log($"Music library failed. {ex}");
         }
-        finally { _musicLoading = false; MusicRefresh.IsEnabled = true; MusicProgress.Visibility = Visibility.Collapsed; }
+        finally
+        {
+            _musicLoading = false;
+            MusicRefresh.IsEnabled = true;
+            if (MusicProgress.Value < 100) MusicProgress.Visibility = Visibility.Hidden;
+        }
     }
 
     internal void ShowMusic(MusicLibrary library, SoundCatalog catalog)

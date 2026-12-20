@@ -20,6 +20,25 @@ public static class Navigation
     public static void SetCount(DependencyObject target, string value) => target.SetValue(CountProperty, value);
 }
 
+public sealed class VolumeIconConverter : IValueConverter
+{
+    public Geometry Muted { get; set; } = Geometry.Empty;
+    public Geometry Low { get; set; } = Geometry.Empty;
+    public Geometry Medium { get; set; } = Geometry.Empty;
+    public Geometry High { get; set; } = Geometry.Empty;
+
+    public object Convert(object value, Type targetType, object parameter, CultureInfo culture) => value switch
+    {
+        double volume when volume > 2d / 3 => High,
+        double volume when volume > 1d / 3 => Medium,
+        double volume when volume > 0 => Low,
+        _ => Muted
+    };
+
+    public object ConvertBack(object value, Type targetType, object parameter, CultureInfo culture) =>
+        throw new NotSupportedException();
+}
+
 public sealed class ColumnCaptionConverter : IValueConverter
 {
     public object Convert(object value, Type targetType, object parameter, CultureInfo culture) =>

@@ -252,19 +252,39 @@ public sealed class MusicTimeline
     public double[] Peaks(int bars, CancellationToken token)
     {
         var peaks = new double[bars];
-        var scratch = new short[Channels * 256];
-        // Sample small windows throughout each bar, independent of the number of repeats.
+        const int blockFrames = 4096;
+        var scratch = new short[Channels * blockFrames];
         for (var i = 0; i < bars; i++)
         {
-            token.ThrowIfCancellationRequested();
-            for (var j = 0; j < 6; j++)
+            var start = (int)((long)Frames * i / bars);
+            var end = Math.Max(start + 1, (int)((long)Frames * (i + 1) / bars));
+            var peak = 0;
+            while (start < end)
             {
-                var start = (int)((long)Frames * (i * 6 + j) / (bars * 6));
-                var target = scratch.AsSpan(0, Math.Min(256, Frames - start) * Channels);
-                Render(start, target);
-                foreach (var sample in target) peaks[i] = Math.Max(peaks[i], Math.Abs((double)sample) / 32768);
+                token.ThrowIfCancellationRequested();
+                var count = Math.Min(blockFrames, end - start);
+                foreach (var sample in PeakSamples(start, scratch.AsSpan(0, count * Channels)))
+                    peak = Math.Max(peak, Math.Abs((int)sample));
+                start += count;
             }
+            peaks[i] = peak / 32768d;
         }
         return peaks;
+    }
+
+    private ReadOnlySpan<short> PeakSamples(int start, Span<short> scratch)
+    {
+        var index = Array.BinarySearch(_starts, start);
+        if (index < 0) index = ~index - 1;
+        var segment = _segments[index];
+        var from = start - _starts[index];
+        var to = from + scratch.Length / Channels;
+        // Read PCM directly only when no neighbouring lead or tail can enter this block.
+        if (segment.Pcm.Rate == Rate && from >= _maxTail && to <= segment.Span - _maxLead &&
+            from - segment.Offset >= segment.First && to - segment.Offset <= segment.Last)
+            return segment.Pcm.Samples.AsSpan((from - segment.Offset) * Channels, scratch.Length);
+
+        Render(start, scratch);
+        return scratch;
     }
 }

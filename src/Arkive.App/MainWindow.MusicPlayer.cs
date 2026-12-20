@@ -414,7 +414,7 @@ public partial class MainWindow
                 for (int j = i * peaks.Length / bars; j < (i + 1) * peaks.Length / bars; j++)
                     peak = Math.Max(peak, peaks[j]);
                 var x = Math.Round(width * (i + .5) / bars);
-                var half = Math.Max(0.5, Math.Sqrt(peak) * 14);
+                var half = peak == 0 ? 0.5 : Math.Max(1, Math.Sqrt(peak) * 14);
                 ctx.BeginFigure(new Point(x, 15 - half), false, false);
                 ctx.LineTo(new Point(x, 15 + half), true, false);
             }

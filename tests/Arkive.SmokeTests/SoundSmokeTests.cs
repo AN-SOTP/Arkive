@@ -97,6 +97,11 @@ internal static class SoundSmokeTests
             Album("bgm_cerevictory_1end_m04_scene_victorydeclaration", "kazerothraid_finalact").EndsWith("Allied Forces Site of Triumph"),
             "Sites of Triumph were confused");
         var intro = new SoundEvent("bgm_valhatrond_ed_04_m06_prop_startfinalkamen", "s_bgm_commanderraid", 1, [162876655,796872884]);
+        Assert(MusicActivities.Label("bgm_valhatrond_ed_04_m03_scene_meetagainkamen", "", "") == "Thaemine Approaches" &&
+            MusicActivities.Label(intro.Name, "", "") == "Thaemine, Conqueror of Stars" &&
+            RaidMusic.Title("bgm_death_04_m08_battle_kazeroth_3rdphase") == "Kazeros, The Great Evil" &&
+            RaidMusic.Title("bgm_death_04_m05_battle_kazeroth") == "Archdemon Kazeros · Battle",
+            "Raid track names were lost or applied to the wrong cue");
         var song = new SoundEvent("bgm_jukebox_m151_2d_play", "s_bgm_jukebox_150", 2, [165787105]);
         var entries = new List<MusicEntry>
         {
@@ -213,6 +218,14 @@ internal static class SoundSmokeTests
         var result = new short[9];
         arrangement.Render(0, result, includeTail: true);
         Assert(result.SequenceEqual((short[])[1, 2, 13, 20, 40, 20, 40, 20, 30]), "cue offsets or loop tails were lost");
+        Assert(arrangement.Peaks(8, default).SequenceEqual(result.Take(8).Select(s => s / 32768d)),
+            "Waveform did not match mixed audio at the loop boundaries");
+        var samples = new short[48000 * 2];
+        samples[500 * 2 + 1] = short.MinValue;
+        samples[36000 * 2] = 16384;
+        var stereo = new MusicTimeline(new("Clip", sound, [new(1)]), [new(48000, 2, samples)], 1);
+        Assert(stereo.Peaks(4, default).SequenceEqual([1d, 0, 0, .5]),
+            "Waveform missed a stereo transient or filled a silent bar");
         arrangement.Render(2, result.AsSpan(0, 2), continuingLoop: true);
         Assert(result[0] == 40 && result[1] == 20, "a repeated loop replayed the tail of the intro");
         arrangement.Render(2, result.AsSpan(0, 6), fadeFrames: 2);

@@ -212,7 +212,8 @@ public partial class MainWindow
             "Relationships" => "relationships",
             "Sounds" => "sound",
             "Music" => "music",
-            "Fonts" or "Language" => "text",
+            "Fonts" => "text",
+            "Language" => "language",
             "Game update safety" => "shield",
             "Library setup" or "Index & game database" => "settings",
             _ => "file"

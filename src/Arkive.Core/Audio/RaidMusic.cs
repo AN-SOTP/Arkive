@@ -115,7 +115,7 @@ public static class RaidMusic
             (4, 4) => "Archdemon Kazeros",
             (4, 5) => "Archdemon Kazeros · Battle",
             (4, 7) => "To the Flickering Land",
-            (4, 8) => "Archdemon Kazeros · Phase 3",
+            (4, 8) => "Kazeros, The Great Evil",
             (4, 11) => "Raging Sandstorm Within Illusions · Normal ending",
             (4, 12) => "Beyond the Storm · Hidden route",
             (5, 1) => "Land of Death and Order",

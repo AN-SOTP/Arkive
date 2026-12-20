@@ -189,7 +189,7 @@ public sealed class MusicLibrary
 
     public static MusicLibrary Build(SoundCatalog catalog, IReadOnlyList<JukeboxSong> songs,
         IProgress<string>? progress = null, CancellationToken token = default, string? warning = null,
-        IReadOnlyDictionary<string, string>? musicBoxTitles = null)
+        IReadOnlyDictionary<string, string>? musicBoxTitles = null, IProgress<double>? completion = null)
     {
         progress?.Report("Finding music in the sound banks…");
         var events = catalog.Search("", int.MaxValue).Where(e => IsMusic(catalog, e)).ToArray();
@@ -211,6 +211,7 @@ public sealed class MusicLibrary
                     { CoverIndex = song.CoverIndex });
         }
         progress?.Report("Reading playlist order and cue markers…");
+        completion?.Report(.1);
         var remaining = events.Where(e => !used.Contains(e.EventId)).ToArray();
         SoundLogicIndex? index = null;
         try
@@ -222,6 +223,7 @@ public sealed class MusicLibrary
             warning = $"Playlist data unavailable. Showing individual clips. {ex.Message}";
         }
         var direct = events.Select(e => e.EventId).ToHashSet();
+        completion?.Report(.4);
         var controls = catalog.RaidNames.Where(e => !direct.Contains(e.Id))
             .Select(e => new SoundEvent(e.Name, e.Set, e.Id, []));
         foreach (var sound in remaining.Concat(controls))
@@ -273,7 +275,11 @@ public sealed class MusicLibrary
         for (int i = 0; i < ids.Length; i++)
         {
             token.ThrowIfCancellationRequested();
-            if (i % 250 == 0) progress?.Report($"Reading track lengths… {i:N0} of {ids.Length:N0}");
+            if (i % 250 == 0)
+            {
+                progress?.Report($"Reading track lengths… {i:N0} of {ids.Length:N0}");
+                completion?.Report(.55 + .3 * i / ids.Length);
+            }
             try
             {
                 if (SoundCatalog.ReadFormat(catalog.Clip(ids[i])!) is { } format) formats.Add(ids[i], format);
@@ -284,9 +290,12 @@ public sealed class MusicLibrary
             warning = "Some Jukebox entries have no matching audio in this installation.";
         if (formats.Count != ids.Length) warning += $" {ids.Length - formats.Count} audio headers unavailable.";
         progress?.Report("Checking identical recordings and Jukebox titles…");
+        completion?.Report(.85);
         var aliases = MusicRecording.IdenticalSources(entries, catalog, formats, token);
         JukeboxMatches.Apply(entries, aliases);
-        return new MusicLibrary(entries, formats, warning, aliases);
+        var library = new MusicLibrary(entries, formats, warning, aliases);
+        completion?.Report(1);
+        return library;
     }
 
     private static MusicVersion? TargetVersion(SoundCatalog catalog, SoundLogicIndex index, SoundEvent sound, uint target)

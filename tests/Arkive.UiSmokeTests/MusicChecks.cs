@@ -74,7 +74,27 @@ internal static class MusicChecks
             Check(typeof(MainWindow).GetMethod("ViewsFor", Private)!.Invoke(window, [window.MusicTab]) is Array { Length: 0 },
                 "Opening Music scheduled package workspace work");
             Set("_libraryRootPath", packages);
+            Task LoadMusic() => (Task)typeof(MainWindow).GetMethod("OpenMusicAsync", Private)!.Invoke(window, null)!;
+            window.Width = 980;
+            var missingIndex = LoadMusic();
+            window.UpdateLayout();
+            var bar = window.MusicProgress;
+            Check(bar.IsVisible && !bar.IsIndeterminate && bar.Value is > 0 and < 100 &&
+                Math.Abs(bar.ActualWidth - window.MusicGrid.ActualWidth) < 1, "Loading bar did not span the music table");
+            await missingIndex;
+            Check(!bar.IsVisible && window.SoundProgress.Visibility != Visibility.Visible &&
+                window.MusicCount.Text.Contains("index"), "Missing index left a progress bar or lost the hint");
+            window.Width = 1320;
             Set("_soundCatalog", catalog);
+            Set("_soundCatalogRoot", catalog.AudioRoot);
+            await LoadMusic();
+            window.UpdateLayout();
+            Check(bar.IsVisible && bar.Value == 100 && Math.Abs(bar.ActualWidth - window.MusicGrid.ActualWidth) < 1,
+                "The loaded catalogue did not fill the progress bar");
+            var tableTop = window.MusicGrid.TranslatePoint(new Point(), window).Y;
+            await UntilAsync(() => !bar.IsVisible);
+            window.UpdateLayout();
+            Check(window.MusicGrid.TranslatePoint(new Point(), window).Y == tableTop, "Hiding progress moved the track list");
             window.ShowMusic(library, catalog);
             window.UpdateLayout();
             Check(window.MusicGrid.Items.Count == 351, "Music was truncated");
@@ -228,6 +248,13 @@ internal static class MusicChecks
             var grip = (Border)track.Thumb.Template.FindName("Grip", track.Thumb);
             double Edge() => grip.TranslatePoint(new Point(), window.VolumeRail).X;
             double volume = slider.Value;
+            var symbols = new HashSet<string>();
+            foreach (var level in new[] { 0, .2, .6, 1 })
+            {
+                slider.Value = level;
+                Check(window.MusicVolumeIcon.Data is { } icon && !icon.IsEmpty() && symbols.Add(icon.ToString()),
+                    $"Missing or unchanged speaker at {level:P0}");
+            }
             slider.Value = slider.Minimum;
             window.UpdateLayout();
             Check(Math.Abs(Edge()) < .51 && slider.FocusVisualStyle == null, $"Gap or focus border at zero. Left {Edge()}");

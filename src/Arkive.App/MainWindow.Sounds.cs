@@ -69,12 +69,29 @@ public partial class MainWindow
 
     private string SelectedSoundKind() => (SoundKindComboBox.SelectedItem as ComboBoxItem)?.Tag?.ToString() ?? "all";
 
+    private static void BeginAudioLoad(ProgressBar bar)
+    {
+        bar.Value = 2;
+        bar.Visibility = Visibility.Visible;
+    }
+
+    private static async Task CompleteAudioLoadAsync(ProgressBar bar)
+    {
+        bar.Value = 100;
+        await Task.Delay(200);
+        if (bar.Value == 100) bar.Visibility = Visibility.Hidden;
+    }
+
     private Task<SoundCatalog?>? _readingSounds;
     private async Task<SoundCatalog?> EnsureSoundCatalogAsync()
     {
         if (_readingSounds != null) return await _readingSounds;
         try { return await (_readingSounds = ReadSoundCatalogAsync()); }
-        finally { _readingSounds = null; }
+        finally
+        {
+            _readingSounds = null;
+            if (SoundProgress.Value < 100) SoundProgress.Visibility = Visibility.Hidden;
+        }
     }
 
     private async Task<SoundCatalog?> ReadSoundCatalogAsync()
@@ -93,29 +110,43 @@ public partial class MainWindow
             return null;
         }
 
-        var progress = new Progress<SoundCatalogProgress>(report =>
+        BeginAudioLoad(SoundProgress);
+        SoundStatusText.Text = "Checking the sound index…";
+        Progress<SoundCatalogProgress> Stage(double start, double end) => new(report =>
         {
+            if (_readingSounds == null || SoundProgress.Value == 100) return;
+            var fraction = report.Total > 0 ? (double)report.Completed / report.Total : 0;
+            var value = start + (end - start) * fraction;
+            if (value < SoundProgress.Value) return;
+            SoundProgress.Value = value;
             SoundStatusText.Text = report.Total > 0
                 ? $"{report.Stage}… {report.Completed:N0} of {report.Total:N0}"
                 : $"{report.Stage}…";
-            if (_musicLoading) MusicCount.Text = SoundStatusText.Text;
+            if (_musicLoading)
+            {
+                MusicCount.Text = SoundStatusText.Text;
+                MusicProgress.Value = Math.Max(MusicProgress.Value, SoundProgress.Value / 2);
+            }
         });
         var started = DateTime.UtcNow;
         var indexCache = _packageIndexStore.CacheDirectory;
         var soundCache = Path.Combine(_projectRoot, "cache", "sounds");
         // Even a warm cache enumerates the package index and inflates the event-name table.
-        var names = await Task.Run(() => SoundEventNames.LoadAsync(indexCache, soundCache, progress, _musicLifetime.Token));
+        var namesProgress = Stage(2, 25);
+        var names = await Task.Run(() => SoundEventNames.LoadAsync(indexCache, soundCache, namesProgress, _musicLifetime.Token));
         if (names.Count == 0)
         {
             SoundStatusText.Text = "Arkive's package index lists no sound names yet. Build the index in Asset Library, then search again.";
             return null;
         }
-        var catalog = await Task.Run(() => SoundCatalog.Build(audioRoot, names, progress, _musicLifetime.Token));
+        var banksProgress = Stage(25, 98);
+        var catalog = await Task.Run(() => SoundCatalog.Build(audioRoot, names, banksProgress, _musicLifetime.Token));
         if (string.IsNullOrWhiteSpace(_libraryRootPath) || !SoundCatalog.AudioRootFor(_libraryRootPath)
                 .Equals(audioRoot, StringComparison.OrdinalIgnoreCase))
             throw new IOException("The game folder changed. Search again.");
         _soundCatalog = catalog;
         _soundCatalogRoot = audioRoot;
+        _ = CompleteAudioLoadAsync(SoundProgress);
         Log($"Sound catalog read: root={audioRoot}, events={catalog.EventCount}, clips={catalog.ClipCount}, " +
             $"banks={catalog.BankCount}, unsupportedBanks={catalog.UnsupportedBankCount}, " +
             $"seconds={(DateTime.UtcNow - started).TotalSeconds:F1}.");

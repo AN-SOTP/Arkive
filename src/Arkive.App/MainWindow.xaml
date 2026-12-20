@@ -397,6 +397,8 @@
                     <ComboBox x:Name="MusicRepeat" SelectedIndex="0" Width="102" SelectionChanged="MusicRepeat_Changed" AutomationProperties.Name="Repeat">
                         <ComboBoxItem Content="Repeat off"/><ComboBoxItem Content="One"/><ComboBoxItem Content="Queue"/><ComboBoxItem Content="Loop part"/>
                     </ComboBox>
+                    <Path x:Name="MusicVolumeIcon" Style="{StaticResource VolumeSymbol}"
+                          Data="{Binding Value, ElementName=MusicVolume, Converter={StaticResource VolumeIcon}}"/>
                     <!-- Clip the four invisible pixels either side of the grip at the rail ends. -->
                     <Grid x:Name="VolumeRail" Width="86" Margin="6,0,16,0" ClipToBounds="True" VerticalAlignment="Center">
                         <Slider x:Name="MusicVolume" Margin="-4,0" Padding="4,0" FocusVisualStyle="{x:Null}"
@@ -1738,7 +1740,7 @@
                 </TabItem>
                 <TabItem x:Name="SoundsTab" Header="Sounds">
                     <DockPanel Margin="8">
-                        <StackPanel DockPanel.Dock="Top" Margin="0,0,0,8">
+                        <StackPanel DockPanel.Dock="Top" Margin="0,0,0,3">
                             <DockPanel Margin="0,0,0,6">
                                 <TextBlock Text="Sounds" Style="{StaticResource PageTitle}"/>
                                 <Button Content="Music library" HorizontalAlignment="Left" Click="OpenMusic_Click"/>
@@ -1769,6 +1771,8 @@
                             </WrapPanel>
                             <TextBlock x:Name="SoundStatusText" Margin="0,6,0,0" TextWrapping="Wrap"
                                        Text="Search for a sound to begin. The first search reads the game's sound banks, which takes a few seconds." />
+                            <ProgressBar x:Name="SoundProgress" Height="3" Margin="0,2,0,0" Visibility="Hidden"
+                                         AutomationProperties.Name="Loading sounds"/>
                         </StackPanel>
                         <DataGrid x:Name="SoundResultsGrid" IsReadOnly="True" AutoGenerateColumns="False"
                                   CanUserAddRows="False" CanUserResizeColumns="True" SelectionMode="Single" SelectionUnit="FullRow"
@@ -5241,15 +5245,13 @@
                                 </TextBlock>
                             </Grid>
                         </DockPanel>
-                        <DockPanel DockPanel.Dock="Top" Margin="0,0,0,7">
+                        <DockPanel DockPanel.Dock="Top">
                             <Button DockPanel.Dock="Right" x:Name="MusicReveal" Visibility="Collapsed" Content="Show playing track" Click="MusicReveal_Click"/>
                             <ComboBox DockPanel.Dock="Right" x:Name="MusicStage" Visibility="Collapsed" Width="135" SelectedIndex="0" SelectionChanged="MusicFilter_Changed" AutomationProperties.Name="Raid stage">
                                 <ComboBoxItem Content="All stages"/><ComboBoxItem Content="Ready"/><ComboBoxItem Content="Cutscene"/>
                                 <ComboBoxItem Content="Phase"/><ComboBoxItem Content="Battle"/><ComboBoxItem Content="Victory"/>
                                 <ComboBoxItem Content="Skip"/><ComboBoxItem Content="Sequences"/><ComboBoxItem Content="Multi-playlist"/>
                             </ComboBox>
-                            <ProgressBar DockPanel.Dock="Left" x:Name="MusicProgress" IsIndeterminate="True" Width="84" Height="4"
-                                         Visibility="Collapsed" Margin="2,0,10,0" AutomationProperties.Name="Loading music"/>
                             <TextBlock x:Name="MusicCount" VerticalAlignment="Center" Foreground="{DynamicResource TextSecondaryBrush}" TextTrimming="CharacterEllipsis"
                                    ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}" Margin="2,0,0,2" Text="Search by title, album, event or source ID."/>
                         </DockPanel>
@@ -5267,6 +5269,8 @@
                                     <Button x:Name="MusicQueueGate" Visibility="Collapsed" Content="+ Queue gate" Click="MusicQueueGate_Click"/>
                                     <Button x:Name="MusicFavourite" Content="☆ Favourite" Click="MusicStar_Click"/>
                                 </WrapPanel>
+                                <ProgressBar DockPanel.Dock="Top" x:Name="MusicProgress" Height="3" Margin="0,1,0,3"
+                                             Visibility="Hidden" AutomationProperties.Name="Loading music"/>
                                 <DockPanel x:Name="MusicResults" SizeChanged="MusicResults_SizeChanged">
                                     <local:MusicBanner x:Name="MusicHeader" DockPanel.Dock="Top" Margin="0,0,0,8" Visibility="Collapsed"/>
                                     <Grid>
@@ -5387,8 +5391,8 @@
                                     </Grid>
                                 </DockPanel>
                             </DockPanel>
-                            <GridSplitter Grid.Column="1" HorizontalAlignment="Center" Width="4" Background="{DynamicResource BorderBrush}"/>
-                            <Border Grid.Column="2" Background="{DynamicResource SurfaceBrush}" BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1" CornerRadius="7">
+                            <GridSplitter Grid.Column="1" Margin="0,7,0,0" HorizontalAlignment="Center" Width="4" Background="{DynamicResource BorderBrush}"/>
+                            <Border Grid.Column="2" Margin="0,7,0,0" Background="{DynamicResource SurfaceBrush}" BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1" CornerRadius="7">
                                 <ScrollViewer x:Name="MusicDetailsScroll" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
                                     <StackPanel Margin="12">
                                         <StackPanel.Resources>

@@ -37,6 +37,21 @@
     <Geometry x:Key="Icon.commander">M3 3l5 5 4-3 4 3 5-5-1 7-2 2-1 7-5 3-5-3-1-7-2-2zM7 12l5 3 5-3M12 15v7M10 9l2 2 2-2</Geometry>
     <Geometry x:Key="Icon.sound">M4 9h5l5-5v16l-5-5H4zM18 8q4 4 0 8</Geometry>
     <Geometry x:Key="Icon.text">M4 7V4h16v3M12 4v16M8 20h8</Geometry>
+    <Geometry x:Key="Icon.language">M2 5h13M8 2v3M12 5Q10 13 3 16M5 8q2 4 6 6M12 21l5-12 5 12M14 17h6</Geometry>
+    <local:VolumeIconConverter x:Key="VolumeIcon"
+        Muted="M2 8h3l5-4v12l-5-4H2zM13 8l5 5m0-5-5 5"
+        Low="M2 8h3l5-4v12l-5-4H2zM13 8q2 2 0 4"
+        Medium="M2 8h3l5-4v12l-5-4H2zM13 8q2 2 0 4M15 6q4 4 0 8"
+        High="M2 8h3l5-4v12l-5-4H2zM13 8q2 2 0 4M15 6q4 4 0 8M17 4q6 6 0 12"/>
+    <Style x:Key="VolumeSymbol" TargetType="Path">
+        <Setter Property="Stroke" Value="{DynamicResource TextSecondaryBrush}"/>
+        <Setter Property="StrokeThickness" Value="1.4"/>
+        <Setter Property="StrokeLineJoin" Value="Round"/>
+        <Setter Property="Width" Value="21"/>
+        <Setter Property="Height" Value="20"/>
+        <Setter Property="VerticalAlignment" Value="Center"/>
+        <Setter Property="IsHitTestVisible" Value="False"/>
+    </Style>
     <Geometry x:Key="Icon.play">M6 3l15 9-15 9z</Geometry>
 
     <Style x:Key="LineIcon" TargetType="Path">
