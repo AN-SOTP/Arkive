@@ -96,6 +96,39 @@ internal static class WorkspaceChecks
         Console.WriteLine("PASS: workspace navigation, global tool and asset search, technical columns and asset inspector");
     }
 
+    public static async Task CheckReportNavigationAsync(MainWindow window)
+    {
+        var report = Control<Button>(window, "ReportProblemButton");
+        var toggle = Control<Button>(window, "LibraryRailButton");
+        var original = window.Width;
+        window.UpdateLayout();
+        Check(Control<Button>(window, "PackageActionsButton").ContextMenu.Items.OfType<MenuItem>()
+            .Any(item => item.Header.ToString() == "Report a problem…" && item.IsEnabled),
+            "Report a problem is missing from the header menu.");
+        if (!toggle.IsVisible)
+            Check(report.IsVisible && report.IsEnabled, "Report a problem is missing from the expanded navigation.");
+        try
+        {
+            // The library starts with navigation tucked away on compact desktops, including CI.
+            window.Width = 1024;
+            await System.Windows.Threading.Dispatcher.Yield(System.Windows.Threading.DispatcherPriority.ApplicationIdle);
+            window.UpdateLayout();
+            Check(toggle.IsVisible && !report.IsVisible, "Compact library did not collapse navigation.");
+            Click(toggle);
+            window.UpdateLayout();
+            Check(report.IsVisible && report.IsEnabled, "Report a problem is unreachable from compact navigation.");
+            Click(toggle);
+            window.UpdateLayout();
+            Check(!report.IsVisible, "Compact navigation did not close.");
+        }
+        finally
+        {
+            window.Width = original;
+            await System.Windows.Threading.Dispatcher.Yield(System.Windows.Threading.DispatcherPriority.ApplicationIdle);
+            window.UpdateLayout();
+        }
+    }
+
     // Match the mockups' client dimensions independently of the Windows frame.
     public static async Task CaptureAtAsync(MainWindow window, string folder, string file, int width, int height)
     {

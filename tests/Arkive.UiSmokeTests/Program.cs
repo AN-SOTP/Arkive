@@ -354,7 +354,7 @@ internal static class Program
     // The button itself shows a message box and Explorer, so the report is made from the same content directly.
     private static async Task CheckProblemReportAsync(MainWindow window, string root)
     {
-        Check(Control<Button>(window, "ReportProblemButton").IsVisible, "Report a problem is not in the top bar.");
+        await WorkspaceChecks.CheckReportNavigationAsync(window);
         var content = await Invoke<Task<ArkiveProblemReportContent>>(window, "ProblemReportContentAsync");
         var path = await ArkiveProblemReport.CreateAsync(Path.Combine(root, "reports"), content);
         using var zip = ZipFile.OpenRead(path);
