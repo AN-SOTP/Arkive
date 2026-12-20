@@ -453,6 +453,7 @@ public partial class MainWindow : Window
                 Theme = _appearanceTheme,
                 BannerArtwork = _bannerArtworkPreference,
                 CompactDensity = _compactDensity,
+                ModGalleryView = ModGalleryToggle.IsChecked == true,
                 ShowValidationPane = _showValidationPane,
                 CheckForUpdatesOnStartup = _checkForUpdatesOnStartup ?? _restoredSettings.CheckForUpdatesOnStartup,
                 BlenderPath = _blenderPath ?? _restoredSettings.BlenderPath,
@@ -522,6 +523,7 @@ public partial class MainWindow : Window
 
     protected override void OnClosed(EventArgs e)
     {
+        _modRender?.Cancel();
         ResetAttackAudio();
         CloseMusic();
         StopBossPlayback();

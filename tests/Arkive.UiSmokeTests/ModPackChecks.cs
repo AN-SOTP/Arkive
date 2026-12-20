@@ -217,7 +217,8 @@ internal static class ModPackChecks
         Check(BothOff(), $"Disabling two chosen mods did not turn both off and keep both chosen: status={status.Text}, chosen={grid.SelectedItems.Count}.");
         Console.WriteLine("PASS: several mods chosen together turn off together and stay chosen");
 
-        await UntilAsync(() => Control<Panel>(window, "BusyOverlay").Visibility != Visibility.Visible);
+        Check(!Control<Panel>(window, "BusyOverlay").IsVisible, "Toggling mods blocked the app.");
+        await UntilAsync(() => Control<Button>(window, "ModLibraryApplyButton").IsEnabled);
         grid.SelectedItem = Rows(grid).First(row => packIds.Contains(Id(row)));
         var authorId = Id(grid.SelectedItem);
         Invoke(window, "ModLibraryRowAuthorItem_Click", null, new RoutedEventArgs());
@@ -288,15 +289,17 @@ internal static class ModPackChecks
     // The fixture's package is empty. Its actual hash allows us to distinguish a clean check from an unreadable file.
     internal static string FixturePackageHash => Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(Array.Empty<byte>()));
 
-    internal static void WriteMod(string path, string name, bool includeUniqueAsset = false)
+    internal static void WriteMod(string path, string name, bool includeUniqueAsset = false, int? colour = null)
     {
         Directory.CreateDirectory(Path.GetDirectoryName(path)!);
         var material = new ArkiveModFileAsset(
             Guid.NewGuid().ToString("N"), UnifiedPackageAssetKind.MaterialInstanceConstant, "UI material",
-            new ArkiveModAssetTarget("fixture_alias", "fixture-package.upk", "MaterialInstanceConstant", "fixture_mi", 4,
+            new ArkiveModAssetTarget("fixture_alias", "fixture-package.upk", "MaterialInstanceConstant", "fixture_mi" + colour, 4,
                 FixturePackageHash, new string('B', 64)), [])
         {
-            Material = new ArkiveModMaterialData([new MaterialScalarEdit("Roughness", 0.5f, 0.8f)], [], [], null),
+            Material = new ArkiveModMaterialData([new MaterialScalarEdit("Roughness", 0.5f, 0.8f)],
+                colour is not int n ? [] : [new MaterialVectorEdit("Tint", 1, 1, 1, 1,
+                    .02f + n * 13 % 23 / 30f, .03f + n * 17 % 19 / 42f, .01f + n * 29 % 31 / 33f, 1)], [], null),
         };
         var manifest = ArkiveModAuthoringService.CreateManifest(Guid.NewGuid().ToString("N"),
             new ArkiveModMetadata(name, "1.0.0"), DateTimeOffset.UtcNow, DateTimeOffset.UtcNow);

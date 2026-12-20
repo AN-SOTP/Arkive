@@ -107,6 +107,8 @@ public sealed class ArkiveModResolution
                 item => item.target);
     }
 
+    public IEnumerable<ArkiveModLibraryEntry> Mods => _mods.Values;
+
     public IReadOnlyList<ArkiveModTargetResolution> Targets { get; }
 
     public IReadOnlyList<ArkiveModTargetResolution> BlockingTies =>

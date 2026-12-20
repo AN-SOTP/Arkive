@@ -59,6 +59,8 @@ public partial class MainWindow : Window
         var startup = Stopwatch.StartNew();
         var measurement = StartupMeasurement.Current;
         var measuring = measurement is not null;
+        if (!measuring && IsVisible && System.Reflection.Assembly.GetEntryAssembly() == typeof(App).Assembly)
+            ReleaseNotes.OnStartup(this, _projectRoot, InstalledWithSetup, File.Exists(_settingsStore.FilePath), message => Log(message));
         // A newer Arkive is offered before anything loads, so installing it does not wait for the mods.
         if (!measuring && _restoredSettings.CheckForUpdatesOnStartup && await OfferApplicationUpdateAtStartupAsync()) return;
         steps ??= new StartupSteps(Dispatcher);

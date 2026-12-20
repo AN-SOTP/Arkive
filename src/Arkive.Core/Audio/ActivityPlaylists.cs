@@ -4,6 +4,36 @@ namespace Arkive.Core.Audio;
 
 internal static class ActivityPlaylists
 {
+    // Some ready events hold the segment open long after its only recording
+    // ends. Use the file's sample count for listening, including the full fade.
+    // Resolve by playlist so a paused copy on a later event has the same timing.
+    internal static void BoundReadyLoops(List<MusicEntry> entries, IReadOnlyDictionary<uint, WemFormat> formats)
+    {
+        var ends = new Dictionary<uint, (MusicPart Original, MusicPart Playback)>();
+        foreach (var entry in entries)
+        {
+            if (!entry.IsActivity || entry.SetupOnly || !entry.EventName.EndsWith("_ready", StringComparison.Ordinal) ||
+                entry.Versions[0] is not { Loops: true, Component: false, ApproximateMix: false, PlaylistId: { } id,
+                    Parts: [{ PlayAtMs: 0, EntryMs: 0, BeginTrimMs: 0, EndTrimMs: 0, Repetitions: 1, ExitMs: { } exit } part] } ||
+                part.SegmentMs != exit || formats.GetValueOrDefault(part.Source) is not { SampleRate: > 0, SampleCount: > 0 } file)
+                continue;
+            double end = 1000d * file.SampleCount / file.SampleRate;
+            // Leave short rhythmic gaps and marker rounding alone.
+            if (exit - end >= 1000) ends[id] = (part, part with { ExitMs = end, SegmentMs = end });
+        }
+        if (ends.Count == 0) return;
+        foreach (var entry in entries)
+        {
+            for (int i = 0; i < entry.Versions.Length; i++)
+            {
+                var version = entry.Versions[i];
+                if (version is { Loops: true, Component: false, ApproximateMix: false, PlaylistId: { } id, Parts: [var part] } &&
+                    ends.TryGetValue(id, out var timing) && part == timing.Original)
+                    entry.Versions[i] = version with { Parts = [timing.Playback] };
+            }
+        }
+    }
+
     internal static IEnumerable<uint> Segments(IReadOnlyList<SoundMusicPlaylistEntry> playlist)
     {
         foreach (var item in playlist)

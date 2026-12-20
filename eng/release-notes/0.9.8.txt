@@ -1,0 +1,26 @@
+Save different mod setups, see your edited meshes in the library and explore more raid patterns and audio.
+
+### Mod library
+
+- **Profiles** save your enabled mods and priorities. Review the differences before switching. Only **Apply changes** updates the game.
+- Switch between **List** and **Gallery**. Filter by status or contents, search for assets and add your own local covers.
+- **Open in Asset Viewer** from the mod page or right-click menu to inspect a saved mod without applying it. Select a specific mesh or texture under **Assets** to open that instead.
+- Right-click a mesh mod and choose **Render mesh preview** to see its saved textures and materials. Use Ctrl or Shift to select several. Arkive caches each picture locally and keeps custom covers.
+- Checkboxes respond immediately while Arkive saves in the background. The **Assets** table now adapts to narrower windows.
+
+### Boss Attacks
+
+- **Extreme** now groups Normal and Hard under one badge. Hover for the original ranks and evidence. Choose **Added patterns** to narrow the list to named exclusives and likely additions.
+- Inspect **Unlinked stages** and try all eight **Cones cleared** outcomes for Death Incarnate Kazeros’s fusion explosion.
+- Archdemon Kazeros now uses bare hands, paired blades or a combined weapon on the affected regional attacks. Fixed dark planes from additive effects and corrected the orientation of attached beams such as Mordum’s No. 58.
+- Choose **Auto**, **English** or **Korean** voices in the Audio panel. Improved timing and sound selection keep a take consistent when you pause or seek.
+- Improved particle rendering and arena placement, including Brelshaza’s original Gate 5, Thaemine’s raid locations and the intact Final Day platform.
+
+### Music
+
+- Hover over the waveform to see the time before seeking. Drag to move playback.
+- Thaemine the Lightqueller’s sword intro, scene and main battle theme are easier to identify. Ready loops now skip long silent gaps after the recording ends.
+
+### Application updates
+
+- After an update, Arkive shows what changed on first launch. Reopen these notes anytime from **Settings → Release notes**, even offline.

@@ -22,6 +22,9 @@ public sealed class ModelViewerCache
     public string RootDirectory { get; }
     public long MaximumBytes { get; }
 
+    // Deep temporary mod folders can exceed the external exporter's path limit.
+    public bool CompactKeys { get; init; }
+
     /// <summary>
     /// A key that changes whenever the source package file changes, or the folder its linked packages are searched in
     /// (when that is not the package's own folder, as for a clean backup copy).

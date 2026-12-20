@@ -93,11 +93,20 @@ public sealed partial class NativeParticleRenderer
                 bool baked = maps.w && !drawOptions.z;
                 uint channels = asuint(glowTint.w);
                 bool localKey = !baked && (channels & asuint(lightCount.y)) != 0;
+                // A channel with only upward-facing lights cannot key the top of the arena floor.
+                // Use the geometric normal so normal-map detail does not toggle the sun per pixel.
+                if (lightCount.z && i.n.y > .9 && (channels & asuint(lightCount.w)) == 0) localKey = false;
                 float3 fill = baked ? pow(depth.Sample(filtered,i.uv.zw).rgb,2) :
                     zoneAmbient.rgb*(.725+.275*n.y)+irradiance(n)*(localKey ? 1/3.14159 : 1);
                 if (lightCount.z && !any(sunColour.rgb))
                     fill = max(fill, zoneAmbient.rgb*3.14159*(.725+.275*n.y));
                 float shadow = visibility(i.world,n);
+                // Broad sky bounce for the raid platforms. Leave punctual lights, particles,
+                // emissive surfaces and the post-process curve in their authored ranges.
+                float floorWeight = saturate(i.n.y) * (1-smoothstep(1,6,abs(i.world.y-platform.x)));
+                float3 bounce = arenaBounce.rgb * lerp(.16,1,floorWeight) *
+                    (.45+.55*saturate(n.y)) * lerp(.82,1,shadow);
+                fill += bounce;
                 float3 lit = localKey ? 0 : direct(base,r,metal,n,v,sun.xyz,specular)*sunColour.rgb*shadow;
                 lit += mapLighting(i.world,base,r,metal,n,v,channels,specular);
                 float3 f0 = lerp(.08*specular,base,metal);
@@ -108,7 +117,7 @@ public sealed partial class NativeParticleRenderer
                 reflected = max(0,lerp(.5,reflected,reflection.w))*reflection.rgb*brightness.w;
                 if (lightCount.z && !any(sunColour.rgb) && brightness.w > 0)
                     reflected = max(reflected, zoneAmbient.rgb*metal*reflection.rgb*(.725+.275*n.y));
-                lit += reflected*fresnel*ao;
+                lit += (reflected + bounce*metal*reflection.rgb)*fresnel*ao;
                 if (localKey || !any(sunColour.rgb)) lit *= lerp(.65,1,shadow);
                 return fogged(lit+glow,i.world);
             }
@@ -412,14 +421,30 @@ public sealed partial class NativeParticleRenderer
                 .OrderBy(x => x.Light.Radius == 0 ? 0 :
                     Vector3.DistanceSquared(x.Offset, focus) < x.Light.Radius * x.Light.Radius ? 1 : 2)
                 .ThenBy(x => Vector3.DistanceSquared(x.Offset, focus)).Take(32);
-            var data = new Vector4[1 + 32 * 4];
-            uint directionalChannels = 0;
+            var data = new Vector4[1 + 32 * 4 + 1];
+            // Linear indirect radiance and the fraction incident on the character.
+            // Calibrated against ordinary combat frames, independent of map-viewer lighting.
+            if (!level.FullMap)
+                data[^1] = level.Spawn.ZoneId switch
+                {
+                    37551 => new(7.2f, 6.8f, 10.0f, .14f), // Sanctum of Frost
+                    37543 when level.Spawn.NpcId == 486122 => new(1.05f, 1.55f, 1.95f, .38f),
+                    37543 when level.Spawn.NpcId == 486123 => new(3.4f, 2.25f, 1.68f, .28f),
+                    37543 => new(3.25f, 2.15f, .77f, .27f), // Final Day, Abyss Lord opening
+                    37544 => new(2.5f, 3.3f, 1.9f, .36f), // Final Day, Archdemon
+                    37545 => new(2.6f, 1.9f, 1.24f, .23f), // Land of Death and Order
+                    _ => default
+                };
+            uint directionalChannels = 0, overheadChannels = 0;
             var index = 1;
             foreach (var (light, offset) in lights)
             {
                 // An unbaked set with its own directional channel already has a key light.
                 if (light.Radius == 0 && (light.Channels & 7) == 0)
+                {
                     directionalChannels |= light.Channels;
+                    if (light.Direction[1] < 0 && light.Brightness > 0) overheadChannels |= light.Channels;
+                }
                 var outer = MathF.Cos(Math.Clamp(light.OuterCone, 0, 89.9f) * MathF.PI / 180);
                 var inner = MathF.Cos(Math.Clamp(light.InnerCone, 0, 89.9f) * MathF.PI / 180);
                 data[index++] = new(offset, light.Radius > 0 ? 1 / (light.Radius * light.Radius) : 0);
@@ -432,6 +457,7 @@ public sealed partial class NativeParticleRenderer
             data[0].X = _mapLightCount;
             data[0].Y = BitConverter.UInt32BitsToSingle(directionalChannels);
             data[0].Z = level.FullMap ? 0 : 1;
+            data[0].W = BitConverter.UInt32BitsToSingle(overheadChannels);
             if (_mapLights == null) _mapLights = Keep(device.CreateBuffer<Vector4>(data, BindFlags.ConstantBuffer));
             else context.UpdateSubresource(data, _mapLights);
         }
@@ -556,6 +582,16 @@ public sealed partial class NativeParticleRenderer
             return false;
         }
 
+        private static bool IntersectsFinalDayFloor(ReadOnlySpan<Vector3> points, Matrix4x4 transform)
+        {
+            foreach (var point in points)
+            {
+                var p = Vector3.Transform(point, transform);
+                if (p.Y is > 0 and < 36 && p.X * p.X + p.Z * p.Z < 21 * 21) return true;
+            }
+            return false;
+        }
+
         private const string ZoneSource = SceneShader + "\n" + ArenaShader;
 
         private void UploadArena(NativeArena level, CancellationToken token)
@@ -595,6 +631,29 @@ public sealed partial class NativeParticleRenderer
             var colliders = new List<(float Distance, ZoneSceneRange Points, ZoneSceneRange Indices, Matrix4x4 Transform)>();
             // Some destructible platforms have an invisible floor marker and a rotated set of
             // matching sections stored in cinematic levels. Only restore complete sets at the spawn.
+            var restored = new Dictionary<int, int>();
+            if (!level.FullMap && level.Spawn.ZoneId == 37544)
+            {
+                var candidates = new List<(string Key, int Material, Matrix4x4 Transform)>();
+                var locations = new List<(int Batch, int Instance)>();
+                foreach (var (index, part) in map.Batches.Index())
+                {
+                    if (part.Layer != "cutscene" || part.Materials.Count == 0) continue;
+                    var key = map.Meshes[part.Mesh].Key;
+                    if (!key.Contains("floor", StringComparison.OrdinalIgnoreCase)) continue;
+                    var transforms = Read<Matrix4x4>(part.Matrices);
+                    for (var i = 0; i < transforms.Length; i++)
+                    {
+                        var offset = transforms[i].Translation - level.Spawn.Origin;
+                        if (Math.Abs(offset.Y) > .1f || offset.LengthSquared() > 64) continue;
+                        candidates.Add((key, part.Materials[0], transforms[i]));
+                        locations.Add((index, i));
+                    }
+                }
+                foreach (var i in BossArenas.FinalDayFloor(candidates))
+                    restored.Add(locations[i].Batch, locations[i].Instance);
+                _intactPlatform = restored.Count != 0;
+            }
             var platforms = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             foreach (var marker in map.Batches.Where(b => b.Layer == "platform"))
             {
@@ -610,7 +669,8 @@ public sealed partial class NativeParticleRenderer
                 var batch = map.Batches[batchId];
                 token.ThrowIfCancellationRequested();
                 var sky = batch.Layer == "sky";
-                var platform = !level.FullMap && batch.Layer == "cutscene";
+                var floorPiece = restored.TryGetValue(batchId, out var floorIndex);
+                var platform = !level.FullMap && batch.Layer == "cutscene" && !floorPiece;
                 var support = batch.Layer == "support";
                 if (support)
                 {
@@ -618,7 +678,8 @@ public sealed partial class NativeParticleRenderer
                         batch.Materials is not [var material] || (uint)material >= map.Materials.Count ||
                         map.Materials[material] is not { Translucent: false, Diffuse: >= 0 }) continue;
                 }
-                else if (!level.FullMap && (platform ? _floorFound : !sky && batch.Layer != "solid")) continue;
+                else if (!level.FullMap && !floorPiece && (platform ? _floorFound || restored.Count > 0 :
+                    !sky && batch.Layer != "solid")) continue;
                 var mesh = map.Meshes[batch.Mesh];
                 if (platform && (mesh.Key.Length < 5 || !mesh.Key.EndsWith("_sm", StringComparison.OrdinalIgnoreCase)
                     || !platforms.Contains(mesh.Key[..^4]))) continue;
@@ -646,6 +707,11 @@ public sealed partial class NativeParticleRenderer
                         + Vector3.Abs(Vector3.TransformNormal(Vector3.UnitZ * half.Z, m));
                     var distance = Vector3.Max(Vector3.Abs(centre) - extent, Vector3.Zero).LengthSquared();
                     if (!level.FullMap && distance > (sky ? 800 * 800 : 220 * 220)) continue;
+                    if (floorPiece && i != floorIndex) continue;
+                    // Broken phase rubble overlaps the intact floor. Only cull instances
+                    // that actually enter the playable disc above its surface.
+                    if (!floorPiece && !sky && restored.Count != 0 && distance < 45 * 45 &&
+                        centre.Y + extent.Y > 0 && IntersectsFinalDayFloor(points, m)) continue;
                     if (platform && m.Translation.LengthSquared() > 1) continue;
                     if (support && (extent.X < 5 || extent.Z < 5 || extent.Y > Math.Min(extent.X, extent.Z) * .05f ||
                         Math.Abs(centre.Y + extent.Y) > .5f || !HasFloor(points, Read<ushort>(mesh.Indices), m))) continue;

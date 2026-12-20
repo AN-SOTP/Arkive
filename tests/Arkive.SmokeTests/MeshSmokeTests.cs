@@ -4,6 +4,7 @@ internal static class MeshSmokeTests
 {
     internal static IReadOnlyList<SmokeTestCase> Cases { get; } =
     [
+        new("draws a mod thumbnail from indexed geometry with bounded work", TestModThumbnail),
         new("refreshes stale SkeletalMesh selections from the current export table", TestSkeletalMeshSelectionRefresh),
         new("extracts exact SkeletalMesh material and texture dependencies", TestSkeletalMeshAssetKitDependencies),
         new("round-trips real Lost Ark StaticMesh render data without touching collision", TestRealClientStaticMeshRoundTrip),
@@ -12,6 +13,25 @@ internal static class MeshSmokeTests
         new("parses the SkeletalMesh UModel semantic oracle", TestSkeletalMeshOracleParsing),
         new("grows the per-material list after a SkeletalMesh's LODs with its added material slots", TestTrailingMaterialList),
     ];
+
+    private static void TestModThumbnail()
+    {
+        const string json = """
+            {"meshes":[{"primitives":[{"attributes":{"POSITION":0},"indices":1}]}],
+             "accessors":[{"bufferView":0,"componentType":5126,"type":"VEC3","count":3},
+                          {"bufferView":1,"componentType":5123,"type":"SCALAR","count":3}],
+             "bufferViews":[{"byteOffset":0},{"byteOffset":36}]}
+            """;
+        using var bytes = new MemoryStream();
+        using var writer = new BinaryWriter(bytes);
+        foreach (float n in new float[] { -1, -1, 0, 1, -1, 0, 0, 1, 0 }) writer.Write(n);
+        writer.Write((ushort)0); writer.Write((ushort)1); writer.Write((ushort)2);
+        var glb = BuildSyntheticGlb(Encoding.UTF8.GetBytes(json), bytes.ToArray());
+        var picture = Arkive.Core.Mods.ModMeshThumbnail.Draw(glb);
+        Assert(picture is { Width: 256, Height: 256 } && picture.Pixels[3] == 0 &&
+               picture.Pixels[4 * (128 * 256 + 128) + 3] == 255, "Triangle thumbnail had incorrect coverage.");
+        Assert(Arkive.Core.Mods.ModMeshThumbnail.Draw([]) == null, "An empty mesh was previewed.");
+    }
 
     private static void TestTrailingMaterialList()
     {

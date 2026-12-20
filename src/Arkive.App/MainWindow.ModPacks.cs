@@ -60,6 +60,15 @@ public partial class MainWindow : Window
             listed.Add(row);
         }
 
+        UpdatePackWarnings(packGroups, resolution);
+        var view = new ListCollectionView(listed) { Filter = ShowsInModSearch };
+        view.GroupDescriptions.Add(new ModListGrouping());
+        ApplyModOrder(view);
+        return view;
+    }
+
+    private void UpdatePackWarnings(IEnumerable<ModListGroup> packGroups, ArkiveModResolution resolution)
+    {
         _modOverlaps = resolution.EnabledOverlaps();
         foreach (var group in packGroups)
         {
@@ -72,10 +81,6 @@ public partial class MainWindow : Window
             group.Warning = outside.Length == 0 ? string.Empty : $"⚠ Changes the same assets as {NameList(outside)}";
         }
 
-        var view = new ListCollectionView(listed) { Filter = ShowsInModSearch };
-        view.GroupDescriptions.Add(new ModListGrouping());
-        ApplyModOrder(view);
-        return view;
     }
 
     private void ShowModOverlapWarning()
@@ -201,9 +206,9 @@ public partial class MainWindow : Window
     {
         if (PackGroupOf(sender) is not { } group) return;
         // While launch checks the mods (or another change runs) the click does nothing, so the switch shows the pack as it is.
-        if (!ModLibraryIdle)
+        if (!CanToggleMods)
         {
-            if (sender is CheckBox box) box.IsChecked = group.OnState;
+            if (sender is CheckBox box) box.SetCurrentValue(CheckBox.IsCheckedProperty, group.OnState);
             return;
         }
         await SetPackEnabledAsync(group, group.OnState != true);
@@ -215,17 +220,8 @@ public partial class MainWindow : Window
     }
 
     private Task SetPackEnabledAsync(ModListGroup group, bool enabled) =>
-        RunModLibraryOperationAsync(enabled ? "Turn pack on" : "Turn pack off", async () =>
-        {
-            var ids = group.Rows.Select(row => row.Entry.ModId).ToArray();
-            var library = await _arkiveModLibrary.SetEnabledAsync(ids, enabled);
-            Log($"Mod pack {(enabled ? "turned on" : "turned off")}: pack={group.Pack!.PackId}, name={group.Title}, mods={string.Join(", ", ids)}.");
-            await SynchronizeModSelectionsAsync(enabled ? "mod pack turned on" : "mod pack turned off", onlyIfChanged: true,
-                deferWorkspace: true, changedModIds: ids);
-            return enabled
-                ? $"Turned on the pack {group.Title} ({ids.Length:N0} mods).{OverlapNotice(library.Mods, ids)} Choose Apply changes to update the game."
-                : $"Turned off the pack {group.Title} ({ids.Length:N0} mods). Choose Apply changes to update the game.";
-        }, (ModLibraryGrid.SelectedItem as ModLibraryRow)?.Entry.ModId);
+        StageSelection(group.Rows.Select(row => row.Setting with { Enabled = enabled }),
+            $"Turned {(enabled ? "on" : "off")} the pack {group.Title} ({group.Rows.Count:N0} mods).");
 
     private void ModPackToggle_Click(object sender, RoutedEventArgs e)
     {
@@ -238,7 +234,7 @@ public partial class MainWindow : Window
         if (sender is not ContextMenu menu || PackGroupOf(menu) is not { } group) return;
         foreach (var item in menu.Items.OfType<MenuItem>())
         {
-            item.IsEnabled = ModLibraryIdle;
+            item.IsEnabled = item.Name == "ModPackTurnOnItem" ? CanToggleMods : ModLibraryIdle;
             if (item.Name == "ModPackTurnOnItem") item.Header = group.OnState == true ? "Turn pack off" : "Turn pack on";
         }
     }

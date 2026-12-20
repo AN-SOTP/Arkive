@@ -156,6 +156,11 @@ internal static class MusicActivities
         return e.Raid.Cue;
     }
 
+    internal const string SwordIntro = "bgm_valhatrond_ed_03_m06_battle_sword";
+    internal const string SwordScene = "bgm_valhatrond_ed_03_m07_scene_kamenwithsword";
+    internal const string SwordBattle = SwordScene + "_battlemusicstart";
+    private const string LightquellerBattle = "Thaemine the Lightqueller · Battle";
+
     // Some numbered battle events have no audio actions. The preceding
     // cutscene actually starts the battle playlist on its enabled timeline.
     public static string? BattleTransition(string name) => name switch
@@ -165,7 +170,7 @@ internal static class MusicActivities
         "bgm_sennarb_ed_02_m05_scene_to2ndphase_skipend" => "Brelshaza · Phase 2",
         "bgm_sennarb_ed_02_m07_scene_to3rdphase_skipend" => "Brelshaza · Phase 3",
         "bgm_valhatrond_ed_01_m09_scene_3rdphaseentry_skipend" => "Killineza · Phase 3",
-        "bgm_valhatrond_ed_03_m07_scene_kamenwithsword_battlemusicstart" => "Thaemine · Battle after the sword",
+        SwordBattle => LightquellerBattle,
         "bgm_valhatrond_ed_03_m13_scene_shadowworld_skipend" => "Thaemine · Shadow world battle",
         "bgm_valhatrond_ed_04_m07_scene_2ndfakeclear_skipend" => "Thaemine · Eclipse",
         "bgm_pandemcl_ed_01_m10_scene_bossattackingpriests_skipend" => "Maurug · Phase 2",
@@ -285,7 +290,8 @@ internal static class MusicActivities
         ["valhatrond_ed_02_m08_scene_valinakdeath"] = "Valinak's End",
         ["valhatrond_ed_03_m01_scene_enrty3rd"] = "To Thaemine",
         ["valhatrond_ed_03_m05_scene_meetkamen"] = "Encounter with Thaemine",
-        ["valhatrond_ed_03_m07_scene_kamenwithsword"] = "The Sword of Thaemine",
+        ["valhatrond_ed_03_m03_scene_warptoready"] = "Thaemine the Lightqueller · Warp",
+        ["valhatrond_ed_03_m03_scene_warptoready2_jump"] = "Thaemine the Lightqueller · Jump",
         ["valhatrond_ed_03_m11_scene_expansion"] = "Area Expansion",
         ["valhatrond_ed_03_m13_scene_shadowworld"] = "The Dark Side",
         ["valhatrond_ed_03_m15_scene_ending3rd"] = "Sidereal Assembly",
@@ -365,6 +371,11 @@ internal static class MusicActivities
 
     public static string Label(string name, string album, string stage)
     {
+        // Keep "The Sword of Thaemine" on the scene reference. The scene
+        // posts two different recordings, each with its own listening title.
+        if (name == SwordIntro) return "Thaemine the Lightqueller · Intro";
+        if (name == SwordScene) return "Thaemine the Lightqueller · Approach";
+        if (name is SwordBattle or SwordScene + "_skip") return LightquellerBattle;
         var clean = name.StartsWith("bgm_") ? name[4..] : name;
         var core = Regex.Replace(clean, "_(skipend|endskip|skip|stopskip)$", "");
         if (Scenes.TryGetValue(core, out var scene)) return scene;

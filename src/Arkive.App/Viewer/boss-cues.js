@@ -1,3 +1,57 @@
+// The two event ranks share a filter and badge. Keep the original rank on the evidence.
+export function difficultyMode(item) {
+  return item.mode === 'Extreme Normal' || item.mode === 'Extreme Hard' ? 'Extreme' : item.mode;
+}
+
+export function matchesDifficulty(item, mode, evidence) {
+  if (mode && difficultyMode(item) !== mode) return false;
+  if (evidence === 'additions') return mode === 'Extreme' && ['candidate', 'exclusive'].includes(item.evidence);
+  return !evidence || item.evidence === evidence || (evidence === 'label' && item.evidence === 'exclusive');
+}
+
+// The three-cone check names each outcome in the action file. Derive routes from
+// the recorded branches so that duplicated variants and reordered stages still work.
+const fusionLabels = new Map([
+  ['저지 성공 시', 'All three'], ['좌우측 저지 성공', 'Left and right'],
+  ['좌후측 저지 성공', 'Left and rear'], ['우후측 저지 성공', 'Right and rear'],
+  ['좌측만 저지 성공', 'Left only'], ['우측만 저지 성공', 'Right only'],
+  ['후방만 저지 성공', 'Rear only'], ['3곳 모두 저지 실패', 'None'],
+]);
+
+export function fusionOutcomes(attack, start) {
+  if (attack.id !== 4300084 || !attack.variantStarts.includes(start)) return [];
+  const end = attack.variantStarts.find(index => index > start) ?? attack.stages.length;
+  const queue = [{ index: start, choices: [] }], seen = new Set(), routes = new Map();
+  for (const { index, choices } of queue) {
+    const stage = attack.stages[index];
+    if (!stage || seen.has(index) || index < start || index >= end || choices.length >= 80) continue;
+    seen.add(index);
+    if (fusionLabels.has(stage.name)) {
+      routes.set(stage.name, { label: fusionLabels.get(stage.name), index, choices });
+      continue;
+    }
+    const exit = stage.events.find(event => event.kind === 'move');
+    if (exit?.condition !== 'Next' && exit?.condition !== 'MultipleStatusEffect') continue;
+    exit.stages.forEach((target, pick) => queue.push({ index: target, choices: [...choices, pick] }));
+  }
+  return routes.size === fusionLabels.size ? [...fusionLabels.keys()].map(name => routes.get(name)) : [];
+}
+
+// Some staged actions contain animation or hit branches with no recorded transition
+// from a variant start. Offer those separately without adding them to a live route.
+export function unlinkedStages(attack) {
+  const pending = [...attack.variantStarts], reached = new Set();
+  while (pending.length) {
+    const index = pending.pop();
+    if (reached.has(index) || !attack.stages[index]) continue;
+    reached.add(index);
+    const exit = attack.stages[index].events.find(event => event.kind === 'move');
+    for (const target of exit?.stages ?? []) if (target >= 0) pending.push(target);
+  }
+  return attack.stages.filter(stage => !reached.has(stage.index) &&
+    (stage.anim || stage.visualEnd > 0 || stage.events.some(e => e.kind !== 'move')));
+}
+
 export function defaultBranch(options) {
   return options[0] === -2 ? Math.max(0, options.findIndex(target => target >= 0)) : 0;
 }

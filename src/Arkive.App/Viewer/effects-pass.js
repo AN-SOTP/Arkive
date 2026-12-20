@@ -66,6 +66,9 @@ const COMPOSITE = `
     float over = max(m - 1.0, 0.0);
     ranged = mix(ranged, vec3(mapped), 0.2 * over / (over + 8.0));
     float coverage = clamp(fx.a, 0.0, 1.0);
+    // Match the native preview's channel roll-off for bright translucent cores.
+    vec3 channel = min(c, 1.0 - 0.2025 / (max(vec3(0.55), c) - 0.1));
+    ranged = mix(ranged, channel, coverage * smoothstep(0.55, 1.25, dot(c, vec3(0.2126, 0.7152, 0.0722))));
     vec3 base = decode(texture2D(scene, vUv).rgb);
     gl_FragColor = vec4(encode(base * (1.0 - coverage) + ranged), coverage);
   }`;

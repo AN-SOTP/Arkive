@@ -27,9 +27,58 @@ public static partial class BossAttackTitles
         return (title, number);
     }
 
+    // Whole phrases take precedence where splitting a compound changes its meaning
+    // or reverses the order of two attacks. The original action name stays searchable.
+    private static readonly Dictionary<string, string> Phrases = new(StringComparer.Ordinal)
+    {
+        ["에너지포 공격"] = "energy cannon",
+        ["휩쓸어 날리기"] = "sweeping launch",
+        ["휩쓸어 날리기 저지"] = "interrupt sweeping launch",
+        ["가드 내려치기"] = "guard slam",
+        ["공격 후 오른쪽 회전"] = "turn right after attack",
+        ["공격 후 왼쪽 회전"] = "turn left after attack",
+        ["저스트가드 그로기"] = "Just Guard stagger",
+        ["승룡봉"] = "rising staff",
+        ["중앙 돌진용"] = "charge to centre",
+        ["심장 고동"] = "heartbeat",
+        ["기원참 던지기(호겁 분신용)"] = "disc throw (regional clone)",
+        ["강한 찌르기(호겁 분신용)"] = "heavy thrust (regional clone)",
+        ["분신 카운터 무력화(호겁용)"] = "clone counter stagger (regional variant)",
+        ["호겁"] = "regional variant",
+        ["공간 가두기"] = "spatial prison",
+        ["저지 성공 카운터"] = "counter after interrupt",
+        ["환영과 프로켈"] = "illusion and Prokel",
+        ["차원 가르기"] = "dimensional cleave",
+        ["스킬38번 전용"] = "for skill 38 only",
+        ["서리꽃"] = "frost flower",
+        ["서리 바람 후 폭발"] = "frost wind then explosion",
+        ["얼음 생성 후 회오리 발사"] = "form ice then launch whirlwinds",
+        ["지진파 후 마구 내려찍기"] = "shockwave then repeated slams",
+        ["0, 2지파"] = "platform breaks 0 and 2",
+        ["양팔 내려치기 후 압착시키기"] = "two-arm slam then crush",
+        ["추적 후 연속 에너지파 쏘기"] = "pursuit then energy wave barrage",
+        ["양손 역수찍기 후 광선공격"] = "two-handed reverse slam then beam",
+        ["1지파"] = "platform break 1",
+        ["3지파"] = "platform break 3",
+        ["왼팔 찍은 후 전방 내려치기"] = "left-arm slam then frontal smash",
+        ["강력한 좌우측 내려치기"] = "heavy left and right slams",
+        ["수평 회전 돌진 후 양손 휘두르기"] = "spinning charge then two-handed swing",
+        ["훅 펀치 돌려차기"] = "hook punch and roundhouse kick",
+        ["신체 관통"] = "piercing rush",
+        ["헬파이어"] = "hellfire",
+        ["대악마"] = "archdemon",
+        ["종막"] = "finale",
+        ["더월드"] = "the world",
+        ["차원참"] = "dimensional slash",
+        ["융합폭발"] = "fusion explosion",
+        ["행성베기"] = "planet cleave",
+        ["관통찌르기"] = "piercing thrust",
+    };
+
     // Each run of Korean letters is looked up whole; numbers, brackets and Latin letters stay as they are.
     private static string Translate(string part)
     {
+        if (Phrases.TryGetValue(part, out var phrase)) return phrase;
         var text = Numbered().Replace(Clock().Replace(part, "$1 o'clock "), "No. $1 ");
         text = Hangul().Replace(text, match => Lookup(match.Value) is { } english ? $" {english} " : match.Value);
         return Spaces().Replace(text, " ").Replace("( ", "(").Replace(" )", ")").Trim();

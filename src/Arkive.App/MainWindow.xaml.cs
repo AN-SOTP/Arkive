@@ -441,6 +441,7 @@ public partial class MainWindow : Window
         BannerArtworkManager.ApplyPalette(_activeBannerArtwork, _effectiveAppearanceTheme);
 
         InitializeComponent();
+        SetModGallery(_restoredSettings.ModGalleryView);
         InitializeVisualLibrary();
         InitializeBodyProportionsTab();
         InitializeWorkshopKinds();

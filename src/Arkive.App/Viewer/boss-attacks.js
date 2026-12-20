@@ -8,15 +8,18 @@
 
 import { captureFrame } from './native-frame.js';
 import { alignFixedWarnings, exampleTurn, projectileFrame, tracePath } from './boss-projectiles.js';
-import { bossCueAt, bossCueRoutes, defaultBranch, stageLength } from './boss-cues.js';
+import { bossCueAt, bossCueRoutes, defaultBranch, stageLength, unlinkedStages, fusionOutcomes, difficultyMode, matchesDifficulty } from './boss-cues.js';
 import { createNativePlayback } from './native-playback.js';
 import { createAttackAudio } from './boss-audio.js';
 
 const $ = (id) => document.getElementById(id);
 const post = (message) => window.chrome?.webview?.postMessage(message);
 const audio = createAttackAudio($, post, time => {
-  $('timeSlider').value = time;
-  $('timeSlider').dispatchEvent(new Event('input'));
+  // Keep the notify's exact timestamp. The range control rounds to 10 ms.
+  state.time = Math.min(state.total, Math.max(0, time));
+  setPlaying(false);
+  markEvents();
+  draw();
 }, () => setPlaying(false));
 const escapeHtml = (text) => String(text ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
 const metres = (units) => `${+(units / 100).toFixed(2)} m`;
@@ -304,10 +307,12 @@ function renderAttacks() {
   const filter = $('warningFilter').value;
   const mode = $('difficultyFilter').value;
   const unknown = mode === 'unknown';
-  $('evidenceFilter').disabled = unknown;
-  const evidence = unknown ? '' : $('evidenceFilter').value;
-  const matches = item => (!mode || item.mode === mode || (mode === 'Extreme' && item.mode.startsWith('Extreme '))) &&
-    (!evidence || item.evidence === evidence || (evidence === 'label' && item.evidence === 'exclusive'));
+  const source = $('evidenceFilter');
+  source.disabled = unknown;
+  source.querySelector('[value="additions"]').hidden = mode !== 'Extreme';
+  if (mode !== 'Extreme' && source.value === 'additions') source.value = '';
+  const evidence = unknown ? '' : source.value;
+  const matches = item => matchesDifficulty(item, mode, evidence);
   const cue = searchCue(query);
   const shown = state.attacks.filter(attack => {
     const items = attack.difficulties ?? [];
@@ -317,6 +322,11 @@ function renderAttacks() {
     return !query || attack.title.toLowerCase().includes(query) || attack.name.toLowerCase().includes(query) ||
       String(attack.id).includes(query) || (attack.routes.guard.size && 'just guard'.includes(query));
   });
+  // Put the event additions before broad overrides, retaining file order in each group.
+  if (mode === 'Extreme' && !evidence) {
+    const added = attack => attack.difficulties.some(item => matchesDifficulty(item, mode, 'additions'));
+    shown.sort((a, b) => Number(added(b)) - Number(added(a)));
+  }
   $('attackSearch').hidden = state.attacks.length === 0;
   $('difficultyFilters').hidden = state.attacks.length === 0;
   $('warningFilter').hidden = state.attacks.length === 0;
@@ -328,10 +338,14 @@ function renderAttacks() {
   $('attackList').innerHTML = shown.map((attack) => {
     const warning = attack.warning;
     const items = (attack.difficulties ?? []).filter(matches);
+    const extreme = (attack.difficulties ?? []).filter(item => difficultyMode(item) === 'Extreme');
     const difficulty = items.map(item => {
+      const group = difficultyMode(item) === 'Extreme';
+      if (group && item !== extreme.find(matches)) return '';
       const suffix = { candidate: '?', exclusive: ' only', variant: ' Δ', rule: ' rule' }[item.evidence] ?? '';
-      const exclusive = item.evidence === 'exclusive';
-      return `<span class="tag difficulty${exclusive ? ' exclusive' : ''}" title="${escapeHtml(difficultyTip([item]))}">${escapeHtml(item.mode + suffix)}</span> `;
+      const exclusive = !group && item.evidence === 'exclusive';
+      const label = group ? 'Extreme' : item.mode + suffix;
+      return `<span class="tag difficulty${exclusive ? ' exclusive' : ''}" title="${escapeHtml(difficultyTip(group ? extreme : [item]))}">${escapeHtml(label)}</span> `;
     }).join('');
     const badges = Object.entries(cueLabels).filter(([kind]) => attack.routes[kind].size)
       .map(([kind, label]) => `<button class="tag ${kind}" data-cue="${kind}" title="Show ${label} path">${label}</button> `).join('');
@@ -424,7 +438,8 @@ function optionLabel(exit, index) {
   const target = exit.stages[index];
   const condition = CONDITIONS[exit.condition];
   const chance = exit.chances?.[index] != null ? `${exit.chances[index]}%` : '';
-  const when = exit.condition === 'Probability' ? chance
+  const when = exit.hasFallback && index === exit.stages.length - 1 ? 'none match'
+    : exit.condition === 'Probability' ? chance
     : exit.stages.length === 2 && condition?.yes ? (index === 0 ? condition.yes : condition.no)
     : [`option ${index + 1}`, chance].filter(Boolean).join(', ');
   return `${when}: ${target === -2 ? 'end of variant' : target < 0 ? 'stays in this stage' : stageLabel(target)}`;
@@ -506,12 +521,31 @@ function renderPaths() {
     parts.push('<select data-target aria-label="Homing preview" title="The target and steering are unknown. Examples use a fixed point about 10 m from the boss at launch.">' +
       options.map((label, i) => `<option value="${i}"${state.target === i ? ' selected' : ''}>${label}</option>`).join('') + '</select>');
   }
-  if (state.attack.variantStarts.length > 1) {
+  const unlinked = unlinkedStages(state.attack);
+  if (state.attack.variantStarts.length > 1 || unlinked.length) {
     const options = state.attack.variantStarts.map((start, i) => {
       const labels = Object.entries(cueLabels).filter(([kind]) => state.attack.routes[kind].has(start)).map(([, label]) => label);
       return `<option value="${start}"${start === state.variant ? ' selected' : ''}>${[`Variant ${i + 1}`, ...labels].join(' · ')}</option>`;
     });
+    if (unlinked.length) {
+      const extra = unlinked.map(stage =>
+        `<option value="${stage.index}"${stage.index === state.variant ? ' selected' : ''}>Unlinked · ${escapeHtml(stageLabel(stage.index))}</option>`);
+      options.push(`<optgroup label="Unlinked stages">${extra.join('')}</optgroup>`);
+    }
     parts.push(`<select aria-label="Attack variant" data-variant>${options.join('')}</select>`);
+    if (unlinked.some(stage => stage.index === state.variant))
+      parts.push('<span class="muted">Manual start · no recorded path to this stage</span>');
+  }
+  const outcomes = fusionOutcomes(state.attack, state.variant);
+  if (outcomes.length) {
+    const current = outcomes.findIndex(route => state.path.some(step => step.stage.index === route.index));
+    parts.push('<label>Cones cleared <select aria-label="Cones cleared" data-cones>' +
+      outcomes.map((route, i) => `<option value="${i}"${current === i ? ' selected' : ''}>${route.label}</option>`).join('') +
+      '</select></label>');
+    // Count the actual launches, including the delayed forward blast on full success.
+    const explosions = state.path.reduce((count, step) => count + step.stage.events.filter(event =>
+      event.kind === 'projectile' && event.projectileId === 430003407 && event.start <= step.end - step.start + .0001).length, 0);
+    if (explosions) parts.push(`<span class="muted">${explosions} explosion${explosions === 1 ? '' : 's'}</span>`);
   }
   for (const step of state.path) {
     parts.push(`<span title="${escapeHtml(stageLabel(step.stage.index))}: ${escapeHtml(step.stage.name)}">${escapeHtml(step.stage.anim ?? step.stage.name)}</span>`);
@@ -549,6 +583,15 @@ $('paths').addEventListener('change', (event) => {
   }
   if (event.target.matches('select[data-variant]')) {
     selectAttack(state.attack, Number(event.target.value), state.cue);
+    return;
+  }
+  if (event.target.matches('select[data-cones]')) {
+    const route = fusionOutcomes(state.attack, state.variant)[Number(event.target.value)];
+    if (route) {
+      state.choices = { ...route.choices };
+      state.view.fitted = false;
+      rebuild();
+    }
     return;
   }
   const select = event.target.closest('select[data-position]');
@@ -1220,16 +1263,17 @@ function frameCamera(force = false) {
   const viewer = viewerWindow()?.arkiveViewer;
   const key = state.boss?.actionFile;
   if (!viewer || !state.attack) return;
-  if (!force && view3d.framed === key) {
-    view3d.followed = null;
-    return;
-  }
+  // Keep the last world position across clips. The next pose must undo any charge
+  // from the previous clip while retaining the user's camera offset and zoom.
+  if (!force && view3d.framed === key) return;
   view3d.framed = key;
-  // The middle of what the areas cover (in metres; the game's forward is the view's x, its right the view's z), from
-  // far enough to see all of it in a wide, low view.
+  // The first shot stays with the boss across attacks. Arena-wide markers can put that
+  // camera well outside the platform. Fit attack still uses the entire attack bounds.
   const { minX, maxX, minY, maxY } = state.view.bounds;
-  const middle = [(minX + maxX) / 200, (minY + maxY) / 200];
-  const reach = Math.max(4, Math.min(Math.hypot(maxX - minX, maxY - minY) / 200, 60));
+  const extent = Math.hypot(maxX - minX, maxY - minY) / 200;
+  const focusBoss = !force && extent > 14;
+  const middle = focusBoss ? [0, 0] : [(minX + maxX) / 200, (minY + maxY) / 200];
+  const reach = focusBoss ? 14 : Math.max(4, Math.min(extent, 60));
   viewer.controls.target.set(middle[0], 1, middle[1]);
   viewer.camera.position.set(middle[0] - reach * 1.35, reach * 1.15, middle[1] + reach * 0.6);
   viewer.camera.far = Math.max(viewer.camera.far, reach * 20);
@@ -1279,10 +1323,6 @@ function follow() {
   const viewer = viewerWindow()?.arkiveViewer;
   const place = viewer?.state?.model?.position;
   if (!place) return;
-  if (!view3d.followed) {
-    view3d.followed = { x: place.x, z: place.z };
-    return;
-  }
   const dx = place.x - view3d.followed.x;
   const dz = place.z - view3d.followed.z;
   if (!dx && !dz) return;

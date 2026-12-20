@@ -175,6 +175,10 @@ public sealed record BossAttackEvent(string Kind, float Start, float Duration)
     /// <summary>For a move: the condition (Next, ChangeTarget, SkillEffectHit, MultipleProbability...).</summary>
     public string? Condition { get; init; }
 
+    /// <summary>The last option is the destination when no listed test passes.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool HasFallback { get; init; }
+
     public const int EndVariant = -2;
 
     /// <summary>

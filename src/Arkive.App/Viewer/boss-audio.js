@@ -1,15 +1,41 @@
-function canSync(cue) {
-  return cue.sources?.length === 1 && !cue.missing;
+import { planCue, cueVoices, switchKey, timeline } from './boss-audio-plan.js';
+
+// User choices belong to this occurrence only. A repeated event in a different
+// stage (or from a second actor) can legitimately use another source.
+export function syncSource(cue) {
+  if (cue.sources?.length === 1 && !cue.missing) return cue.sources[0];
+  return cue.sources?.includes(cue.chosen) ? cue.chosen : null;
 }
 
 export function crossingCues(cues, previous, time) {
-  return cues.filter(cue => canSync(cue) && cue.time <= time &&
+  return cues.filter(cue => syncSource(cue) != null && cue.time <= time &&
     (previous == null || previous > time ? cue.time >= time : cue.time > previous));
 }
 
 export function createAttackAudio($, post, seek, pause) {
   let context, gain, request, cues = [], pending = false, previous, audition, playing = false;
-  const active = new Set(), clips = new Map(), queue = [];
+  const active = new Map(), clips = new Map(), queue = [];
+  const history = new Map(), switches = new Map();
+  const voice = $('voiceLanguage'), voiceStatus = $('voiceStatus');
+  let scheduled = [], languages = {}, variants = {}, nextTake, preference = '';
+  function requestedLanguage(id, choice = preference) {
+    return variants[id]?.[choice] != null && languages[id]?.toLowerCase() !== choice ? choice : '';
+  }
+  function clipName(id) {
+    const selected = variants[id]?.[preference];
+    const language = selected != null ? preference : languages[id]?.toLowerCase();
+    if (!language || language === 'sfx') return String(id);
+    const fallback = preference && preference !== language ? ', fallback' : '';
+    const name = language === 'english(us)' ? 'English' : language === 'korean' ? 'Korean' : language;
+    return (selected ?? id) + ' (' + name + fallback + ')';
+  }
+  function describeVoices() {
+    const localized = Object.keys(languages).filter(id => languages[id].toLowerCase() !== 'sfx');
+    const fallback = localized.some(id => !variants[id]?.[preference] && languages[id].toLowerCase() !== preference);
+    voiceStatus.hidden = !cues[0]?.sources || !preference || (localized.length > 0 && !fallback);
+    voiceStatus.textContent = voiceStatus.hidden ? '' : localized.length ? 'Unavailable voices use the labelled fallback.' :
+      'No localized voices available on this path.';
+  }
   let loading, used = 0;
   const sync = $('syncAudio'), list = $('audioList'), status = $('audioStatus');
 
@@ -27,26 +53,68 @@ export function createAttackAudio($, post, seek, pause) {
     previous = null;
     audition = null;
     playing = false;
-    for (const node of active) node.stop();
+    for (const node of active.keys()) node.stop();
     active.clear();
   }
 
-  function play(id, speed, age) {
+  function play(id, speed, age, voice) {
     const buffer = clips.get(id);
-    if (!buffer || age >= buffer.duration || document.hidden) return;
-    const node = context.createBufferSource();
+    const pitch = 2 ** (Math.max(-2400, Math.min(2400, voice?.cents ?? 0)) / 1200);
+    if (!buffer || age * pitch >= buffer.duration || document.hidden) return;
+    const node = context.createBufferSource(), level = context.createGain();
     node.buffer = buffer;
-    node.playbackRate.value = speed;
-    node.connect(gain);
-    node.onended = () => active.delete(node);
-    active.add(node);
-    node.start(0, age);
+    node.playbackRate.value = speed * pitch;
+    const volume = 10 ** (Math.min(12, voice?.db ?? 0) / 20);
+    const fade = (voice?.fadeMs ?? 0) / 1000;
+    level.gain.value = volume;
+    if (fade > age) {
+      level.gain.setValueAtTime(volume * age / fade, context.currentTime);
+      level.gain.linearRampToValueAtTime(volume, context.currentTime + (fade - age) / speed);
+    }
+    node.connect(level).connect(gain);
+    node.onended = () => { active.delete(node); level.disconnect(); };
+    active.set(node, { voice, pitch, level });
+    node.start(0, age * pitch);
+  }
+
+  function stopTarget(event, speed, age) {
+    for (const [node, { voice, level }] of active) {
+      if (!voice?.path.includes(event.target) || (event.local && event.actor !== voice.actor)) continue;
+      const end = context.currentTime + Math.max(0, event.fadeMs / 1000 - age) / speed;
+      if (level.gain.cancelAndHoldAtTime) level.gain.cancelAndHoldAtTime(context.currentTime);
+      else level.gain.cancelScheduledValues(context.currentTime);
+      level.gain.linearRampToValueAtTime(0, end);
+      node.stop(end);
+    }
+  }
+
+  function makeTake(state) {
+    const plans = new Map();
+    for (const cue of [...cues].sort((a, b) => a.time - b.time))
+      if (cue.rules) plans.set(cue, planCue(cue, state, switches));
+    return { state, plans };
+  }
+
+  function take() {
+    const current = nextTake ?? makeTake(history);
+    if (current.state !== history) {
+      history.clear();
+      for (const [key, state] of current.state) history.set(key, state);
+    }
+    for (const [cue, plan] of current.plans) cue.plan = plan;
+    scheduled = timeline(cues);
+    // Warm the next loop before its first frame. A switch change invalidates the
+    // lookahead without consuming any of the sequence or shuffle history.
+    nextTake = makeTake(structuredClone(history));
+    render();
+    summary();
+    prepare();
   }
 
   function pump() {
     if (loading != null || !queue.length) return;
     loading = queue.shift();
-    post({ type: 'attackAudio', request, source: loading });
+    post({ type: 'attackAudio', request, source: loading, language: requestedLanguage(loading) });
   }
 
   function load(id, first = false) {
@@ -65,23 +133,54 @@ export function createAttackAudio($, post, seek, pause) {
         pending = true;
       }
     } else if (sync.checked) {
-      for (const cue of cues) if (canSync(cue)) load(cue.sources[0]);
+      queue.length = 0;
+      if (audition != null) load(audition, true);
+      for (const event of scheduled) if (event.id != null) load(event.id);
+      for (const [cue, plan] of nextTake?.plans ?? [])
+        if (cue.chosen == null) for (const voice of plan.voices) load(voice.id);
       summary();
     }
   }
 
   function summary() {
-    const single = cues.filter(canSync);
-    const unresolved = cues.filter(c => !c.sources?.length);
-    const manual = cues.length - single.length - unresolved.length;
-    const ready = single.filter(c => clips.get(c.sources[0])).length;
-    status.textContent = `${cues.length} cues · ${single.length} single · ${manual} manual · ${unresolved.length} unresolved` +
+    const assigned = cues.filter(c => c.plan || syncSource(c) != null);
+    const chosen = assigned.filter(c => c.chosen != null).length;
+    const unresolved = cues.filter(c => !c.plan && !c.sources?.length).length;
+    const manual = cues.length - assigned.length - unresolved;
+    const ready = assigned.filter(c => cueVoices(c).every(v => clips.get(v.id))).length;
+    status.textContent = `${cues.length} cues · ${assigned.length - chosen} auto` +
+      (chosen ? ` · ${chosen} chosen` : '') + ` · ${manual} manual · ${unresolved} unresolved` +
       (sync.checked ? ` · ${ready} ready${loading != null ? '…' : ''}` : '');
   }
 
   function render() {
+    describeVoices();
     list.replaceChildren();
+    const groups = $('audioSwitches');
+    groups.replaceChildren();
+    const seen = new Set();
+    $('newTake').disabled = !cues.some(cue => cue.rules?.actions.some(a => a.isPlay));
     for (const cue of cues) {
+      for (const node of Object.values(cue.rules?.nodes ?? {})) {
+        const sw = node.switch;
+        if (!sw) continue;
+        const key = switchKey(sw, cue.actor);
+        if (seen.has(key)) continue;
+        seen.add(key);
+        const label = document.createElement('label'), pick = document.createElement('select');
+        label.append(`${sw.groupType} ${sw.groupId} · ${cue.actor}`, pick);
+        pick.add(new Option('Bank default', ''));
+        for (const branch of sw.cases) pick.add(new Option(String(branch.switchId), String(branch.switchId)));
+        pick.value = String(switches.get(key) ?? '');
+        pick.onchange = () => {
+          if (pick.value) switches.set(key, Number(pick.value));
+          else switches.delete(key);
+          nextTake = null;
+          pause();
+          take();
+        };
+        groups.append(label);
+      }
       const row = document.createElement('div'), jump = document.createElement('button');
       jump.textContent = cue.time.toFixed(3) + ' s';
       jump.onclick = () => seek(cue.time);
@@ -93,11 +192,21 @@ export function createAttackAudio($, post, seek, pause) {
       const title = document.createElement('div');
       title.textContent = cue.event || 'Unnamed event';
       row.append(title);
+      if (cue.plan && cue.chosen == null) {
+        const description = document.createElement('div');
+        description.className = 'muted';
+        const voices = cue.plan.voices;
+        const layers = voices.map(v => clipName(v.id) + (v.delay > 0 ? ' +' + v.delay.toFixed(3) + ' s' : ''));
+        description.textContent = voices.length ? (voices.length > 1 ? 'Layers · ' : 'Auto · ') + layers.join(' + ') :
+          cue.rules.actions.some(a => a.isPlay) ? 'Silent this take' : 'Stop previous sound';
+        row.append(description);
+      }
       if (cue.sources?.length) {
         const choices = document.createElement('select');
         choices.setAttribute('aria-label', 'Source for ' + title.textContent);
-        for (const id of cue.sources) choices.add(new Option(String(id), String(id)));
+        for (const id of cue.sources) choices.add(new Option(clipName(id), String(id)));
         const button = document.createElement('button');
+        if (cue.plan?.voices.length) choices.value = String(cue.plan.voices[0].id);
         button.textContent = 'Audition';
         button.onclick = () => {
           unlock();
@@ -111,9 +220,30 @@ export function createAttackAudio($, post, seek, pause) {
           }
         };
         row.append(choices, button);
+        if (cue.sources.length > 1 || cue.missing) {
+          const label = document.createElement('label'), use = document.createElement('input');
+          use.type = 'checkbox';
+          use.checked = cue.chosen != null;
+          if (use.checked) choices.value = String(cue.chosen);
+          label.append(use, cue.plan ? 'Override with this clip' : 'Use this clip at this time');
+          row.append(label);
+          use.onchange = choices.onchange = () => {
+            cue.chosen = use.checked ? Number(choices.value) : null;
+            scheduled = timeline(cues);
+            if (cue.plan) render();
+            if (sync.checked) prepare();
+            else summary();
+          };
+        }
       }
-      if (cue.missing) row.append(`${cue.missing} missing clip${cue.missing === 1 ? '' : 's'}`);
-      else if (cue.sources && !cue.sources.length)
+      if (cue.missing) {
+        const missing = document.createElement('details');
+        const heading = document.createElement('summary');
+        heading.textContent = `${cue.missing} missing clip${cue.missing === 1 ? '' : 's'}`;
+        missing.append(heading, 'No local media found for source IDs ' + cue.missingIds.join(', '));
+        row.append(missing);
+      }
+      else if (!cue.plan && cue.sources && !cue.sources.length)
         row.append(!cue.event ? 'No event name' : cue.hasPlayTarget ? 'No supported clip' : 'No indexed play target');
       list.append(row);
     }
@@ -124,31 +254,44 @@ export function createAttackAudio($, post, seek, pause) {
     if (message.source == null) {
       pending = false;
       if (message.error) { status.textContent = message.error; return; }
+      languages = message.languages ?? {};
+      variants = message.variants ?? {};
       cues.forEach((cue, i) => {
         const event = message.events[i];
         cue.sources = event.available;
         cue.missing = event.missing;
+        cue.missingIds = event.missingIds ?? [];
         cue.hasPlayTarget = event.hasPlayTarget;
+        cue.rules = message.rules?.[message.ids?.[i]];
       });
-      render();
-      summary();
-      prepare();
+      take();
       return;
     }
     const id = message.source;
-    if (id !== loading) return;
+    const stale = () => message.request !== request || (message.language ?? '') !== requestedLanguage(id) || id !== loading;
+    if (stale()) return;
     try {
       if (message.error) throw new Error(message.error);
       const data = Uint8Array.from(atob(message.bytes), c => c.charCodeAt(0));
       const buffer = await context.decodeAudioData(data.buffer);
-      if (message.request !== request) return;
+      if (stale()) return;
       const bytes = buffer.length * buffer.numberOfChannels * 4;
-      if (used + bytes > 64 * 1024 * 1024) throw new Error('Preview memory full. Use Explore → Sounds.');
+      const limit = 64 * 1024 * 1024;
+      if (used + bytes > limit) {
+        const required = new Set(scheduled.map(e => e.id));
+        for (const [key, old] of clips) {
+          if (required.has(key) || !old) continue;
+          used -= old.length * old.numberOfChannels * 4;
+          clips.delete(key);
+          if (used + bytes <= limit) break;
+        }
+        if (used + bytes > limit) throw new Error('Preview memory full. Use Explore → Sounds.');
+      }
       used += bytes;
       clips.set(id, buffer);
       if (audition === id) play(id, 1, 0);
     } catch (error) {
-      if (message.request !== request) return;
+      if (stale()) return;
       clips.set(id, null);
       status.textContent = `Clip ${id}: ${error.message}`;
     }
@@ -165,14 +308,24 @@ export function createAttackAudio($, post, seek, pause) {
     else if (!sync.checked) stop();
   }
 
-  function reset(id, events = []) {
+  function clearPlayback() {
     stop();
     clips.clear();
     used = queue.length = 0;
     loading = null;
+  }
+
+  function reset(id, events = []) {
+    clearPlayback();
+    languages = {};
+    variants = {};
+    scheduled = [];
+    nextTake = null;
+    history.clear();
+    switches.clear();
     pending = false;
     request = id;
-    cues = events;
+    cues = events.map(cue => ({ ...cue, chosen: null }));
     $('audioButton').disabled = id == null;
     status.textContent = cues.length ? '' : 'No timed events for this path.';
     render();
@@ -185,12 +338,39 @@ export function createAttackAudio($, post, seek, pause) {
         list.children[i].classList.toggle('current', cues[i].time <= time && time < cues[i].time + .35);
     }
     if (!sync.checked || !running || document.hidden) return;
-    if (previous != null && time < previous) stop();
+    if (previous != null && time < previous) {
+      stop();
+      previous = -1;
+      if (cues[0]?.sources) take();
+    }
     playing = true;
-    for (const cue of crossingCues(cues, previous, time)) play(cue.sources[0], speed, time - cue.time);
+    for (const event of scheduled) {
+      if (event.time > time) break;
+      if (previous == null ? event.time < time : event.time <= previous) continue;
+      if (event.target != null) stopTarget(event, speed, time - event.time);
+      else play(event.id, speed, time - event.time, event);
+    }
     previous = time;
   }
 
+  voice.onchange = () => {
+    if (voice.value === preference) return;
+    pause();
+    // Keep the current take, switch state and already decoded shared effects.
+    stop();
+    const changed = id => requestedLanguage(id) !== requestedLanguage(id, voice.value);
+    for (const [id, buffer] of clips) {
+      if (!changed(id)) continue;
+      if (buffer) used -= buffer.length * buffer.numberOfChannels * 4;
+      clips.delete(id);
+    }
+    if (loading != null && changed(loading)) loading = null;
+    queue.length = 0;
+    preference = voice.value;
+    render();
+    prepare();
+  };
+  $('newTake').onclick = () => { pause(); take(); };
   sync.onchange = () => {
     stop();
     queue.length = 0;
@@ -201,7 +381,7 @@ export function createAttackAudio($, post, seek, pause) {
     if (gain) gain.gain.value = Number(event.target.value) / 100;
   };
   document.addEventListener('visibilitychange', () => { if (document.hidden) stop(); });
-  return { receive, show, reset, update, stop, start(time) { previous = time === 0 ? -1 : time; },
-    speed(value) { if (playing) for (const node of active) node.playbackRate.value = value; }
+  return { receive, show, reset, update, stop, start(time) { previous = time - 1e-7; },
+    speed(value) { if (playing) for (const [node, { pitch }] of active) node.playbackRate.value = value * pitch; }
   };
 }

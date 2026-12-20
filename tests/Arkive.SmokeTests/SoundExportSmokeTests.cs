@@ -12,11 +12,32 @@ internal static class SoundExportSmokeTests
 
     internal static IReadOnlyList<SmokeTestCase> Cases { get; } =
     [
+        new("plans complete attack sound trees and respects play timing and missing branches", TestAttackSoundRules),
         new("describes a sound bank's random, switch, layer and music rules as a sound set's JSON", TestBankLogicJson),
         new("leaves out music clips and s_bgm_ sets, voice and languages as a sound export is told", TestSoundExcludeFilter),
         new("reads a .wem file's format, loop and labelled cue points", TestWemInfo),
         new("finds a scrambled video's key from the file alone and writes the plain Bink video", TestVideoKeyRoundTrip),
     ];
+
+    private static void TestAttackSoundRules()
+    {
+        var bank = SoundBankLogic.Parse(Bank());
+        var id = SoundCatalog.WwiseId("play_random");
+        var rules = SoundCatalog.MakeRules(bank, id, [EffectSourceA, EffectSourceB]);
+        Assert(rules != null && rules.Nodes.ContainsKey(700) && rules.Nodes[RandomId].Pick?.UsesWeights == true &&
+            rules.Nodes[102].Properties?.VolumeDb == -3 && rules.Actions.Single().Timing == new SoundActionTiming(125, 50, 70),
+            "a complete random event lost its properties or parent");
+        Assert(SoundCatalog.MakeRules(bank, id, [EffectSourceA]) == null &&
+            SoundCatalog.MakeRules(bank, id, [EffectSourceA, EffectSourceB, SwitchSource]) == null, "accepted incomplete sources");
+        var layer = SoundCatalog.WwiseId("play_layer");
+        Assert(SoundCatalog.MakeRules(bank, layer, [SwitchSource]) == null, "ignored a runtime blend");
+        bank.Nodes[LayerId].Layers = [];
+        Assert(SoundCatalog.MakeRules(bank, layer, [SwitchSource])?.Nodes[SwitchId].Switch?.DefaultSwitchId == 0xBBB,
+            "plain layer lost its nested switch");
+        bank.Nodes[LayerId].Children = [LayerId];
+        Assert(SoundCatalog.MakeRules(bank, layer, [SwitchSource]) == null, "accepted a cycle");
+        Assert(SoundActionTiming.Read(0x0403, new byte[8]) == null, "accepted truncated play settings");
+    }
 
     private static void TestBankLogicJson()
     {
@@ -231,7 +252,8 @@ internal static class SoundExportSmokeTests
         };
         foreach (var (name, target, action) in new[] { ("play_random", RandomId, 901u), ("play_layer", LayerId, 902u), ("play_music", SegmentId, 903u) })
         {
-            objects.Add(Object(3, action, [.. U16(0x0403), .. U32(target), 0]));
+            objects.Add(Object(3, action, [.. U16(0x0403), .. U32(target), 0, 3, 0x0f, 0x10, 0x11,
+                .. U32(125), .. U32(50), .. BitConverter.GetBytes(70f), 0, 4, .. U32(1)]));
             objects.Add(Object(4, SoundCatalog.WwiseId(name), [1, .. U32(action)]));
         }
         byte[] hirc = [.. U32((uint)objects.Count), .. objects.SelectMany(item => item)];

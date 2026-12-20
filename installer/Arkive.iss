@@ -79,9 +79,13 @@ Root: HKCU; Subkey: "Software\Classes\.arkive\OpenWithProgids"; ValueName: "Arki
 [Run]
 Filename: "{app}\Arkive.App.exe"; Description: "Launch Arkive"; Flags: nowait postinstall skipifsilent
 
+[UninstallDelete]
+Type: files; Name: "{app}\arkive-previous-version.txt"
+
 [Code]
 var
   ArkiveFolderChecked, ArkiveFolder: Boolean;
+  PreviousVersion: String;
 
 // True only for a folder an Arkive installer filled: both its program and its installation marker are there.
 // Decided once, before the first old file goes (the marker itself is among the files removed).
@@ -91,9 +95,25 @@ begin
   begin
     ArkiveFolder := FileExists(ExpandConstant('{app}\Arkive.App.exe')) and
                     FileExists(ExpandConstant('{app}\arkive-installation.json'));
+    if ArkiveFolder then
+      GetVersionNumbersString(ExpandConstant('{app}\Arkive.App.exe'), PreviousVersion);
     ArkiveFolderChecked := True;
   end;
   Result := ArkiveFolder;
+end;
+
+// Read the old executable before InstallDelete. The pre-0.9.8 updater also
+// runs this installer, so both manual installs and automatic restarts work.
+procedure CurStepChanged(CurStep: TSetupStep);
+begin
+  if CurStep = ssInstall then
+    IsArkiveFolder();
+  if CurStep = ssPostInstall then
+  begin
+    if PreviousVersion = '' then PreviousVersion := '{#AppVersion}';
+    if not SaveStringToFile(ExpandConstant('{app}\arkive-previous-version.txt'), AnsiString(PreviousVersion), False) then
+      Log('Could not save the previous Arkive version for release notes.');
+  end;
 end;
 
 function InitializeSetup(): Boolean;

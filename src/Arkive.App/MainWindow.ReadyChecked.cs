@@ -91,9 +91,15 @@ public partial class MainWindow
         if (previousGroup.Count > 1 && selected is not null && previousGroup.Contains(selected.Entry.ModId))
             foreach (var row in shown.Where(row => row != selected && previousGroup.Contains(row.Entry.ModId)))
                 ModLibraryGrid.SelectedItems.Add(row);
-        if (selected is not null) ModLibraryGrid.ScrollIntoView(selected);
+        if (selected is not null && !_savingSelection) ModLibraryGrid.ScrollIntoView(selected);
+        RefreshModGallery();
         ApplySelectedModLibraryRow();
+        ShowModSummary(rows, outsideCount, issueCount, unlisted, outsideUnverified);
+        return rows;
+    }
 
+    private void ShowModSummary(ModLibraryRow[] rows, int outsideCount, int issueCount, int unlisted, bool outsideUnverified)
+    {
         var enabled = rows.Count(row => row.Enabled);
         var inGame = rows.Count(row => row.Status.InGame);
         var ties = rows.Count(row => row.Status.TiedCount > 0);
@@ -118,7 +124,6 @@ public partial class MainWindow
             : $"{rows.Length:N0} {(rows.Length == 1 ? "mod" : "mods")}, {enabled:N0} enabled, {inGame:N0} fully in game. " +
               (outsideCount > 0 ? "Check game files before applying. " : string.Empty) +
               (issueCount > 0 ? $"{issueCount:N0} mod file(s) could not be loaded or updated (see Diagnostics)." : string.Empty);
-        return rows;
     }
 
     /// <summary>What the Mods list shows now, as ModListSignature gives it; null before it first shows.</summary>

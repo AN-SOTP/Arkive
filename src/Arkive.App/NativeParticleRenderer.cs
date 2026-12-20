@@ -626,7 +626,9 @@ public sealed partial class NativeParticleRenderer : IDisposable
                 }
                 var pixelConstants = g.Constants.Length > 0 ? Buffer(g.Constants, BindFlags.ConstantBuffer, 2) : null;
                 if (pixelConstants != null) context.PSSetConstantBuffer(0, pixelConstants);
-                var vb = streamed ? ParticleBuffer(g, transform, inputs, worldSpace ? eye : Vector3.Zero, (int)total) :
+                var vb = streamed ? ParticleBuffer(g, transform, inputs, worldSpace ? eye : Vector3.Zero, (int)total,
+                    !distortion && scene && shader.Samplers.Values.Contains(ParticleShaderPlanner.SceneColour),
+                    !distortion && material.BlendMode.Equals("blend_additive", StringComparison.OrdinalIgnoreCase)) :
                     geometry?.Vertices ?? Buffer(data, BindFlags.VertexBuffer);
                 context.IASetVertexBuffer(0, vb, (uint)inputs.Length * 16);
                 if (geometry?.Indices is { } ib) context.IASetIndexBuffer(ib, Format.R32_UInt, 0);
@@ -753,7 +755,7 @@ public sealed partial class NativeParticleRenderer : IDisposable
         }
 
         private ID3D11Buffer ParticleBuffer(NativeParticleGroup group, Matrix4x4 transform, DxbcStageParameter[] inputs,
-            Vector3 eye, int vertexCount)
+            Vector3 eye, int vertexCount, bool sceneColour, bool additive)
         {
             int length = checked(vertexCount * inputs.Length * 16);
             var buffer = DynamicBuffer((uint)length, BindFlags.VertexBuffer, 0, out _);
@@ -762,7 +764,7 @@ public sealed partial class NativeParticleRenderer : IDisposable
             {
                 var vertices = MemoryMarshal.Cast<byte, Vector4>(mapped.AsSpan(length));
                 if (group.Ribbon) group.WriteRibbon(transform, inputs, vertices);
-                else group.WriteSprites(transform, inputs, eye, vertices);
+                else group.WriteSprites(transform, inputs, eye, vertices, sceneColour, additive);
             }
             finally { context.Unmap(buffer, 0); }
             return buffer;

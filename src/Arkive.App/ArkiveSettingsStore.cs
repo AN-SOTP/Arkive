@@ -58,6 +58,7 @@ internal sealed record ArkiveSettings
     public string BannerArtwork { get; init; } = BannerArtworkManager.RandomPreference;
 
     public bool CompactDensity { get; init; }
+    public bool ModGalleryView { get; init; }
 
     public bool ShowValidationPane { get; init; }
 

@@ -83,6 +83,20 @@ internal static class DialogChecks
             };
             settings.Show();
             CaptureDialog(settings, "settings");
+            Check(settings.ReleaseNotesButton.IsVisible && !string.IsNullOrWhiteSpace(ReleaseNotes.Content),
+                "No release notes for this build.");
+            Inspect(() => { Click(settings.ReleaseNotesButton); return true; }, dialog =>
+            {
+                CaptureDialog(dialog, "release-notes", artwork: true);
+                Check(dialog.Title.Contains(ReleaseNotes.VersionText) && dialog.Body.Children.Count > 0 &&
+                    dialog.Footer.IsVisible && !Descendants<TextBlock>(dialog).Any(t => t.Text.Contains("**")),
+                    "The release text, version or footer was not displayed correctly.");
+                dialog.MaxHeight = 380;
+                dialog.UpdateLayout();
+                Check(dialog.Scroller.ScrollableHeight > 0 && dialog.Footer.IsVisible, "Long notes hid the close action.");
+                Click(dialog.Actions.Children.OfType<Button>().Single(b => b.IsDefault));
+            }, settings);
+            Console.WriteLine("PASS: Settings reopens this version's offline release notes with themed header and fixed actions");
             settings.Close();
             var pack = new ModPackWindow(false, "Outfits", [new("one", "Moonlight outfit", "Enabled", true)])
             {

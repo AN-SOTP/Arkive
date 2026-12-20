@@ -1,5 +1,6 @@
 using System.Numerics;
 using Arkive.Core.BossAttacks;
+using Arkive.Core.Discovery;
 using Arkive.Core.Mods;
 using Arkive.Core.Skills;
 
@@ -10,11 +11,15 @@ internal static class BossAttackSmokeTests
 {
     public static IReadOnlyList<SmokeTestCase> Cases { get; } =
     [
+        new("boss arenas prefer the legacy Gate 5 fight over the intro and raid spawns over practice", TestArenaOrder),
         new("boss arena placements validate the zone, actor names, coordinates and NPC count", TestArena),
+        new("Final Day assembles one intact platform from the two fractured floor sets", TestFinalDay),
         new("boss arena platform sections require all four distinct rotations at one origin", TestPlatform),
         new("boss arena alternates preserve spawn offsets and require matching geometry in different lighting", TestAlternates),
         new("boss attacks read a monster action's hits, ground warnings and conditional stage moves", TestAttack),
-        new("boss attacks continue held casts via stage links without overriding timed moves", TestStageLinks),
+        new("boss attacks only launch explosions enabled for a damage check outcome", TestEnabledEffects),
+        new("timed moves use the stage's recorded destination, including backward jumps", TestStageLinks),
+        new("boss attack status and area tests include a bounded no-match branch", TestBranchFallback),
         new("boss attack variants keep their own branch targets and Just Guard warnings", TestVariants),
         new("boss attack Nightmare warnings preserve modes and only copy matching casts", TestNightmareWarnings),
         new("boss attack difficulty evidence separates names, changes and unknown modes", TestDifficulties),
@@ -23,6 +28,36 @@ internal static class BossAttackSmokeTests
         new("boss attack titles put the developers' Korean names into English", TestTitles),
         new("a monster's look gives each socketed part its socket and its own animations", TestLookParts),
     ];
+
+    private static void TestFinalDay()
+    {
+        const string prefix = "bg_rad_kazeroth_n.bg_rad_kazeroth_floor";
+        var transform = Matrix4x4.CreateScale(1, 2, 1) * Matrix4x4.CreateRotationY(.7f);
+        var pieces = new List<(string, int, Matrix4x4)>();
+        foreach (var (family, count) in new[] { (20, 26), (21, 10) })
+        {
+            pieces.Add(($"{prefix}{family}_sm", 7, transform));
+            for (var i = 0; i < count; i++) pieces.Add(($"{prefix}{family}{(char)('a' + i)}_sm", 7, transform));
+        }
+        pieces.Insert(0, (prefix + "21b_sm", 9, transform));
+        Assert(BossArenas.FinalDayFloor(pieces).SequenceEqual(Enumerable.Range(1, 38)), "picked mismatched floor");
+        pieces[^1] = (pieces[^1].Item1, 7, transform * Matrix4x4.CreateTranslation(0, 3, 0));
+        Assert(BossArenas.FinalDayFloor(pieces).Length == 0, "assembled an incomplete platform");
+    }
+
+    private static void TestArenaOrder()
+    {
+        static ZoneMap Map(long zone) => new($"map{zone}", [new GameZone(zone, "map", [])], []);
+        BossPlacement[] placements = [new(37091, 480815, Vector3.Zero), new(37094, 480813, Vector3.One)];
+        var choices = BossArenas.RankLocations([Map(37091), Map(37094)], placements.ToLookup(p => p.ZoneId),
+            new HashSet<long> { 37094 });
+        Assert(choices.Length == 2 && choices[0].spawn == placements[1] &&
+            BossArenas.LocationName(choices[0].map, choices[0].spawn).Contains("Gate 5"), "intro before fight");
+        placements = [new(37804, 480545, Vector3.Zero), new(37124, 480550, Vector3.One)];
+        choices = BossArenas.RankLocations([Map(37804), Map(37124)], placements.ToLookup(p => p.ZoneId),
+            new HashSet<long>());
+        Assert(choices[0].spawn == placements[1], "practice before raid");
+    }
 
     private static void TestAlternates()
     {
@@ -33,6 +68,11 @@ internal static class BossAttackSmokeTests
             new([200, 1, 400], 97, 14, 0), new([300, 1, 300], 97, 15, 1),
             new([400, 1, 200], 99, 14, 1), new([2, 1, 4], 97, 14, 2)
         ];
+        var ids = new HashSet<long> { 486101 };
+        BossPlacement[] phases = [new(37543, 486101, Vector3.One), new(37543, 486121, Vector3.Zero),
+            new(37543, 486122, Vector3.UnitX), new(37543, 486123, Vector3.UnitZ), new(37544, 486123, Vector3.UnitY)];
+        Assert(BossArenas.EncounterPlacements(ids, phases).SequenceEqual(phases[1..4]), "Abyss Lord phase markers");
+        Assert(BossArenas.EncounterPlacements(ids, phases[..3]).Single() == phases[0], "missing marker lost the recorded spawn");
         var choices = BossArenas.AlternatePlatforms(spawn, arenas);
         Assert(choices.Length == 1 && choices[0] == (spawn with { Origin = new Vector3(503, 2, 598) }), "incorrect alternate");
         Assert(BossArenas.AlternatePlatforms(spawn with { Origin = new Vector3(0, 4, 0) }, arenas).Length == 0, "unrelated floor");
@@ -141,7 +181,7 @@ internal static class BossAttackSmokeTests
         public Writer Floats(params float[] values) { foreach (var value in values) _writer.Write(value); return this; }
 
         // A notify's 40-byte header: its start at 16 and its length at 24.
-        public Writer Notify(string kind, float start, float length) => Text("CEFActionNotify_" + kind).Zeros(16).Floats(start, 0, length).Zeros(12);
+        public Writer Notify(string kind, float start, float length) => Text("CEFActionNotify_" + kind).Zeros(12).Ints(1).Floats(start, 0, length).Zeros(12);
 
         // A combat notify's name, 44 bytes after its class, and its values after a 100.
         public Writer Combat(string kind, float start, float length, params int[] values) =>
@@ -180,6 +220,9 @@ internal static class BossAttackSmokeTests
         Assert(entries[1].Difficulties is [{ Mode: "Hell", Evidence: "exclusive" }] &&
             entries[2].Difficulties is [{ Mode: "Hard", Evidence: "label" }, { Mode: "Normal", Evidence: "label" }] &&
             entries[3].Difficulties.Count == 0, "classified a warning or an unrelated word");
+        Assert(BossAttackTitles.Read("스킬38_차원 가르기_호겁").Title.Contains("dimensional cleave") &&
+            BossAttackTitles.Read("스킬40번_서리 바람 후 폭발_호겁").Title.Contains("frost wind then explosion"),
+            "translated a compound attack in the wrong order");
         var unknown = new BossDifficultyIndex(rules, [(10, "Hell"), (10, "Nightmare")]);
         var exclusive = index.Catalogue(boss, [attack with { Id = 16, Name = "하드_전용" },
             attack with { Id = 17, Name = "익스트림_하드_전용" }, attack with { Id = 18, Name = "익스트림 노말 난이도" }]);
@@ -187,9 +230,57 @@ internal static class BossAttackSmokeTests
             exclusive[1].Difficulties is [{ Mode: "Extreme Hard", Evidence: "exclusive" }] &&
             exclusive[2].Difficulties is [{ Mode: "Extreme Normal", Evidence: "label" }], "split a compound difficulty name");
         Assert(unknown.Catalogue(boss, [attack]).Single().Difficulties.Count == 2, "assumed a reused mode number");
+        foreach (var (file, id, name) in new (string, int, string)[]
+        {
+            ("MN_KZAY_00", 4299912, "40_에기르_기원참 던지기(호겁 분신용)"),
+            ("MN_KZAY_00", 4299908, "46_에기르_가드 내려치기_대기"),
+            ("MN_CUAS_03", 4275244, "스킬16_환영과 프로켈_그로기_호겁"),
+            ("MN_CUAS_05", 4275361, "스킬4_그로기_스킬38번 전용"),
+            ("MN_KZAN_00", 4285596, "스킬 61번_강력한 좌우측 내려치기_3지파"),
+            ("MN_CNCT_00", 4301347, "카제로스_12번_가짜카운터_호겁"),
+            ("MN_CNCU_00", 4300086, "50_카제로스 최종_관통찌르기")
+        })
+        {
+            var pattern = attack with { Id = id, Name = name };
+            Assert(index.Catalogue(boss with { ActionFile = file }, [pattern]).Single().Difficulties
+                .Any(d => d is { Mode: "Extreme", Evidence: "candidate" }), $"missing Extreme candidate {file} {id}");
+            Assert(index.Catalogue(boss with { ActionFile = "MN_CNCS_00" }, [pattern]).Single().Difficulties
+                .All(d => d.Mode != "Extreme"), "Gate 1 included in a Gate 2 event");
+        }
+        var centre = attack with { Id = 4299910, Name = "16_에기르_승룡봉_중앙 돌진용" };
+        Assert(index.Catalogue(boss with { ActionFile = "MN_KZAY_00" }, [centre]).Single().Difficulties.Count == 0,
+            "treated the shared centre charge as an Extreme addition");
+        var overlap = new BossDifficultyIndex([new(10, 0, 1, 5, 2, hit.Id, 401), new(10, 12, 2, 5, 2, 0, 0)], []);
+        Assert(overlap.Catalogue(boss, [attack]).Single().Difficulties is [{ Evidence: "rule" }],
+            "a shared effect obscured a direct skill rule");
         var shadow = new BossDifficultyIndex([new(10, 0, 1, 0, 0, hit.Id, 99), new(10, 0, 1, 1, 0, hit.Id, 77)], [(10, "Nightmare")]);
         Assert(shadow.Catalogue(boss, [attack]).Single().Difficulties.Any(d => d is { Mode: "Nightmare", Evidence: "candidate" }),
             "missed a possible base effect");
+    }
+
+    private static void TestEnabledEffects()
+    {
+        int[] ids = [430003407, 430003451, 430003452, 430003453];
+        for (var mask = 0; mask < 8; mask++)
+        {
+            var writer = new Writer().Text("CEFActionObject").Ints(0, 4300084).Wide("Fusion").Zeros(20)
+                .Ints(1, 1, 1).Text("CEFActionStage").Zeros(48).Text("Main").Floats(2, 1).Zeros(28).Ints(-1)
+                .Zeros(12).Ints(5).Notify("Anim", 0, 2).Text("Anim").Zeros(8).Text("Cast").Zeros(24);
+            var expected = new List<long>();
+            for (var i = 0; i < ids.Length; i++)
+            {
+                var enabled = i == 0 || (mask & (1 << (i - 1))) != 0;
+                if (enabled) expected.Add(ids[i]);
+                writer.Text("CEFActionNotify_Effect").Zeros(12).Ints(enabled ? 1 : 0).Floats(0, 0, .1f)
+                    .Ints(0, 1, 0, 0).Text("notify").Ints(100, 1, 1, ids[i]).Zeros(8);
+            }
+            var actions = SkillActionReader.Read(writer.Bytes);
+            Assert(actions.Single().Notifies.Count() == 5, "lost the source notify order");
+            Assert(BossAttackReader.References(actions).Hits.SetEquals(expected), "loaded a disabled effect");
+            var attack = BossAttackReader.Read(actions, id => Hits[430630314] with { Id = id }, _ => null, _ => null).Single();
+            Assert(attack.Stages.Single().Events.Where(e => e.Kind == "projectile").Select(e => e.Hit!.Id).SequenceEqual(expected),
+                $"wrong fusion explosions for failure mask {mask}");
+        }
     }
 
     private static void TestNightmareWarnings()
@@ -253,18 +344,48 @@ internal static class BossAttackSmokeTests
 
         Stage("Att_Battle_4_01", 1.2f, 2);
         writer.Combat("MonsterMoveNextStage", 1.1f, 0);
-        Stage("Att_Battle_4_02", 1.5f, 2);
+        Stage("Att_Battle_4_02", 1.5f, -1);
         writer.Combat("Effect", .1f, .2f, 1, 1, 430630314);
-        Stage("Att_Battle_4_03", 3.4f, -1);
+        Stage("Att_Battle_4_03", 3.4f, 1);
+        writer.Combat("MonsterMoveNextStage", 3f, 0);
         Stage("alternate", 1, 99);
         Stage("loop", 1, 0);
         var attack = BossAttackReader.Read(SkillActionReader.Read(writer.Bytes), id => Hits.GetValueOrDefault(id),
             _ => null, _ => null).Single();
         var stages = attack.Stages;
-        Assert(stages[0] is { End: 1.1f, Exit.Stages: [1] } && stages[0].Events.Count == 1, "overrode a timed move");
-        Assert(stages[1] is { End: 1.5f, Exit.Stages: [2] } && stages[1].Events[0] is { Kind: "projectile", Start: .1f },
+        Assert(stages[0] is { End: 1.1f, Exit.Stages: [2] } && stages[0].Events.Count == 1, "lost the windup or its start time");
+        Assert(stages[2] is { End: 3f, Exit.Stages: [1] } &&
+            stages[1].Exit is null && stages[1].Events[0] is { Kind: "projectile", Start: .1f },
             "lost the release motion or changed the launch time");
-        Assert(stages.Skip(2).All(stage => stage.Exit is null), "continued into an alternate, invalid stage or loop");
+        Assert(stages.Skip(3).All(stage => stage.Exit is null), "continued into an alternate, invalid stage or loop");
+    }
+
+    private static void TestBranchFallback()
+    {
+        var w = new Writer().Text("CEFActionObject").Ints(0, 4300084).Wide("branch").Zeros(20).Ints(2, 1, 1);
+        void Stage(int target) => w.Text("CEFActionStage").Zeros(48).Ints(0).Floats(2, 1).Zeros(28).Ints(target).Zeros(16)
+            .Notify("Anim", 0, 2).Text("Anim").Zeros(8).Text("Cast").Zeros(24);
+        Stage(1);
+        w.Combat("MonsterMoveNextStage", 1f, 0);
+        w.Ints(1, 5, 5);
+        Stage(-1);
+        w.Combat("MonsterMoveNextStageConditionMultipleStatusEffect", .5f, 0,
+            2, 0, 430004854, 1, 0, 100, 1, 0, 430004855, 1, 0, 100, 2, 3);
+        Stage(-1);
+        w.Combat("MonsterMoveNextStageConditionMultipleCheckArea", .5f, 0,
+            1, 0, 1, 0, 20, 60, 0, 1500, 0, 0, 0, 0, 0, 2, 4);
+        Stage(-1);
+        w.Combat("MonsterMoveNextStageConditionMultipleStatusEffect", .5f, 0, 1, 0, 430004856, 1, 0, 100, 4, 99);
+        Stage(1);
+        w.Combat("MonsterMoveNextStage", .75f, 0);
+        Stage(-1);
+        var stages = BossAttackReader.Read(SkillActionReader.Read(w.Bytes), _ => null, _ => null, _ => null).Single().Stages;
+        Assert(stages[0].Exit?.Stages is [] && stages[3].Exit is { Stages: [5], HasFallback: false },
+            "a malformed destination crossed a variant or discarded valid choices");
+        Assert(stages[1].Exit is { Stages: [2, 3, 4], HasFallback: true } &&
+            stages[2].Exit is { Stages: [3, 5], HasFallback: true }, "lost the no-match branch");
+        Assert(stages[4] is { Duration: 2f, End: .75f, Exit.Stages: [2] },
+            "unnamed stage lost its variant-local destination");
     }
 
     private static void TestAttack()

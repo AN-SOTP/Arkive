@@ -31,6 +31,7 @@ public partial class MainWindow : Window
     private void RevealMod(ModLibraryRow row)
     {
         if (ShowsInModSearch(row)) return;
+        ClearModFilters();
         SetModFilter("All mods");
         if (!ShowsInModSearch(row)) ModLibrarySearchTextBox.Clear();
     }
@@ -49,15 +50,13 @@ public partial class MainWindow : Window
             _ => true
         }) && MatchesMod(row, _modQuery);
 
-    private static bool MatchesMod(ModLibraryRow row, AssetQuery query) =>
-        ArkiveModSearch.Matches(query, row.Entry.Manifest, row.Group?.Pack, row.FileName);
-
     private void ModSort_SelectionChanged(object sender, SelectionChangedEventArgs e)
     {
         if (sender is not ComboBox { SelectedIndex: >= 0 } || ModLibraryGrid?.ItemsSource is not ListCollectionView view) return;
         if (view.IsEditingItem && !ModLibraryGrid.CommitEdit(DataGridEditingUnit.Row, true)) return;
         foreach (var column in ModLibraryGrid.Columns) column.SortDirection = null;
         ApplyModOrder(view);
+        RefreshModGallery();
         if (ModLibraryGrid.SelectedItem is { } selected) ModLibraryGrid.ScrollIntoView(selected);
     }
 
@@ -97,6 +96,7 @@ public partial class MainWindow : Window
 
     private void ShowAllModChanges_Click(object sender, RoutedEventArgs e)
     {
+        ClearModFilters();
         ModLibrarySearchTextBox.Clear();
         SetModFilter("All mods");
     }
@@ -108,6 +108,7 @@ public partial class MainWindow : Window
         if (view.IsEditingItem) return;
         view.Refresh();
         if (ModLibraryGrid.SelectedItem is null && view.Count > 0) ModLibraryGrid.SelectedItem = view.GetItemAt(0);
+        RefreshModGallery();
         ShowModSearchCount(view.Count);
     }
 
@@ -124,7 +125,8 @@ public partial class MainWindow : Window
         ModHiddenChangesButton.Content = $"{hidden:N0} hidden {(hidden == 1 ? "mod has" : "mods have")} pending changes.";
         UpdateSelectionSummary();
         ModLibraryApplyButton.Content = hidden > 0 ? "Apply all changes" : "Apply changes";
-        ModLibrarySearchCountText.Text = query.Length == 0
+        var label = ModFilterLabel;
+        ModLibrarySearchCountText.Text = label.Length > 0 ? $"{label}  ·  {shown:N0} of {_modLibraryRows.Length:N0} mods" : query.Length == 0
             ? string.Empty
             : shown == 0
                 ? string.Format("No mods match “{0}”.", query)

@@ -478,6 +478,25 @@ internal static class ViewerSmokeTests
                shaders["mesh"] == string.Concat(Enumerable.Repeat("03", 16)), "a shader crossed a factory boundary");
         Assert(ShaderCacheIndex.ReadFactoryShaders(data.AsSpan(0, data.Length - 1), 42, names) is null,
             "truncated factory list was accepted");
+        // Put the material name just after the scan boundary, with its factory header before it.
+        using var chunked = new MemoryStream(new byte[1400]);
+        const int nameAt = 514;
+        chunked.Position = nameAt - 16 - data.Length;
+        chunked.Write(data);
+        chunked.Position = 0;
+        var buffer = new byte[1280];
+        int visited = 0;
+        foreach (var (offset, begin, limit, length) in ShaderCacheIndex.MapWindows(chunked, chunked.Length, buffer, 512, default))
+        {
+            Assert(offset + begin == visited, "A window skipped or repeated shader offsets.");
+            visited = (int)offset + limit;
+            int at = nameAt - (int)offset;
+            if (at < begin || at >= limit) continue;
+            var table = ShaderCacheIndex.ReadFactoryShaders(buffer.AsSpan(0, at - 16), 43, names);
+            Assert(table?["sprite"] == string.Concat(Enumerable.Repeat("02", 16)) && length > at + 48,
+                "Lost the vertex factory table that precedes a material name across a scan boundary.");
+        }
+        Assert(visited == chunked.Length - 5, "Did not scan to the end of the shader cache.");
         BitConverter.GetBytes(int.MaxValue).CopyTo(data, 20);
         Assert(ShaderCacheIndex.ReadFactoryShaders(data, 42, names) is null, "invalid shader count was accepted");
     }

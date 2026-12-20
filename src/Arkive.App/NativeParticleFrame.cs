@@ -198,13 +198,21 @@ public sealed record NativeParticleGroup(string Material, string Factory, float[
     }
 
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-    internal void WriteSprites(Matrix4x4 transform, DxbcStageParameter[] inputs, Vector3 eye, Span<Vector4> vertices)
+    internal void WriteSprites(Matrix4x4 transform, DxbcStageParameter[] inputs, Vector3 eye, Span<Vector4> vertices, bool sceneColour = false, bool additive = false)
     {
         var unit = new Vector3(transform.M11, transform.M12, transform.M13).Length();
         ReadOnlySpan<int> corners = [0, 1, 2, 0, 2, 3];
         var at = 0;
         for (var i = 0; i < Count * Stride; i += Stride)
         {
+            // Some screen-copy shaders derive opacity entirely from UVs. A faded sprite must
+            // not stamp the unlit background over earlier particles. Keep the other quads in order.
+            if (sceneColour && Instances[i + 7] <= 0)
+            {
+                vertices.Slice(at, 6 * inputs.Length).Clear();
+                at += 6 * inputs.Length;
+                continue;
+            }
             var center = Vector3.Transform(Point(Instances, i), transform);
             var size = Row(Instances, i + 12);
             var toEye = eye - center;
@@ -214,6 +222,10 @@ public sealed record NativeParticleGroup(string Material, string Factory, float[
             if (velocity.LengthSquared() < 1e-9f) velocity = Vector3.UnitY;
             // The factory rotates the UV corner (Y down); the simulation rotates the plane (Y up).
             var rotation = -Instances[i + 3];
+            // Signed tints (e.g. the Archdemon's cast ring) subtract a black plane from a
+            // floating-point target. Additive light has a zero floor, but no upper HDR limit.
+            var tint = Row(Instances, i + 4);
+            if (additive) tint = Vector4.Max(tint, new Vector4(0, 0, 0, tint.W));
             foreach (var corner in corners)
             {
                 var x = corner >= 2 ? 1 : 0;
@@ -235,7 +247,7 @@ public sealed record NativeParticleGroup(string Material, string Factory, float[
                         ("TANGENT", _) => new(Math.Abs(size.X) * unit, Math.Abs(size.Y) * unit, 1, 0),
                         ("BLENDWEIGHT", _) => new(rotation, corner, 0, 0),
                         ("TEXCOORD", 0) => new(uv.X, uv.Y, next.X, next.Y),
-                        ("TEXCOORD", 1) => Row(Instances, i + 4),
+                        ("TEXCOORD", 1) => tint,
                         ("TEXCOORD", 2) => new(Blend && UvSizes == null ? size.Z - MathF.Floor(size.Z) : 0, 0, 0, 0),
                         _ => Row(Instances, i + 8)
                     };

@@ -386,7 +386,8 @@ public sealed class ArkiveModApplyService
         IReadOnlyCollection<string>? outsideChangedPackages = null,
         GameDataTarget? installedGameData = null,
         IReadOnlyList<OutfitLookEdit>? installedLooks = null,
-        bool warningsInstalled = false)
+        bool warningsInstalled = false,
+        IReadOnlyDictionary<string, ArkiveModStatus>? previousSelection = null)
     {
         ArgumentNullException.ThrowIfNull(library);
         ArgumentNullException.ThrowIfNull(manifest);
@@ -414,6 +415,9 @@ public sealed class ArkiveModApplyService
         {
             token.ThrowIfCancellationRequested();
             var mod = manifest.Mods[position];
+            // Only the Mods selection path supplies this cache. Reuse verified per-file facts
+            // when both the binding and snapshot entry are identical; always recompute winners.
+            var previous = previousSelection?.GetValueOrDefault(mod.ModId);
             var bindings = new Dictionary<string, ArkiveModAssetBinding>(mod.Bindings.Count, StringComparer.OrdinalIgnoreCase);
             foreach (var item in mod.Bindings)
                 bindings.TryAdd(item.AssetId, item); // BindingFor uses the first match.
@@ -429,7 +433,14 @@ public sealed class ArkiveModApplyService
                     : edit is null ? ArkiveModSetupState.EditMissing : ArkiveModSetupState.Ready;
                 var modified = false;
                 bool? inGame = null;
-                if (edit is not null)
+                if (previous != null && assets.Count < previous.Assets.Count &&
+                    previous.Assets[assets.Count] is var old && ReferenceEquals(asset, old.Asset) &&
+                    ReferenceEquals(edit, old.Edit) && ReferenceEquals(binding, old.Binding))
+                {
+                    modified = old.ModifiedLocally;
+                    inGame = old.InGame;
+                }
+                else if (edit is not null)
                 {
                     var (portable, built) = await ArkiveModAuthoringService.StatusHashesAsync(
                         edit, activeRevisionsByPhysicalName is not null, token).ConfigureAwait(false);

@@ -309,6 +309,7 @@ public sealed class MusicLibrary
             if (links.Length > 0)
             {
                 if (isActivity && sound.Name.Contains("_scene_") &&
+                    sound.Name is not (MusicActivities.SwordScene or MusicActivities.SwordBattle) &&
                     links.Select(r => r.Scene).OfType<string>().Distinct().ToArray() is [var replay] &&
                     !title.Contains(replay, StringComparison.OrdinalIgnoreCase))
                 {
@@ -378,6 +379,7 @@ public sealed class MusicLibrary
             }
             catch (Exception ex) when (ex is IOException or InvalidDataException or UnauthorizedAccessException) { }
         }
+        ActivityPlaylists.BoundReadyLoops(entries, formats);
         if (songs.Count > entries.Count(e => e.SongId.HasValue))
             warning = "Some Jukebox entries have no matching audio in this installation.";
         if (formats.Count != ids.Length) warning += $" {ids.Length - formats.Count} audio headers unavailable.";
@@ -536,6 +538,8 @@ public sealed class MusicLibrary
         var position = RaidMusic.Position(name);
         var phase = Number(Phase.Match(name));
         var kind = name == BrelshazaMusic.Continuation ? "Battle · Scene transition" :
+            name == MusicActivities.SwordIntro ? "Battle intro" :
+            name == MusicActivities.SwordBattle ? "Battle · Scene transition" :
             name.Contains("skip") ? "Skip" : name.Contains("scene") ? "Cutscene" :
             name.Contains("_monsterskill_") ? "Mechanic" :
             name.Contains("_weatherchange_") ? "Weather" :

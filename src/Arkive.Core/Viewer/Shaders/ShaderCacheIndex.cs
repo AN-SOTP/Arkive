@@ -76,7 +76,7 @@ public sealed record ShaderParameterBindings(
 /// </summary>
 public sealed class ShaderCacheIndex
 {
-    public const int CurrentSchemaVersion = 11;
+    public const int CurrentSchemaVersion = 12;
     private const int IndexOffset = 0x11;
     private const int EntrySize = 24;
     private const string BasePassPixelShader = "tbasepasspixelshaderfnolightmappolicyskylight";
@@ -273,25 +273,12 @@ public sealed class ShaderCacheIndex
 
         ReadGroups(stream, cache, basePassName, vertexName, blobOffsets, groups, cancellationToken, distort, distortVertex, directional, lightVertex);
 
-        const int window = 8 << 20;
         const int overlap = 1 << 20;
-        var buffer = new byte[window + overlap];
-        var start = stream.Position;
-        var end = cache.Offset + cache.Size;
-        var previousEnd = start;
-        var carried = 0;
-        var bufferStart = start;
-        while (bufferStart + carried < end)
+        var buffer = new byte[(8 << 20) + overlap];
+        var previousEnd = stream.Position;
+        foreach (var (bufferStart, begin, limit, length) in MapWindows(stream, cache.Offset + cache.Size, buffer, overlap, cancellationToken))
         {
-            cancellationToken.ThrowIfCancellationRequested();
-            stream.Position = bufferStart + carried;
-            // The logical stream may return less than asked (it stops at chunk edges), so fill the window.
-            var wanted = (int)Math.Min(window, end - stream.Position);
-            var read = stream.ReadAtLeast(buffer.AsSpan(carried, wanted), wanted, throwOnEndOfStream: false);
-            if (read <= 0) break;
-            var length = carried + read;
-            var limit = bufferStart + length >= end ? length : length - overlap;
-            for (var i = 0; i < limit - 5; i++)
+            for (var i = begin; i < limit; i++)
             {
                 // A serialized base-pass pixel shader: its type name, GUID and a 20-byte hash (not the type again,
                 // which is how material maps list their shaders).
@@ -351,10 +338,28 @@ public sealed class ShaderCacheIndex
                 previousEnd = absolute + 4 + nameLength;
                 i = listAt;
             }
-            if (bufferStart + length >= end) break;
-            // Keep the last megabyte so names crossing the window edge are still seen.
+        }
+    }
+
+    // A name identifies a map, but the factory table precedes the name and the static
+    // parameters follow it. Keep context on both sides of every scan boundary. Each
+    // possible name offset is examined only once, including the last few bytes of a window.
+    internal static IEnumerable<(long Offset, int Begin, int Limit, int Length)> MapWindows(
+        Stream stream, long end, byte[] buffer, int overlap, CancellationToken cancellationToken)
+    {
+        int carried = 0;
+        while (stream.Position < end)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            long offset = stream.Position - carried;
+            int wanted = (int)Math.Min(buffer.Length - overlap, end - stream.Position);
+            int read = stream.ReadAtLeast(buffer.AsSpan(carried, wanted), wanted, throwOnEndOfStream: false);
+            if (read == 0) yield break;
+            int length = carried + read;
+            bool last = stream.Position >= end || read < wanted;
+            yield return (offset, carried / 2, last ? length - 5 : length - overlap / 2, length);
+            if (last) yield break;
             Buffer.BlockCopy(buffer, length - overlap, buffer, 0, overlap);
-            bufferStart += length - overlap;
             carried = overlap;
         }
     }

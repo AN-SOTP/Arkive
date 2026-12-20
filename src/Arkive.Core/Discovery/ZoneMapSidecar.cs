@@ -116,6 +116,19 @@ public static partial class ZoneMapSidecar
     {
         var archive = FindArchive(packagesRoot) ??
                       throw new FileNotFoundException("The game's leveldata1.lpk was not found beside its Packages folder.");
+        var levels = ReadLevels(archive, null, cancellationToken);
+        var data2 = Path.GetFullPath(Path.Combine(packagesRoot, "..", "..", "data2.lpk"));
+        var names = File.Exists(data2) ? ReadZoneNames(data2, language, cancellationToken) : new Dictionary<long, string>();
+        return levels.Where(pair => names.ContainsKey(pair.Key))
+            .Select(pair => new GameZone(pair.Key, names[pair.Key], pair.Value))
+            .OrderBy(zone => zone.Id)
+            .ToArray();
+    }
+
+    // Retired encounters can retain both a minimap and deployments after their text rows disappear.
+    internal static Dictionary<long, IReadOnlyList<string>> ReadLevels(
+        string archive, IReadOnlySet<long>? filter, CancellationToken cancellationToken)
+    {
         var levels = new Dictionary<long, IReadOnlyList<string>>();
         using (var stream = File.OpenRead(archive))
         {
@@ -123,7 +136,8 @@ public static partial class ZoneMapSidecar
             {
                 cancellationToken.ThrowIfCancellationRequested();
                 var match = MinimapEntry().Match(entry.Path);
-                if (!match.Success) continue;
+                if (!match.Success || !long.TryParse(match.Groups[1].Value, out var zone) ||
+                    filter != null && !filter.Contains(zone)) continue;
                 byte[] data;
                 try
                 {
@@ -134,15 +148,10 @@ public static partial class ZoneMapSidecar
                     continue;
                 }
                 var found = PersistentLevels(data);
-                if (found.Count > 0) levels[long.Parse(match.Groups[1].Value)] = found;
+                if (found.Count > 0) levels[zone] = found;
             }
         }
-        var data2 = Path.GetFullPath(Path.Combine(packagesRoot, "..", "..", "data2.lpk"));
-        var names = File.Exists(data2) ? ReadZoneNames(data2, language, cancellationToken) : new Dictionary<long, string>();
-        return levels.Where(pair => names.ContainsKey(pair.Key))
-            .Select(pair => new GameZone(pair.Key, names[pair.Key], pair.Value))
-            .OrderBy(zone => zone.Id)
-            .ToArray();
+        return levels;
     }
 
     /// <summary>

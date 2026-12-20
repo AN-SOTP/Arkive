@@ -8,7 +8,7 @@ namespace Arkive.App;
 
 public partial class MainWindow : Window
 {
-    private sealed class ModLibraryRow
+    private sealed class ModLibraryRow : INotifyPropertyChanged
     {
         public ModLibraryRow(ArkiveModStatus status, string filePath)
         {
@@ -16,15 +16,36 @@ public partial class MainWindow : Window
             FilePath = filePath;
         }
 
-        public ArkiveModStatus Status { get; }
+        public ArkiveModStatus Status { get; private set; }
+
+        public void Commit(ArkiveModStatus status)
+        {
+            Status = status;
+            _pending = null;
+            _pendingSetting = null;
+            PropertyChanged?.Invoke(this, new(string.Empty));
+        }
 
         public ArkiveModLibraryEntry Entry => Status.Mod;
 
         public string FilePath { get; }
 
-        public bool Enabled => Entry.Enabled;
+        public event PropertyChangedEventHandler? PropertyChanged;
+        private ModSetting? _pendingSetting;
+        public ModSetting Setting => _pendingSetting ?? ModSetting.From(Entry);
+        public void Stage(ModSetting? setting)
+        {
+            _pendingSetting = setting;
+            _pending = null;
+            PropertyChanged?.Invoke(this, new(nameof(Enabled)));
+            PropertyChanged?.Invoke(this, new(nameof(Priority)));
+            PropertyChanged?.Invoke(this, new(nameof(Byline)));
+            PropertyChanged?.Invoke(this, new(nameof(State)));
+        }
 
-        public int Priority => Entry.Priority;
+        public bool Enabled => _pendingSetting?.Enabled ?? Entry.Enabled;
+
+        public int Priority => _pendingSetting?.Priority ?? Entry.Priority;
 
         public string DisplayName => Entry.Manifest.Name;
 
@@ -34,6 +55,22 @@ public partial class MainWindow : Window
 
         /// <summary>The author as typed, empty when there is none (the list shows a dash).</summary>
         public string AuthorText => Entry.Manifest.Author ?? string.Empty;
+
+        public string Byline => string.Join("  ·  ", new[] { Group?.Pack?.Name, AuthorText, $"Priority {Priority}" }
+            .Where(value => !string.IsNullOrWhiteSpace(value)));
+
+        public LibraryPicture? Picture { get; private set; }
+        public System.Windows.Media.Imaging.BitmapSource? Artwork => Picture?.Image;
+        public string? ArtworkSource => Picture?.Source;
+        public bool HasArtwork => Artwork is not null;
+        public bool HasCover => ArtworkSource == "Local cover";
+        public void SetPicture(LibraryPicture? picture)
+        {
+            Picture = picture;
+            PropertyChanged?.Invoke(this, new(nameof(Artwork)));
+            PropertyChanged?.Invoke(this, new(nameof(ArtworkSource)));
+            PropertyChanged?.Invoke(this, new(nameof(HasArtwork)));
+        }
 
         public string AssetSummary
         {
@@ -64,7 +101,7 @@ public partial class MainWindow : Window
         public bool AuthoringPending { get; init; }
         public bool NeedsGameUpdate { get; init; }
 
-        public string State => NeedsGameUpdate ? "Needs game update" :
+        public string State => _pendingSetting is not null ? "Saving…" : NeedsGameUpdate ? "Needs game update" :
             AuthoringPending || Status.ModifiedLocally ? "Unsaved edits" : Status.State;
 
         public bool PartiallyOverriddenPending => Status.OverriddenCount > 0 && State == "Ready to apply";
@@ -72,6 +109,9 @@ public partial class MainWindow : Window
         public string Conflicts => Status.ConflictSummary;
 
         public string FileName => Entry.FileName;
+        private string? _assetNames;
+        public string AssetNames => _assetNames ??= string.Join('\n', Entry.Manifest.Assets.Select(
+            a => $"{a.DisplayName} {a.Target.PackageAlias} {a.Target.ObjectName}"));
 
         public UnifiedPackageAssetKind? PrimaryKind => Entry.Manifest.Assets.FirstOrDefault()?.Kind;
 
@@ -105,6 +145,11 @@ public partial class MainWindow : Window
         public ArkiveModAssetStatus Status { get; }
 
         public string Kind => AssetTypes.For(Status.Asset.Kind).Title;
+        public string FullDetails =>
+            $"{Kind} · {DisplayName}\nObject: {ObjectName}\nSource UPK: {Package}\n" +
+            (Route.Length == 0 ? "" : $"Change: {Route}\n") +
+            $"Priority: {Resolution}\nSetup: {Setup} · Game: {InGame}" +
+            (LocalChanges.Length == 0 ? "" : $"\n{LocalChanges}");
 
         public string DisplayName => Status.Asset.DisplayName;
 
@@ -162,8 +207,15 @@ public partial class MainWindow : Window
     /// A heading in the Mods list. For a pack it shows the pack's switch, name and state; consecutive mods outside packs
     /// share a group with no heading, so the list reads as before.
     /// </summary>
-    private sealed class ModListGroup(ArkiveModPack? pack)
+    private sealed class ModListGroup(ArkiveModPack? pack) : INotifyPropertyChanged
     {
+        public event PropertyChangedEventHandler? PropertyChanged;
+        public void NotifySelection()
+        {
+            PropertyChanged?.Invoke(this, new(nameof(OnState)));
+            PropertyChanged?.Invoke(this, new(nameof(Summary)));
+        }
+
         public ArkiveModPack? Pack { get; } = pack;
 
         public bool IsPack => Pack is not null;
@@ -183,7 +235,16 @@ public partial class MainWindow : Window
         };
 
         /// <summary>Set when a mod of this pack changes the same assets as an enabled mod outside it.</summary>
-        public string Warning { get; set; } = string.Empty;
+        public string Warning
+        {
+            get;
+            set
+            {
+                if (field == value) return;
+                field = value;
+                PropertyChanged?.Invoke(this, new(nameof(Warning)));
+            }
+        } = string.Empty;
 
         public bool IsExpanded { get; set; } = !(pack?.Collapsed ?? false);
     }

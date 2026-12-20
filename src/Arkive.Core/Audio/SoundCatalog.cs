@@ -56,7 +56,11 @@ public sealed record SoundClip(
 /// <summary>A named game sound (a Wwise event) and the clips it can play.</summary>
 public sealed record SoundEvent(string Name, string Set, uint EventId, IReadOnlyList<uint> SourceIds);
 
-public readonly record struct SoundEventSources(IReadOnlyList<uint> Available, int Missing, bool HasPlayTarget);
+public readonly record struct SoundEventSources(IReadOnlyList<uint> Available, int Missing, bool HasPlayTarget)
+{
+    /// <summary>Source references in the event tree with no corresponding catalogued media.</summary>
+    public IReadOnlyList<uint> MissingIds { get; init; } = [];
+}
 
 public sealed record SoundCatalogProgress(int Completed, int Total, string Stage);
 
@@ -64,7 +68,7 @@ public sealed record SoundCatalogProgress(int Completed, int Total, string Stage
 /// Every sound Arkive can show: the named events (from the AkEvent objects in the game's packages), the clips each
 /// one plays (from the sound banks in WwiseAudioPackage), and where each clip's audio is stored.
 /// </summary>
-public sealed class SoundCatalog
+public sealed partial class SoundCatalog
 {
     private readonly Dictionary<uint, SoundClip> _clips;
     private readonly Dictionary<uint, List<uint>> _eventTargets;
@@ -150,7 +154,9 @@ public sealed class SoundCatalog
     /// <summary>The clips an event can play: every sound and music track under its play actions' targets.</summary>
     public IReadOnlyList<uint> SourcesFor(uint eventId) => ResolveSources(eventId).Available;
 
-    public SoundEventSources ResolveSources(uint eventId)
+    public SoundEventSources ResolveSources(uint eventId) => ResolveSources(eventId, null);
+
+    private SoundEventSources ResolveSources(uint eventId, HashSet<uint>? soundNodes)
     {
         if (!_eventTargets.TryGetValue(eventId, out var targets) || targets.Count == 0) return new([], 0, false);
         var sources = new List<uint>();
@@ -166,13 +172,17 @@ public sealed class SoundCatalog
         {
             var node = pending.Pop();
             if (!seen.Add(node)) continue;
-            if (_soundSources.TryGetValue(node, out var source)) AddSource(source);
+            if (_soundSources.TryGetValue(node, out var source))
+            {
+                soundNodes?.Add(node);
+                AddSource(source);
+            }
             if (_trackSources.TryGetValue(node, out var trackSources))
                 foreach (var trackSource in trackSources) AddSource(trackSource);
             if (_children.TryGetValue(node, out var children))
                 foreach (var child in children) pending.Push(child);
         }
-        return new(sources.Distinct().ToArray(), missing?.Count ?? 0, true);
+        return new(sources.Distinct().ToArray(), missing?.Count ?? 0, true) { MissingIds = missing?.Order().ToArray() ?? [] };
     }
 
     /// <summary>The clip's current audio as the game would load it (after any replacement), up to <paramref name="maxBytes"/>.</summary>
@@ -218,6 +228,8 @@ public sealed class SoundCatalog
         var intros = new Dictionary<uint, List<SoundMusicIntro>>();
         var unfitted = new HashSet<uint>();
         var eventTargets = new Dictionary<uint, List<uint>>();
+        var eventBanks = new Dictionary<uint, BankLocation>();
+        var banks = new Dictionary<uint, List<BankLocation>>();
         var children = new Dictionary<uint, List<uint>>();
         var soundSources = new Dictionary<uint, uint>();
         var trackSources = new Dictionary<uint, List<uint>>();
@@ -257,8 +269,11 @@ public sealed class SoundCatalog
                     unsupported++;
                     continue;
                 }
+                var location = new BankLocation(path, entry, bank.BankId, language);
+                Add(banks, bank.BankId, location);
                 foreach (var (eventId, targets) in bank.EventTargets)
                 {
+                    eventBanks.TryAdd(eventId, location);
                     if (!eventTargets.TryGetValue(eventId, out var known)) eventTargets[eventId] = known = [];
                     known.AddRange(targets.Where(target => !known.Contains(target)));
                 }
@@ -320,6 +335,8 @@ public sealed class SoundCatalog
         return new SoundCatalog(
             audioRoot, clips, eventTargets, children, soundSources, trackSources, events, bankCount, unsupported)
         {
+            EventBanks = eventBanks,
+            Banks = banks,
             MusicNames = eventNames.Where(e => e.Set.StartsWith("s_bgm_", StringComparison.OrdinalIgnoreCase) ||
                 e.Set.StartsWith("s_music", StringComparison.OrdinalIgnoreCase) ||
                 e.Name.StartsWith("bgm_", StringComparison.OrdinalIgnoreCase) && MusicActivities.Collection(e.Name.ToLowerInvariant(), e.Set) != null)

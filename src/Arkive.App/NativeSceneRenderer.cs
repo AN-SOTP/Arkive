@@ -180,7 +180,7 @@ public sealed partial class NativeParticleRenderer
                 return light;
             }
             struct MapLight { float4 position, colour, axis, cone; };
-            cbuffer MapLights : register(b3) { float4 lightCount; MapLight lamps[32]; };
+            cbuffer MapLights : register(b3) { float4 lightCount; MapLight lamps[32]; float4 arenaBounce; };
             float3 cubeDirection(float3 d) {
                 d.xz = d.xz*cubeParams.x + float2(-d.z,d.x)*cubeParams.y;
                 return d;
@@ -379,7 +379,7 @@ public sealed partial class NativeParticleRenderer
                     float shadow = (zoneAmbient.w > 0 || character.y > 0) && any(sunColour.rgb) ? visibility(pos,n) : 1;
                     if (zoneAmbient.w > 0) {
                         float2 settings = lerp(platform.zw,float2(sunColour.w,bg.w),shadow);
-                        float3 sky = zoneAmbient.rgb*3.14159 + sunColour.rgb*.12;
+                        float3 sky = zoneAmbient.rgb*3.14159 + sunColour.rgb*.12 + arenaBounce.rgb*arenaBounce.w;
                         float3 indirect = ambient+sky*(.725+.275*n.y);
                         ambient = max(0,lerp(sky*.725,indirect,settings.y))*settings.x;
                     }

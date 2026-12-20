@@ -286,14 +286,20 @@ export class EffectAssets {
         if (geometries.length > 1) entry.sections = geometries;
         entry.waiting.forEach((callback) => callback());
         entry.waiting = [];
-        if (entry.geometry) this.onGeometry?.();
-      }, undefined, () => { entry.waiting = []; });
+        entry.failed = !entry.geometry;
+        this.onGeometry?.();
+      }, undefined, () => {
+        entry.failed = true;
+        entry.waiting.forEach((callback) => callback());
+        entry.waiting = [];
+        this.onGeometry?.();
+      });
     }
     const deliver = () => {
       if (overrideMaterial && entry.sections) entry.combined ??= mergeGeometries(entry.sections);
       done(overrideMaterial && entry.combined ? entry.combined : entry.geometry, entry.sections);
     };
-    if (entry.geometry) deliver();
+    if (entry.geometry || entry.failed) deliver();
     else entry.waiting.push(deliver);
     return true;
   }
@@ -503,6 +509,9 @@ function gameFragment(shader, prelude, blend, mesh = false) {
   ${prelude}
   ${mesh ? meshInputs(shader) : shader.function}
   void main() {
+    #ifdef ARK_COPY_SPRITE
+      if (vColor.a <= 0.0) discard;
+    #endif
     ${shader.inputs.map((input) => gameInput(input, shader.inputs.some((item) => item.semantic === 'COLOR'))).join('\n    ')}
     ark_game_shader();
     vec4 o = uintBitsToFloat(ark_o0);
@@ -1585,8 +1594,14 @@ class Emitter {
       names = this.isTrail ? [`fparticlebeamtrail${dynamic}vertexfactory`, 'fparticlebeamtrailvertexfactory'] : [];
       if (this.offsetCenter) names.push(`fparticle${subUv}offsetcenter${dynamic}vertexfactory`,
         `fparticle${subUv}offsetcentervertexfactory`, `fparticleoffsetcenter${dynamic}vertexfactory`, 'fparticleoffsetcentervertexfactory');
-      names.push(`fparticle${subUv}${dynamic}vertexfactory`, `fparticle${subUv}offsetcenter${dynamic}vertexfactory`,
-        `fparticle${dynamic}vertexfactory`, `fparticleoffsetcenter${dynamic}vertexfactory`, 'fparticlevertexfactory',
+      names.push(`fparticle${subUv}${dynamic}vertexfactory`, `fparticle${subUv}offsetcenter${dynamic}vertexfactory`);
+      // A material can require a dynamic input even when the emitter supplies only its
+      // defaults. Keep both flipbook UVs and the frame blend before trying a plain sprite.
+      if (subUv && !dynamic) {
+        if (this.offsetCenter) names.push('fparticlesubuvoffsetcenterdynamicparametervertexfactory');
+        names.push('fparticlesubuvdynamicparametervertexfactory', 'fparticlesubuvoffsetcenterdynamicparametervertexfactory');
+      }
+      names.push(`fparticle${dynamic}vertexfactory`, `fparticleoffsetcenter${dynamic}vertexfactory`, 'fparticlevertexfactory',
         'fparticledynamicparametervertexfactory', 'fparticlesubuvvertexfactory', 'fparticlepointspritevertexfactory');
       names.push(...Object.keys(factories).filter((name) => name.startsWith('fparticle') && !name.includes('mesh')));
       // Decal and mesh materials used on sprites (ground marks laid flat) have only their own factories.
@@ -1639,6 +1654,8 @@ class Emitter {
         } else uniforms[name] = { value: assets.gameTexture(url, picked.shader.sampling?.[name]) };
       }
       const defines = {};
+      const sceneColour = Object.values(picked.shader.samplers).includes('scene:colour');
+      if (sceneColour && !this.drawMesh && !this.ribbon && !decal) defines.ARK_COPY_SPRITE = 1;
       if (sceneTexture && uniforms.ark_cb1?.value.length === 4) {
         if (!this.drawMesh && !this.ribbon && !decal && this.alignMode === 2) defines.ARK_WORLD_POSITION = 1;
         else uniforms.ark_cb1.value.forEach((row, i) => row.set(0, 0, 0, 0).setComponent(i, 1));
@@ -1655,7 +1672,7 @@ class Emitter {
       premultiplied(material);
       material.name = this.materialName ?? '';
       material.userData.sceneTexture = sceneTexture;
-      material.userData.sceneColour = Object.values(picked.shader.samplers).includes('scene:colour');
+      material.userData.sceneColour = sceneColour;
       return material;
     }
     return premultiplied(new THREE.ShaderMaterial({
@@ -1677,8 +1694,10 @@ class Emitter {
     // Requested once: a mesh already loaded calls back at once, and its renderer applies the assets again.
     if (this.isMesh && !this.meshRequested && assets.meshes[this.meshName ?? '']) {
       this.meshRequested = true;
+      this.meshPending = true;
       const override = this.module('typedatamesh')?.values.boverridematerial && !this.module('meshmaterial');
       assets.mesh(this.meshName, (geometry, sections) => {
+        this.meshPending = false;
         if (!geometry || this.drawMesh || this.disposed) return;
         this.buildRenderer(geometry);
         if (!sections || !this.model.meshMaterials?.length || override) return;

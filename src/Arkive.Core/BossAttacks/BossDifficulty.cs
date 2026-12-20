@@ -102,17 +102,16 @@ internal sealed partial class BossDifficultyIndex
                 Add("Hard", "label", "Action name lists Hard and Normal.");
                 Add("Normal", "label", "Action name lists Hard and Normal.");
             }
-            if (boss.ActionFile == "MN_KZAN_00" && attack.Id is >= 4285589 and <= 4285596 &&
-                name.StartsWith("스킬 ", StringComparison.Ordinal))
-                Add("Extreme", "candidate", "Mordum patterns 56–61 match the event comparison. Not confirmed exclusive.");
-            if (boss.ActionFile is "MN_CNCT_00" or "MN_CNCU_00" && name.EndsWith("_호겁", StringComparison.Ordinal))
-                Add("Extreme", "candidate", "Regional pattern (호겁); Western event use unverified.");
+            if (ExtremePattern(boss.ActionFile, attack) is { } reason)
+                Add("Extreme", "candidate", reason + " Exclusive use is unconfirmed.");
             var events = attack.Stages.SelectMany(s => s.Events).Where(e => e.Kind is not ("warning" or "move")).ToArray();
             var ids = events.Select(e => e.Hit?.Id ?? 0).Concat(events.SelectMany(e => e.Projectile?.Hits ?? []).Select(h => h.Hit.Id))
                 .Where(id => id > 0).Distinct().ToArray();
             var matched = bySkill[attack.Id].Where(r => r.Type is 2 or 3 || r.Type == 1 && ids.Contains(r.Original))
                 .Concat(ids.SelectMany(id => byEffect[id])).ToArray();
-            foreach (var row in matched.OrderBy(r => r.Type))
+            // A mode has one badge. Prefer a skill-specific rule over a reference to an
+            // effect that can also occur in unrelated skills.
+            foreach (var row in matched.OrderBy(r => r.Skill == 0).ThenBy(r => r.Type == 1))
             {
                 string? mode = (row.Level, row.Rank) switch
                 {
@@ -125,8 +124,9 @@ internal sealed partial class BossDifficultyIndex
                 };
                 if (mode != null)
                     Add(mode, row.Type == 1 ? "variant" : "rule", row.Type == 1
-                        ? $"NPC {row.Npc}: effect {row.Original} → {row.Replacement}."
-                        : $"NPC {row.Npc}: skill override (type {row.Type}). Not an availability list.");
+                        ? $"NPC {row.Npc}: effect {row.Original} → {row.Replacement}." +
+                            (row.Skill == 0 ? " This rule targets the effect across skills. It does not establish that this attack plays in this mode." : "")
+                        : $"NPC {row.Npc}: override for skill {attack.Id} (type {row.Type}). Exclusive use is unconfirmed.");
             }
             if (shadow && matched.Any(r => r.Type == 1 && r.Level == 1 && _modes[r.Npc].Contains("Nightmare") &&
                 matched.Any(other => other.Npc == r.Npc && other.Level == 0 && other.Original == r.Original && other.Type == 1) &&
@@ -134,6 +134,32 @@ internal sealed partial class BossDifficultyIndex
                 Add("Nightmare", "candidate", "Both Normal and Hard replace an effect. Nightmare may use the base effect, not necessarily an exclusive attack.");
             return evidence.Values.OrderBy(item => item.Mode, StringComparer.Ordinal).ToArray();
         }
+    }
+
+    // The Western event uses specific encounters. The same regional marker also appears on
+    // Gate 1 Kazeros, outside Denouement Extreme. An override alone is not a new pattern.
+    private static string? ExtremePattern(string file, BossAttack attack)
+    {
+        var (id, name) = (attack.Id, attack.Name);
+        if (file is "MN_KZAY_00" or "MN_CUAS_03" or "MN_CUAS_05" or "MN_CNCT_00" or "MN_CNCU_00" &&
+            name.Contains("호겁", StringComparison.Ordinal))
+            return "Regional event marker (호겁) in this encounter’s action name.";
+        return file switch
+        {
+            "MN_KZAY_00" when id is >= 4299901 and <= 4299909 &&
+                (name.StartsWith("44_에기르_", StringComparison.Ordinal) || name.StartsWith("45_에기르_", StringComparison.Ordinal)
+                 || name.StartsWith("46_에기르_", StringComparison.Ordinal))
+                => "Aegir patterns 44–46 and their guard and interrupt branches.",
+            // 4299910 has the same five stages as 4273843 variant 1. Adjacency to the
+            // regional clones does not establish a distinct Extreme pattern.
+            "MN_CUAS_05" when id == 4275361 && name.Contains("스킬38번", StringComparison.Ordinal)
+                => "Stagger response specifically linked to Brelshaza’s regional pattern 38.",
+            "MN_KZAN_00" when id is >= 4285589 and <= 4285596 && name.StartsWith("스킬 ", StringComparison.Ordinal)
+                => "Mordum patterns 56–61, including both platform variants.",
+            "MN_CNCU_00" when id is >= 4300082 and <= 4300086 && name.Contains("_카제로스 최종_", StringComparison.Ordinal)
+                => "Death Incarnate patterns 46–50 in the Extreme replacement table.",
+            _ => null
+        };
     }
 
     [GeneratedRegex(@"(?:^|[\s_(/-])(익스트림(?:[ _]*(?:하드|노[말멀]))?|노[말멀]|하드|헬|나이트메어|나메)(?:[ _]*(?:모드|난이도))?(?:[ _]*(전용|만사용))?(?=$|[\s_)/-]|버전)")]

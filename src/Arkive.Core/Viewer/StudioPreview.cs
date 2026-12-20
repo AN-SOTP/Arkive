@@ -67,7 +67,7 @@ public sealed class StudioPreview
         var file = scene.Object.PackageFile;
         void Match(string name, UnifiedPackageAssetKind kind, string? path = null)
         {
-            string? owner = kind == UnifiedPackageAssetKind.SkeletalMesh ? file : packages?.GetValueOrDefault(name);
+            string? owner = kind is UnifiedPackageAssetKind.SkeletalMesh or UnifiedPackageAssetKind.StaticMesh ? file : packages?.GetValueOrDefault(name);
             if (string.IsNullOrEmpty(owner)) return;
             var key = ArkiveModTargetKey.From(owner, kind, path ?? name);
             if (!_targets.TryGetValue(key, out var target)) return;
@@ -76,7 +76,8 @@ public sealed class StudioPreview
             result.Add(new StudioBinding(target, issue));
         }
 
-        Match(scene.Object.ObjectName, UnifiedPackageAssetKind.SkeletalMesh, meshPath);
+        Match(scene.Object.ObjectName, scene.Object.Kind == Arkive.Core.Assets.AssetKind.StaticMesh
+            ? UnifiedPackageAssetKind.StaticMesh : UnifiedPackageAssetKind.SkeletalMesh, meshPath);
         foreach (var material in scene.Materials.DistinctBy(m => m.Name, StringComparer.OrdinalIgnoreCase))
             Match(material.Name, UnifiedPackageAssetKind.MaterialInstanceConstant);
         foreach (var texture in scene.Textures)
@@ -134,7 +135,7 @@ public sealed class StudioPreview
             }
             var files = await ArkiveModFileService.ExtractAssetFilesAsync(path, asset,
                 Path.Combine(scratch, Guid.NewGuid().ToString("N")), token).ConfigureAwait(false);
-            if (asset.Kind == UnifiedPackageAssetKind.SkeletalMesh) glb = files[ArkiveModFileFormat.GlbRole];
+            if (asset.Kind is UnifiedPackageAssetKind.SkeletalMesh or UnifiedPackageAssetKind.StaticMesh) glb = files[ArkiveModFileFormat.GlbRole];
             else images[name] = files[ArkiveModFileFormat.ImageRole];
         }
         return new ModelViewerEdits("Character Studio", glb, images, materials, []) { IsStudio = true };

@@ -17,10 +17,12 @@ internal static class SoundSmokeTests
         new("searches music for actual gates without matching event fragments or source digits", TestMusicSearch),
         new("links music to exact levels, triggers and scene handoffs", TestMusicReferences),
         new("maps raid and dungeon checkpoints, story areas and verified music titles", TestMusicActivities),
+        new("preserves the Lightqueller music sequence and loops Ready at the last source frame", TestLightquellerMusic),
         new("orders raid gates by map, separates endings and resolves resumed playlists", TestRaidGates),
         new("preserves Brelshaza battle music and separates original gates from current gates", TestBrelshazaMusic),
         new("renders full raid cycles, repeated intros and exact phase boundaries", TestRaidTimeline),
         new("renders music markers, repeats, cross-segment tails and tagged exports", TestMusicTimeline),
+        new("matches localized attack voices within one bank without changing the replacement catalogue", TestAttackVoices),
         new("keeps favourite sounds by name and finds them with or without a search", TestFavourites),
     ];
 
@@ -395,6 +397,63 @@ internal static class SoundSmokeTests
             "Alternate scene exits were reported as a victory");
     }
 
+    private static void TestLightquellerMusic()
+    {
+        const string prefix = "bgm_valhatrond_ed_03_";
+        const string sword = prefix + "m07_scene_kamenwithsword";
+        const string set = "s_bgm_commanderraid";
+        var full = new MusicPart(7, ExitMs: 167598, SegmentMs: 167598);
+        MusicEntry Cue(string name, uint id, MusicPart part, bool loop = true)
+        {
+            var sound = new SoundEvent(name, set, id, [part.Source]);
+            var (group, album, stage) = MusicLibrary.Classify(sound);
+            return new(MusicActivities.Label(name, album, stage), album, group, stage,
+                [new MusicVersion("Music", sound, [part], loop) { PlaylistId = id }]);
+        }
+        MusicReference At(string name, double seconds) => new(37123, "Dark Baratron", "level", "scene01a",
+            set + "." + name, "interpdata_0", Track: 254, Seconds: seconds, Scene: "The Sword of Thaemine");
+        var ready = Cue(prefix + "m04_ready", 10, full);
+        var key = ready.Versions[0].Key;
+        var intro = Cue(prefix + "m06_battle_sword", 11, new(8, ExitMs: 33461));
+        var approach = Cue(sword, 12, new(9, ExitMs: 16398), false) with { Assignments = [At(sword, 0)] };
+        var battle = Cue(sword + "_battlemusicstart", 13, new(10, ExitMs: 150963)) with
+            { Assignments = [At(sword + "_battlemusicstart", 10.697)] };
+        var copy = Cue(prefix + "m06_battle_sword", 10, full);
+        var shifted = Cue(prefix + "m04_ready", 15, full with { PlayAtMs = 200 });
+        var shorter = Cue(prefix + "m04_ready", 16, new(7, ExitMs: 2000, SegmentMs: 2000));
+        var other = Cue(prefix + "m02_field", 17, full);
+        var once = Cue(prefix + "m04_ready", 18, full, false);
+        var multi = Cue(prefix + "m04_ready", 19, full);
+        multi.Versions[0] = multi.Versions[0] with { Parts = [full, full] };
+        var brief = Cue(prefix + "m04_ready", 20, new(7, ExitMs: 100000, SegmentMs: 100000));
+        var trimmed = Cue(prefix + "m04_ready", 21, full with { EndTrimMs = -50 });
+        var formats = new Dictionary<uint, WemFormat> { [7] = new(WemFormat.Pcm, 1, 1000, 99623) };
+        ActivityPlaylists.BoundReadyLoops([ready, copy, shifted, shorter, other, once, multi, brief, trimmed], formats);
+        var version = ready.Versions[0];
+        Assert(version.Key == key && version.Parts[0].ExitMs == 99623 &&
+            version.Parts.SequenceEqual(copy.Versions[0].Parts) && shifted.Versions[0].Parts[0].ExitMs == full.ExitMs &&
+            shorter.Versions[0].Parts[0].ExitMs == 2000 && other.Versions[0].Parts[0] == full &&
+            once.Versions[0].Parts[0] == full && multi.Versions[0].Parts[0] == full &&
+            brief.Versions[0].Parts[0].ExitMs == 100000 && trimmed.Versions[0].Parts[0].ExitMs == full.ExitMs,
+            "Ready loop padding leaked into playback or an authored timing was changed");
+        var pcm = new short[99623];
+        pcm[0] = 1500;
+        pcm[^1] = 2;
+        var timeline = new MusicTimeline(version, [new MusicPcm(1000, 1, pcm)], 2);
+        var seam = new short[2];
+        timeline.Render(pcm.Length - 1, seam);
+        Assert(timeline.Frames == 2 * pcm.Length && seam.SequenceEqual((short[])[2, 1500]),
+            "Ready lost its quiet last sample or inserted silence before the next play");
+        List<MusicEntry> entries = [battle, approach, ready, intro];
+        RaidMusic.LinkTransitions(entries, _ => [new(1, 0x0100, 12), new(2, 0x0400, 13)]);
+        var queue = RaidMusic.GateQueue(entries, ready, false);
+        Assert(queue.Select(e => e.Title).SequenceEqual(new[] { "Ready", "Intro", "Approach", "Battle" }
+                .Select(phase => "Thaemine the Lightqueller · " + phase)) &&
+            queue[2].Stage.Contains("Cutscene") && queue[3].IsSceneHandoff &&
+            new MusicQuery("The Sword of Thaemine").Matches(queue[2]),
+            "Lightqueller titles, sword replay link or battle handoff changed");
+    }
+
     private static void TestMusicTimeline()
     {
         var sound = new SoundEvent("bgm_test", "s_bgm_all", 1, [2, 1]);
@@ -465,6 +524,30 @@ internal static class SoundSmokeTests
         {
             Assert(File.ReadAllBytes(flac).SequenceEqual(bytes), "cancelled export damaged existing file");
         }
+    }
+
+    private static void TestAttackVoices()
+    {
+        var root = Path.Combine(fixtureDirectory, "attack-voices");
+        Directory.CreateDirectory(root);
+        void Add(string name, string language, uint source, uint bank = 5000) =>
+            File.WriteAllBytes(Path.Combine(root, name + ".pck"),
+                WwiseAudioFile.Scramble(BuildPackage(language, source, bank)));
+        Add("a", "English(US)", SourceId);
+        Add("b", "korean", 7040001);
+        Add("c", "korean", 7040002, 5001);
+        var catalog = SoundCatalog.Build(root, []);
+        var id = WwiseId("test_event");
+        var choices = catalog.AttackVoices([id, id])[SourceId];
+        Assert(choices.Count == 2 && choices["english(us)"].SourceId == SourceId &&
+            choices["korean"].SourceId == 7040001 && choices["korean"].Files.Single().Language == "korean",
+            "localized source did not match its bank and node");
+        Assert(catalog.ResolveSources(id).Available.SequenceEqual([SourceId]) &&
+            catalog.AttackVoices([WwiseId("not_in_bank")]).Count == 0,
+            "a voice preview changed the default event or exposed unrelated clips");
+        Add("d", "korean", 7040003);
+        Assert(!SoundCatalog.Build(root, []).AttackVoices([id])[SourceId].ContainsKey("korean"),
+            "ambiguous translated media should use the default");
     }
 
     private static void TestFavourites()
@@ -552,7 +635,7 @@ internal static class SoundSmokeTests
             "absent event looks like a missing file");
         Assert(incomplete.ResolveSources(WwiseId("test_music")) is { HasPlayTarget: true, Available.Count: 0, Missing: 1 },
             "missing loose track was not identified");
-        Assert(incomplete.ResolveSources(WwiseId("test_partial")) is { Available.Count: 1, Missing: 1 },
+        Assert(incomplete.ResolveSources(WwiseId("test_partial")) is { Available: [SourceId], Missing: 1, MissingIds: [MusicSourceId] },
             "partly available event looks like a single-source cue");
         File.WriteAllBytes(loosePath, WwiseAudioFile.Scramble(VorbisWem(44100, 2)));
         var originalPackage = File.ReadAllBytes(packagePath);
@@ -739,28 +822,29 @@ internal static class SoundSmokeTests
         .. BitConverter.GetBytes(loop), .. BitConverter.GetBytes(50000), 0, 0, 0, 0,
     ];
 
-    private static byte[] BuildPackage()
+    private static byte[] BuildPackage(string language = "sfx", uint sourceId = SourceId, uint bankId = 5000)
     {
-        var bank = BuildBank();
+        var bank = BuildBank(sourceId, bankId);
         var wem = VorbisWem(44100, 1);
-        const int headerLength = 100;
+        var name = System.Text.Encoding.Unicode.GetBytes(language + '\0');
+        var headerLength = 92 + name.Length;
         using var stream = new MemoryStream();
         var writer = new BinaryWriter(stream);
         writer.Write("AKPK"u8);
         writer.Write(headerLength - 8);
         writer.Write(1);
-        writer.Write(20); // language map
+        writer.Write(12 + name.Length); // language map
         writer.Write(24); // banks
         writer.Write(24); // streamed files
         writer.Write(4);  // externals
         writer.Write(1);
         writer.Write(12);
         writer.Write(0);
-        writer.Write("s\0f\0x\0\0\0"u8);
+        writer.Write(name);
         writer.Write(1);
-        WriteEntry(writer, 5000, (uint)bank.Length, headerLength);
+        WriteEntry(writer, bankId, (uint)bank.Length, (uint)headerLength);
         writer.Write(1);
-        WriteEntry(writer, SourceId, (uint)wem.Length, (uint)(headerLength + bank.Length));
+        WriteEntry(writer, sourceId, (uint)wem.Length, (uint)(headerLength + bank.Length));
         writer.Write(0);
         Assert(stream.Length == headerLength, "test package header has the wrong size");
         writer.Write(bank);
@@ -777,11 +861,11 @@ internal static class SoundSmokeTests
         writer.Write(0u);
     }
 
-    private static byte[] BuildBank()
+    private static byte[] BuildBank(uint sourceId, uint bankId)
     {
         var objects = new List<byte[]>
         {
-            HircObject(2, SoundId, [.. Source(SourceId, 0, (uint)VorbisWem(44100, 1).Length), .. NodeBase()]),
+            HircObject(2, SoundId, [.. Source(sourceId, 0, (uint)VorbisWem(44100, 1).Length), .. NodeBase()]),
             HircObject(3, ActionId, [.. BitConverter.GetBytes((ushort)0x0403), .. BitConverter.GetBytes(SoundId), 0]),
             HircObject(4, WwiseId("test_event"), [1, .. BitConverter.GetBytes(ActionId)]),
             HircObject(11, TrackId,
@@ -813,7 +897,7 @@ internal static class SoundSmokeTests
             HircObject(4, WwiseId("test_song"), [1, .. BitConverter.GetBytes(SongActionId)]),
         };
         byte[] hirc = [.. BitConverter.GetBytes(objects.Count), .. objects.SelectMany(item => item)];
-        return [.. "BKHD"u8, .. BitConverter.GetBytes(8), .. BitConverter.GetBytes(WwiseBank.SupportedVersion), .. BitConverter.GetBytes(5000),
+        return [.. "BKHD"u8, .. BitConverter.GetBytes(8), .. BitConverter.GetBytes(WwiseBank.SupportedVersion), .. BitConverter.GetBytes(bankId),
                 .. "HIRC"u8, .. BitConverter.GetBytes(hirc.Length), .. hirc];
     }
 

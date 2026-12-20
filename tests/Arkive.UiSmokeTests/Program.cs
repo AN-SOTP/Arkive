@@ -59,6 +59,11 @@ internal static class Program
                     await FontChecks.VerifyAsync(root, args.ElementAtOrDefault(1));
                 else if (args is ["--tooltips", ..])
                     await ToolTipChecks.VerifyAsync(root, args.ElementAtOrDefault(1));
+                else if (args is ["--mod-gallery", ..])
+                {
+                    CreateLibraryFixture(root);
+                    await ModProfileChecks.LargeAsync(CreateWindow(root), root, args.ElementAtOrDefault(1));
+                }
                 else if (args is ["--dialogs", ..])
                     await DialogChecks.VerifyAsync(args.ElementAtOrDefault(1));
                 else
@@ -97,6 +102,7 @@ internal static class Program
 
     private static async Task RunAsync(string root, string? screenshotDirectory)
     {
+        CheckReleaseNotes(Path.Combine(root, "release-notes"));
         var first = new SessionLog();
         first.Write("First session");
         var second = new SessionLog();
@@ -296,6 +302,7 @@ internal static class Program
         WorkflowLayoutChecks.VerifyRestored(window, root);
         await ModLibraryRowChecks.VerifyAsync(window, root);
         await ModPackChecks.VerifyAsync(window, root, screenshotDirectory);
+        await ModProfileChecks.VerifyAsync(window, root, screenshotDirectory);
         await ModSearchDropChecks.VerifyAsync(window, root, screenshotDirectory);
         await RefreshOrderChecks.VerifyAsync(window, root);
         ExtractionWindowChecks.VerifyMainWindow(window);
@@ -516,6 +523,23 @@ internal static class Program
         await UntilAsync(() => Control<TextBlock>(window, "LibraryCountText").Text is var text &&
                                !text.StartsWith("Searching", StringComparison.Ordinal) &&
                                !text.StartsWith("Preparing", StringComparison.Ordinal));
+    }
+
+    private static void CheckReleaseNotes(string root)
+    {
+        bool Launch(string user, string version, string? previous = null, bool installed = true, bool existing = true) =>
+            ReleaseNotes.RecordLaunch(Path.Combine(root, user), version, installed, previous, existing);
+        Check(!Launch("new", "0.9.8", "0.9.8") && !Launch("new", "0.9.8", "0.9.8.0"),
+            "Fresh installation or reinstall showed notes.");
+        Check(Launch("upgrade", "0.9.8", "0.9.7.0") && !Launch("upgrade", "0.9.8", "0.9.7.0"),
+            "First upgrade from an older updater was missed or duplicated.");
+        Check(Launch("upgrade", "0.10.1", "0.9.8.0") && !Launch("upgrade", "0.9.9", "0.10.1.0") &&
+            !Launch("upgrade", "0.10.1", "0.9.9.0"), "Skipped versions or downgrade repeated notes.");
+        Check(!Launch("unreadable", "0.9.8", "invalid") && !Launch("portable", "0.9.8", installed: false, existing: false) &&
+            Launch("portable", "0.9.9", installed: false), "Unrecognised install or portable first run.");
+        Check(Launch("shared", "0.9.8", installed: false) && !Launch("shared", "0.9.8", installed: false) &&
+            Launch("shared", "0.9.8", "0.9.7.0"), "Preview and installed notes suppressed each other.");
+        Console.WriteLine("PASS: release notes on upgrades only, including pre-0.9.8, skipped versions and separate preview history");
     }
 
     private static MainWindow CreateWindow(string root) => new(root)

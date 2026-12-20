@@ -33,8 +33,6 @@
         <option value="Hell">Hell (legacy)</option>
         <option>Nightmare</option>
         <option>Extreme</option>
-        <option>Extreme Normal</option>
-        <option>Extreme Hard</option>
         <option value="unknown">Unclassified</option>
       </select>
       <select id="evidenceFilter" aria-label="Difficulty evidence">
@@ -44,6 +42,7 @@
         <option value="variant">Effect change</option>
         <option value="rule">Skill override</option>
         <option value="candidate">Unverified</option>
+        <option value="additions" hidden>Added patterns</option>
       </select>
     </div>
     <div id="attackList" class="list" role="listbox" aria-label="Attacks"></div>
@@ -89,10 +88,16 @@
       <div id="view3d" hidden></div>
       <div id="arenaStatus" role="status" hidden></div>
       <section id="audioPanel" hidden aria-label="Attack audio">
-        <label><input type="checkbox" id="syncAudio"> Play single-source cues with attack</label>
+        <label><input type="checkbox" id="syncAudio"> Sync audio with attack</label>
         <label>Volume <input type="range" id="cueVolume" min="0" max="100" value="35"></label>
+        <label>Voice <select id="voiceLanguage" aria-label="Voice language">
+          <option value="">Auto</option><option value="english(us)">English</option><option value="korean">Korean</option>
+        </select></label>
+        <div id="voiceStatus" class="muted" role="status" hidden></div>
         <div id="audioStatus" class="muted" role="status"></div>
-        <div class="muted">Jump to a time or audition a clip. Alternatives are manual. This is a preview, not the in-game mix.</div>
+        <button id="newTake" disabled>New take</button>
+        <div id="audioSwitches"></div>
+        <div class="muted">Bank rules choose variations and layers. Loops roll again. Manual choices last until the path reloads.</div>
         <div id="audioList"></div>
       </section>
       <section id="vfxPanel" hidden>

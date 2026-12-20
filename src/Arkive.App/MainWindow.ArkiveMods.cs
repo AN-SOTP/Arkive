@@ -122,7 +122,7 @@ public partial class MainWindow : Window
     private async Task RefreshArkiveModsAsync(string trigger, string? selectModId = null, ArkiveModLibraryScanResult? knownScan = null,
         bool onlyIfRowsChange = false, InstallStateRead installRead = InstallStateRead.Usual)
     {
-        if (ModLibraryGrid is null) return;
+        if (ModLibraryGrid is null || _savingSelection) return;
         var refresh = ++_modListRefreshes;
         var stage = _modsChecking ? ModCheckStage.WorkingFiles : ModCheckStage.Library;
         void Stage(ModCheckStage next)
@@ -203,18 +203,19 @@ public partial class MainWindow : Window
             Lap("game files");
             Stage(ModCheckStage.Changes);
             var outsideNames = outside.Select(change => change.PhysicalPackageName).ToArray();
-            var statuses = await Task.Run(async () =>
+            var (statuses, installed) = await Task.Run(async () =>
             {
                 var installedTables = _arkiveModContext.GameDataFor(library)?.Archive.Current();
                 var installedLooks = library.Mods.Any(mod => mod.Manifest.Looks is not null)
                     ? _arkiveModContext.LooksFor(library)?.Archive.Current()
                     : null;
-                return await ArkiveModApplyService.DescribeAsync(
+                var result = await ArkiveModApplyService.DescribeAsync(
                     _arkiveModLibrary, library, snapshot, activeRevisions,
                     outsideChangedPackages: outsideNames,
                     installedGameData: installedTables, installedLooks: installedLooks,
                     warningsInstalled: library.Mods.Any(m => m.Manifest.NightmareWarnings != null) &&
                                        _arkiveModContext.WarningsFor(library)?.Installed() == true);
+                return (result, new SelectionBaseline(library, activeRevisions, installedTables, installedLooks, outsideNames));
             });
             if (Superseded()) return;
             Lap("status");
@@ -241,6 +242,8 @@ public partial class MainWindow : Window
             var checkIssue = outsideIssue ?? (installIncomplete ? "Some installed packages could not be verified. See Diagnostics."
                 : scan.Issues.Count > 0 ? "Some mod files could not be loaded. See Diagnostics."
                 : statuses.Any(status => status.FileMissing) ? "One or more mod files are missing." : null);
+            _selectionBaseline = installed with { Statuses = statuses.ToDictionary(s => s.Mod.ModId, StringComparer.OrdinalIgnoreCase),
+                Pending = authoringPending, Issues = scan.Issues.Count, Unlisted = unlisted, OutsideUnverified = outsideIssue is not null };
             var rows = ShowModList(library, statuses, authoringPending, _lastOutsideCount, scan.Issues.Count, selectModId,
                 onlyIfRowsChange, unlisted, outsideUnverified: outsideIssue is not null);
             _modListPendingSelection = null;
@@ -476,7 +479,7 @@ public partial class MainWindow : Window
             }, TaskScheduler.Default);
     }
 
-    private void ApplySelectedModLibraryRow()
+    private void ApplySelectedModLibraryRow(bool keepDetails = false)
     {
         if (ModLibraryGrid.SelectedItem is not ModLibraryRow row)
         {
@@ -495,6 +498,7 @@ public partial class MainWindow : Window
             ModLibraryAssetsGrid.SelectedItems.Add(asset);
         ModLibraryConflictsGrid.ItemsSource = ResolveModLibrary(_arkiveModLibraryManifest)
             .ConflictsFor(row.Entry.ModId).Select(conflict => new ModConflictRow(conflict)).ToArray();
+        if (keepDetails) return;
         var manifest = row.Entry.Manifest;
         ModDetailsNameTextBox.Text = manifest.Name;
         ModDetailsVersionTextBox.Text = manifest.Version;
@@ -519,7 +523,8 @@ public partial class MainWindow : Window
         var row = ModLibraryGrid.SelectedItem as ModLibraryRow;
         var hasRow = row is not null && !row.Status.FileMissing;
         ModLibraryApplyButton.IsEnabled = idle;
-        ModLibraryProgressBar.Visibility = _modLibraryBusy ? Visibility.Visible : Visibility.Collapsed;
+        ModLibraryProgressBar.Visibility = _modLibraryBusy && !_savingSelection ? Visibility.Visible : Visibility.Collapsed;
+        ModProfilesButton.IsEnabled = idle;
         ModLibraryNewButton.IsEnabled = idle;
         ModLibraryNewPackButton.IsEnabled = idle && _modLibraryRows.Length > 1;
         ModLibraryEditButton.IsEnabled = idle && hasRow;
@@ -537,7 +542,7 @@ public partial class MainWindow : Window
         ModLibraryGameFolderButton.IsEnabled = idle;
         ModLibraryRefreshButton.IsEnabled = idle;
         ModLibraryExportButton.IsEnabled = idle && hasRow;
-        ModLibraryEnableButton.IsEnabled = idle && row is not null;
+        ModLibraryEnableButton.IsEnabled = CanToggleMods && row is not null;
         var chosen = SelectedModRows();
         UpdateModInspector(chosen, idle);
         ModLibraryEnableButton.Header = chosen.Length > 1
@@ -651,6 +656,7 @@ public partial class MainWindow : Window
 
     private void ModLibraryGrid_SelectionChanged(object sender, SelectionChangedEventArgs e)
     {
+        SyncModGallerySelection();
         ApplySelectedModLibraryRow();
         UpdateModLibraryActionState();
     }
@@ -662,9 +668,9 @@ public partial class MainWindow : Window
     {
         if (sender is not CheckBox { DataContext: ModLibraryRow row } box) return;
         // While launch checks the mods (or another change runs) the click does nothing, so the box shows the mod as it is.
-        if (!ModLibraryIdle)
+        if (!CanToggleMods)
         {
-            box.IsChecked = row.Enabled;
+            box.SetCurrentValue(CheckBox.IsCheckedProperty, row.Enabled);
             return;
         }
         await SetModEnabledAsync(row, !row.Enabled);
@@ -681,29 +687,11 @@ public partial class MainWindow : Window
 
     /// <summary>Turns the selected mods on, unless every one is on already, in which case it turns them off.</summary>
     private Task SetModsEnabledAsync(IReadOnlyList<ModLibraryRow> rows, bool enabled) =>
-        RunModLibraryOperationAsync(enabled ? "Enable mods" : "Disable mods", async () =>
-        {
-            var ids = rows.Select(row => row.Entry.ModId).ToArray();
-            var library = await _arkiveModLibrary.SetEnabledAsync(ids, enabled);
-            Log($"Mods {(enabled ? "enabled" : "disabled")}: mods={string.Join(", ", ids)}.");
-            await SynchronizeModSelectionsAsync(enabled ? "mods enabled" : "mods disabled", onlyIfChanged: true, deferWorkspace: true,
-                changedModIds: ids);
-            return enabled
-                ? $"Enabled {ids.Length:N0} mods.{OverlapNotice(library.Mods, ids)} Choose Apply changes to update the game."
-                : $"Disabled {ids.Length:N0} mods. Choose Apply changes to update the game.";
-        });
+        StageSelection(rows.Select(row => row.Setting with { Enabled = enabled }),
+            $"{(enabled ? "Enabled" : "Disabled")} {rows.Count:N0} mods.");
 
     private Task SetModEnabledAsync(ModLibraryRow row, bool enabled) =>
-        RunModLibraryOperationAsync(enabled ? "Enable mod" : "Disable mod", async () =>
-        {
-            var library = await _arkiveModLibrary.SetEnabledAsync(row.Entry.ModId, enabled);
-            Log($"Mod {(enabled ? "enabled" : "disabled")}: mod={row.Entry.ModId}, name={row.DisplayName}.");
-            await SynchronizeModSelectionsAsync(enabled ? "mod enabled" : "mod disabled", onlyIfChanged: true, deferWorkspace: true,
-                changedModIds: [row.Entry.ModId]);
-            return enabled
-                ? $"{row.DisplayName} enabled.{OverlapNotice(library.Mods, [row.Entry.ModId])} Choose Apply changes to update the game."
-                : $"{row.DisplayName} disabled. Choose Apply changes to update the game.";
-        }, row.Entry.ModId);
+        StageSelection([row.Setting with { Enabled = enabled }], $"{row.DisplayName} {(enabled ? "enabled" : "disabled")}.");
 
     /// <summary>Renames a mod typed into the Mod column (F2, a slow second click or right-click, Rename).</summary>
     private void ModLibraryGrid_CellEditEnding(object? sender, DataGridCellEditEndingEventArgs e)
@@ -744,6 +732,7 @@ public partial class MainWindow : Window
     private void ModLibraryRowRenameItem_Click(object sender, RoutedEventArgs e)
     {
         if (ModLibraryGrid.SelectedItem is not ModLibraryRow row || !ModLibraryIdle) return;
+        ShowModListForEdit();
         ModLibraryGrid.ScrollIntoView(row, ModLibraryNameColumn);
         ModLibraryGrid.Focus();
         ModLibraryGrid.CurrentCell = new DataGridCellInfo(row, ModLibraryNameColumn);
@@ -794,8 +783,8 @@ public partial class MainWindow : Window
         ModLibraryRowDisableItem.Visibility = several && rows.Any(item => !item.Enabled) && rows.Any(item => item.Enabled)
             ? Visibility.Visible : Visibility.Collapsed;
         ModLibraryRowDisableItem.Header = $"Disable {rows.Length:N0} mods";
-        ModLibraryRowDisableItem.IsEnabled = enabled;
-        ModLibraryRowPriorityItem.IsEnabled = ModLibraryRowEnableItem.IsEnabled = ModLibraryRowPriorityUpItem.IsEnabled =
+        ModLibraryRowDisableItem.IsEnabled = ModLibraryRowEnableItem.IsEnabled = CanToggleMods && row is not null;
+        ModLibraryRowPriorityItem.IsEnabled = ModLibraryRowPriorityUpItem.IsEnabled =
             ModLibraryRowPriorityDownItem.IsEnabled = enabled;
         ModLibraryRowRenameItem.IsEnabled = ModLibraryRowAuthorItem.IsEnabled = enabled && !row!.Status.FileMissing;
         ModLibraryRowDeleteItem.IsEnabled = enabled;
@@ -807,6 +796,15 @@ public partial class MainWindow : Window
         ModLibraryRowEditItem.IsEnabled = enabled && ModLibraryEditButton.IsEnabled;
         ModLibraryRowShareItem.IsEnabled = enabled && ModLibraryExportButton.IsEnabled;
         ModLibraryRowRenameItem.Visibility = ModLibraryRowAuthorItem.Visibility = single;
+        ModCoverItem.Visibility = single;
+        ModViewerItem.Visibility = ModViewerButton.Visibility;
+        ModViewerItem.IsEnabled = ModViewerButton.IsEnabled;
+        var renderable = rows.Count(r => !r.Status.FileMissing && PreviewMesh(r.Entry) != null);
+        RenderModItem.Visibility = renderable > 0 ? Visibility.Visible : Visibility.Collapsed;
+        RenderModItem.IsEnabled = enabled && _modRender == null && _umodelBridge != null;
+        RenderModItem.Header = renderable > 1 ? $"Render {renderable} mesh previews" : "Render mesh preview";
+        ModCoverItem.IsEnabled = enabled;
+        RemoveModCoverItem.Visibility = !several && row?.HasCover == true ? Visibility.Visible : Visibility.Collapsed;
         ModLibraryRowUpdateItem.Header = several ? $"Update {rows.Length:N0} mods for this game version" : "Update for this game version";
         ModLibraryRowUpdateItem.IsEnabled = enabled && rows.All(item => !item.Status.FileMissing);
         ModLibraryRowEditUpscaleItem.Visibility = !several && row is not null && IsEditableUpscaleMod(row.Entry.Manifest)
@@ -825,6 +823,7 @@ public partial class MainWindow : Window
     private void ModLibraryRowAuthorItem_Click(object sender, RoutedEventArgs e)
     {
         if (ModLibraryGrid.SelectedItem is not ModLibraryRow row || !ModLibraryIdle) return;
+        ShowModListForEdit();
         ModLibraryGrid.ScrollIntoView(row, ModLibraryAuthorColumn);
         ModLibraryGrid.Focus();
         ModLibraryGrid.CurrentCell = new DataGridCellInfo(row, ModLibraryAuthorColumn);
@@ -869,8 +868,8 @@ public partial class MainWindow : Window
                 $"Priority must be a whole number between {ArkiveModLibrary.MinimumPriority:N0} and {ArkiveModLibrary.MaximumPriority:N0}.";
             return;
         }
-        if (priority == row.Priority || !ModLibraryIdle) return;
-        _ = Dispatcher.InvokeAsync(() => SetModPriorityAsync(row, priority), DispatcherPriority.Background);
+        if (priority == row.Priority || !CanToggleMods) return;
+        _ = SetModPriorityAsync(row, priority);
     }
 
     private static int? ReadPriority(string text) =>
@@ -908,15 +907,7 @@ public partial class MainWindow : Window
     }
 
     private Task SetModPriorityAsync(ModLibraryRow row, int priority) =>
-        RunModLibraryOperationAsync("Mod priority", async () =>
-        {
-            await _arkiveModLibrary.SetPriorityAsync(row.Entry.ModId, priority);
-            Log($"Mod priority changed: mod={row.Entry.ModId}, name={row.DisplayName}, " +
-                $"from={row.Priority}, to={priority}.");
-            await SynchronizeModSelectionsAsync("mod priority changed", onlyIfChanged: true, deferWorkspace: true,
-                changedModIds: [row.Entry.ModId]);
-            return $"{row.DisplayName} now has priority {priority:N0}. Choose Apply changes to update the game.";
-        }, row.Entry.ModId);
+        StageSelection([row.Setting with { Priority = priority }], $"{row.DisplayName} now has priority {priority:N0}.");
 
     private async void ModLibraryImportButton_Click(object sender, RoutedEventArgs e)
     {
@@ -1502,6 +1493,7 @@ public partial class MainWindow : Window
             }
             if (!plan.HasChanges || previewOnly)
             {
+                if (!previewOnly) RememberAppliedProfile(plan);
                 return;
             }
             var overlaps = OverlapRows(plan.Resolution.EnabledOverlaps())
@@ -1537,6 +1529,7 @@ public partial class MainWindow : Window
             if (result.Succeeded)
             {
                 ModLibraryStatusText.Text = "Removing package builds the rebuilt packages no longer need…";
+                RememberAppliedProfile(plan);
                 await CleanUpAfterApplyAsync(result);
             }
             var summary = $"Set up {result.SetUpAssetCount:N0} asset(s), rebuilt {result.RebuiltPackageCount:N0}, " +

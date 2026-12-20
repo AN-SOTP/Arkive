@@ -436,6 +436,8 @@ public sealed partial class SkillPreviewService(
                 .Select(part => new { part = part.Object, partIndex = part.PartIndex }),
             stances,
             equipment,
+            bladeMounts = npc && classFile.Equals("MN_CNCT_00", StringComparison.OrdinalIgnoreCase)
+                ? ArchdemonMounts(skill.Id, branch.Stages) : null,
             replacesHandWeapons = npc && branch.Stages.Any(UsesPairedWeaponMeshes),
             unarmed = npc && look is not null && UsesBareHands(skill.Action) &&
                 look.Weapons.Any(w => w.BattleSocket.Equals("wp_1", StringComparison.OrdinalIgnoreCase) &&
@@ -463,6 +465,7 @@ public sealed partial class SkillPreviewService(
                         start = notify.Start, duration = notify.Duration, system = SystemKey(notify), socket = notify.Socket, group = notify.Group, attach = notify.Attach,
                         appearance = index == 0 && look?.Attachments.Any(item => ReferenceEquals(item, notify)) == true,
                         offset = notify.Offset, lift = notify.Lift, rotation = notify.Rotation, scale = notify.Scale,
+                        actorAligned = notify.ActorAligned,
                         parameters = notify.Parameters.Select(parameter => new
                         {
                             name = parameter.Name, isVector = parameter.IsVector, value = parameter.Value,
@@ -548,12 +551,37 @@ public sealed partial class SkillPreviewService(
         return hands.Any(left => left.Name == "L" && hands.Any(right => right.Name == "R" && right.Start == left.Start));
     }
 
+    // The look holds two single blades (WP_1/2) and their combined version (WP_3).
+    // These variants omit the usual HidePawn records. Follow their actual weapon FX,
+    // carrying the previous stance through a gap and looking ahead for the opening pose.
+    internal static string?[]? ArchdemonMounts(int skillId, IReadOnlyList<SkillActionStage> stages)
+    {
+        if (skillId is < 4301345 or > 4301347) return null;
+        var result = new string?[stages.Count];
+        string? current = null;
+        for (var i = 0; i < stages.Count; i++)
+        {
+            var sockets = stages[i].Notifies.Where(n => n.IsParticle).Select(n => n.Socket)
+                .ToHashSet(StringComparer.OrdinalIgnoreCase);
+            var pair = sockets.Contains("WP_1") || sockets.Contains("WP_2");
+            var combined = sockets.Contains("WP_3");
+            if (pair != combined) current = combined ? "combined" : "pair";
+            result[i] = current;
+        }
+        var first = Array.FindIndex(result, mount => mount != null);
+        if (first < 0) return null;
+        Array.Fill(result, result[first], 0, first);
+        return result;
+    }
+
     internal static bool UsesBareHands(SkillAction action)
     {
         // Some twin-blade throws also emit arm horns. The developer's stance tag and weapon tracks take precedence.
         if (action.Name.Contains("(쌍날검)", StringComparison.Ordinal) ||
             action.Notifies.Any(n => n.Name == "WP-Attach" || n.Kind == "Trails")) return false;
-        return action.Name.Contains("잽 콤보", StringComparison.Ordinal) ||
+        // Archdemon's regional piercing rush and hellfire have only foot/hand casts.
+        return action.Id is 4301343 or 4301344 ||
+            action.Name.Contains("잽 콤보", StringComparison.Ordinal) ||
             action.Name.Contains("주먹 발", StringComparison.Ordinal) ||
             action.Name.Contains("훅 펀치", StringComparison.Ordinal) ||
             action.Notifies.Any(n => n.IsParticle && n.Group == "FX-ArmHorn" &&

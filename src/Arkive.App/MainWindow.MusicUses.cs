@@ -41,6 +41,18 @@ internal sealed record MusicUse(MusicEntry Entry)
 
     public static string Purpose(MusicEntry entry, MusicVersion version)
     {
+        if (version == entry.Versions[0])
+        {
+            switch (entry.EventName)
+            {
+                case "bgm_valhatrond_ed_03_m06_battle_sword":
+                    return "Thaemine attacks from his throne while the raid staggers his sword.";
+                case "bgm_valhatrond_ed_03_m07_scene_kamenwithsword":
+                    return "After the stagger, Thaemine enters the arena and takes up his sword.";
+                case "bgm_valhatrond_ed_03_m07_scene_kamenwithsword_battlemusicstart":
+                    return "The main battle theme begins as Thaemine takes up his sword and continues until the final phase.";
+            }
+        }
         if (version.Component && version.Label.StartsWith("Unmuted"))
             return "This event unmutes music that may already be playing. Select a part to hear it from the start.";
         if (version.Component)

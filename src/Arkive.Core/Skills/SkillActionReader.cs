@@ -67,10 +67,16 @@ public sealed record SkillActionNotify(
     /// </summary>
     public bool? Attach { get; init; }
 
+    // A socketed beam can follow the hand's location but use the caster's axes.
+    public bool ActorAligned { get; init; }
+
     /// <summary>The hit an Effect notify deals: its EFTable_SkillEffect row (shape, damage, projectile...).</summary>
     public long? SkillEffectId { get; init; }
 
     public int EffectAngle { get; init; }
+
+    // Keep inactive entries in the serialized order for tools that address the original records.
+    internal bool Disabled { get; init; }
 
     /// <summary>Where a MonsterMoveNextStage notify sends the action next, and on what condition.</summary>
     public SkillActionBranch? Branch { get; init; }
@@ -91,6 +97,8 @@ public sealed record SkillActionNotify(
 public sealed record SkillActionBranch(string Condition, IReadOnlyList<int> Stages, IReadOnlyList<int>? Chance = null, long? SkillEffectId = null)
 {
     public bool IsNext => Condition == "Next";
+    // A separate variant-local destination if none of the listed tests pass.
+    public int? Otherwise { get; init; }
 }
 
 /// <summary>
@@ -199,16 +207,29 @@ public static class SkillActionReader
         float duration = 0, rate = 1;
         int? nextStage = null;
         // The stage's name follows its 48-byte header; its length and play rate follow the name.
+        var fields = -1;
         if (start + 1 < end && tokens[start + 1].Offset - head.End is >= 40 and <= 64 &&
             !tokens[start + 1].Value.StartsWith(NotifyPrefix, StringComparison.Ordinal))
         {
             var nameToken = tokens[start + 1];
             name = nameToken.Value;
-            duration = Float(data, nameToken.End);
-            rate = Float(data, nameToken.End + 4);
-            // The tenth word after the name links stages even without a timed move notify. -1 ends the action.
-            var limit = start + 2 < tokens.Count ? tokens[start + 2].Offset : data.Length;
-            if (limit - nameToken.End >= 40 && Int(data, nameToken.End, 9) is var target and >= 0)
+            fields = nameToken.End;
+        }
+        else if (head.End + 52 <= data.Length && Int(data, head.End, 12) == 0 &&
+            start + 1 < end && tokens[start + 1].Offset >= head.End + 92 &&
+            tokens[start + 1].Value.StartsWith(NotifyPrefix, StringComparison.Ordinal))
+        {
+            // Empty names have a zero length and no string token (e.g. Archdemon 53).
+            fields = head.End + 52;
+        }
+        if (fields >= 0)
+        {
+            duration = Float(data, fields);
+            rate = Float(data, fields + 4);
+            // A Next notify supplies the time. The stage supplies the variant-local destination.
+            var after = start + (name.Length == 0 ? 1 : 2);
+            var limit = after < tokens.Count ? tokens[after].Offset : data.Length;
+            if (limit - fields >= 40 && Int(data, fields, 9) is var target and >= 0)
                 nextStage = target;
         }
         var notifies = new List<SkillActionNotify>();
@@ -298,7 +319,21 @@ public static class SkillActionReader
             }
         }
         var notify = new SkillActionNotify(kind, startTime, duration, name, asset, socket, parameters)
-            { Group = group, Attach = attach, ParticlePath = particlePath };
+        {
+            Group = group, Attach = attach, ParticlePath = particlePath,
+            // The fourth header word enables the notify. Projectile particle slots use a different layout.
+            Disabled = !projectile && head.End + 40 <= data.Length && Int(data, head.End, 3) == 0,
+        };
+        if (!projectile && kind == "PlayParticleEffect" && attach == true && socket != null &&
+            string.Equals(name, "beam", StringComparison.OrdinalIgnoreCase) && group != null)
+        {
+            // Mordum 58 sets word 5 on all three beams. The cast, light and dust tracks
+            // alongside them leave it clear. Restrict this interpretation to beam tracks.
+            var fields = tokens[start + 2].End;
+            var limit = start + 3 < tokens.Count ? tokens[start + 3].Offset : data.Length;
+            if (fields + 24 <= limit && Int(data, fields, 0) == 100 && Int(data, fields, 5) == 1)
+                notify = notify with { ActorAligned = true };
+        }
         if (kind == "Trails") return notify with { TrailTrack = track, Attach = true };
         if (kind == "HidePawn")
         {
@@ -321,7 +356,8 @@ public static class SkillActionReader
         }
         if (kind is "Effect" or "PlayDecalEffect" || kind.StartsWith("MonsterMoveNextStage", StringComparison.Ordinal))
         {
-            if (CombatValuesStart(data, head.End) is { } values) notify = WithCombatValues(data, notify, values);
+            var block = data[..(end < tokens.Count ? tokens[end].Offset : data.Length)];
+            if (CombatValuesStart(block, head.End) is { } values) notify = WithCombatValues(block, notify, values);
         }
         return transformStart > 0 ? WithTransform(data, notify, transformStart) : notify;
     }
@@ -392,6 +428,8 @@ public static class SkillActionReader
         };
         var count = Int(data, at, 1);
         if (size == 0 || count is < 1 or > 32) return notify with { Branch = new SkillActionBranch(condition, []) };
+        var afterTests = 2 + count * size;
+        if (data.Length - at < afterTests * 4) return notify with { Branch = new SkillActionBranch(condition, []) };
         var stages = new int[count];
         var chances = new int[count];
         for (var item = 0; item < count; item++)
@@ -399,7 +437,16 @@ public static class SkillActionReader
             stages[item] = Int(data, at, 2 + item * size + size - 1);
             chances[item] = Int(data, at, 2 + item * size);
         }
-        return notify with { Branch = new SkillActionBranch(condition, stages, condition == "MultipleProbability" ? chances : null) };
+        // Status and area lists store a final no-match target outside the counted tuples.
+        // Probability lists have no such field. Padding there must not become a jump to stage 0.
+        int? otherwise = condition is "MultipleStatusEffect" or "MultipleCheckArea" &&
+            data.Length - at >= (afterTests + 1) * 4 && Int(data, at, afterTests) is var fallback and > 0
+            ? fallback : null;
+        return notify with
+        {
+            Branch = new SkillActionBranch(condition, stages, condition == "MultipleProbability" ? chances : null)
+                { Otherwise = otherwise },
+        };
     }
 
     // A decal's values end with a count and that many small whole numbers (see SkillActionDecal.Modes).

@@ -135,9 +135,10 @@ public sealed class ArkiveModLibrary
                          ManifestPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete,
                          64 * 1024, FileOptions.Asynchronous | FileOptions.SequentialScan))
         {
-            using var buffer = new MemoryStream(stream.CanSeek ? (int)Math.Min(stream.Length, int.MaxValue) : 0);
-            await stream.CopyToAsync(buffer, cancellationToken).ConfigureAwait(false);
-            bytes = buffer.ToArray();
+            // Writes replace this file atomically. Avoid copying a second full-size buffer on each selection change.
+            bytes = GC.AllocateUninitializedArray<byte>(checked((int)stream.Length));
+            await stream.ReadExactlyAsync(bytes, cancellationToken).ConfigureAwait(false);
+            if (stream.Length != bytes.Length) throw new IOException("The mod library changed during the read.");
         }
         // The file embeds every mod's manifest (tens of MB with large mods) and is read several times for each
         // change in the Mods list. Parsing it takes most of a second; checking its bytes are the ones parsed last
@@ -459,6 +460,29 @@ public sealed class ArkiveModLibrary
             };
         }, cancellationToken);
     }
+
+    /// <summary>Commit a whole profile or a burst of toggles in one locked manifest update.</summary>
+    public Task<ArkiveModLibraryManifest> SetSelectionAsync(ArkiveModLibraryManifest expected,
+        IReadOnlyCollection<ModSetting> selection, CancellationToken cancellationToken = default) =>
+        UpdateAsync(current =>
+        {
+            if (current.UpdatedAt != expected.UpdatedAt || current.Mods.Count != expected.Mods.Count)
+                throw new InvalidOperationException("The mod library changed. Review the refreshed selection and try again.");
+            var todo = selection.ToDictionary(s => s.ModId, StringComparer.OrdinalIgnoreCase);
+            var changed = false;
+            var mods = current.Mods.Select(mod =>
+            {
+                if (!todo.Remove(mod.ModId, out var setting)) return mod;
+                if (TweakModService.IsTweakMod(mod) || setting.FileSha256 != mod.FileSha256)
+                    throw new InvalidOperationException($"Cannot change the selection for {mod.Manifest.Name}.");
+                ValidatePriority(setting.Priority);
+                if (mod.Enabled == setting.Enabled && mod.Priority == setting.Priority) return mod;
+                changed = true;
+                return mod with { Enabled = setting.Enabled, Priority = setting.Priority };
+            }).ToArray();
+            if (todo.Count != 0) throw new InvalidOperationException("A selected mod is no longer in the library.");
+            return changed ? current with { Mods = mods } : current;
+        }, cancellationToken);
 
     /// <summary>Moves several mods' priorities by the same amount, keeping their order among themselves.</summary>
     public Task<ArkiveModLibraryManifest> RaisePrioritiesAsync(

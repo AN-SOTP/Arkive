@@ -20,6 +20,8 @@ public enum SoundNodeKind
 /// <summary>One thing an event does: its kind (play, stop, ...) and the object it does it to.</summary>
 public sealed record SoundAction(uint Id, ushort TypeCode, uint TargetId)
 {
+    public SoundActionTiming? Timing { get; init; }
+
     /// <summary>True for "play".</summary>
     public bool IsPlay => TypeCode >> 8 == 0x04;
 
@@ -49,6 +51,35 @@ public sealed record SoundAction(uint Id, ushort TypeCode, uint TargetId)
         0x1E => "seek",
         _ => $"0x{TypeCode >> 8:X2}",
     };
+}
+
+/// <summary>Fixed v134 play/stop settings. Other action layouts are left unplanned.</summary>
+public sealed record SoundActionTiming(int DelayMs, int FadeMs, float Probability)
+{
+    internal static SoundActionTiming? Read(ushort type, ReadOnlySpan<byte> body)
+    {
+        if (type is not (0x0403 or 0x0102 or 0x0103) || body.Length < 12 || body[6] != 0) return null;
+        var count = body[7];
+        var end = 8 + count * 5;
+        // Property ids, then 32-bit values, then the random ranges, fade curve and bank/stop fields.
+        if (body.Length != end + (type == 0x0403 ? 6 : 4) || body[end] != 0) return null;
+        var delay = 0;
+        var fade = 0;
+        var probability = 100f;
+        for (var i = 0; i < count; i++)
+        {
+            var value = body[(8 + count + 4 * i)..];
+            switch (body[8 + i])
+            {
+                case 0x0f: delay = BinaryPrimitives.ReadInt32LittleEndian(value); break;
+                case 0x10: fade = BinaryPrimitives.ReadInt32LittleEndian(value); break;
+                case 0x11: probability = BinaryPrimitives.ReadSingleLittleEndian(value); break;
+                default: return null;
+            }
+        }
+        return delay >= 0 && fade >= 0 && probability is >= 0 and <= 100
+            ? new SoundActionTiming(delay, fade, probability) : null;
+    }
 }
 
 /// <summary>A low and a high bound the game picks a random offset between each time the node plays.</summary>
@@ -158,6 +189,7 @@ public sealed class SoundNode
 
     /// <summary>For a sound: how many times it plays (1 once, 0 without end); null when the sound does not say (once).</summary>
     public int? LoopCount { get; set; }
+    public float InitialDelay { get; set; }
 
     /// <summary>How many game-parameter curves change the node's properties while it plays (the curves are not read).</summary>
     public int GameParameterCurves { get; set; }
@@ -298,7 +330,13 @@ public sealed class SoundBankLogic
         if (type == 3)
         {
             if (body.Length >= 6)
-                _actions[id] = new SoundAction(id, BinaryPrimitives.ReadUInt16LittleEndian(body), BinaryPrimitives.ReadUInt32LittleEndian(body[2..]));
+            {
+                var typeCode = BinaryPrimitives.ReadUInt16LittleEndian(body);
+                _actions[id] = new SoundAction(id, typeCode, BinaryPrimitives.ReadUInt32LittleEndian(body[2..]))
+                {
+                    Timing = SoundActionTiming.Read(typeCode, body)
+                };
+            }
             return;
         }
         if (type == 4)
@@ -632,6 +670,7 @@ public sealed class SoundBankLogic
         var count = cursor.U8();
         var ids = cursor.Bytes(count);
         var values = cursor.Bytes(count * 4);
+        node.InitialDelay = Value(ids, values, 0x3B) ?? 0;
         var loopIndex = ids.IndexOf(LoopProperty);
         if (loopIndex >= 0) node.LoopCount = BinaryPrimitives.ReadInt32LittleEndian(values[(loopIndex * 4)..]);
 

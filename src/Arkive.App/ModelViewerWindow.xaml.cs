@@ -27,6 +27,42 @@ public partial class ModelViewerWindow : Window
     private ModelViewerRequest? _request;
     internal Action<ModelViewerRequest, byte[]>? LibraryThumbnail { get; set; }
     private int _thumbnailId;
+    private TaskCompletionSource<byte[]>? _modStill;
+
+    // Only for a fresh off-screen viewer. Never feed edited art to the Asset Library's clean asset cache.
+    internal async Task<byte[]> CaptureModAsync(ModelViewerRequest request, string scene, CancellationToken token)
+    {
+        if (_request != null || _modStill != null) throw new InvalidOperationException("The preview viewer is already in use.");
+        _request = request;
+        _modStill = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        await _nativeEffects.PrepareModelAsync(_service, request, scene, SceneCacheRoot, token);
+        await _pageReadyTask.Task.WaitAsync(token);
+        var url = $"https://{SceneHost}/";
+        var message = new { type = "load", theme = _theme, remember = false, nativeHandshake = true,
+            modStill = true, libraryThumbnail = ++_thumbnailId, baseUrl = url };
+        PageBrowser?.PostWebMessageAsJson(JsonSerializer.Serialize(message)[..^1] + ",\"scene\":" + scene + "}");
+        return await _modStill.Task.WaitAsync(TimeSpan.FromSeconds(20), token);
+    }
+
+    // A dedicated window keeps the saved snapshot separate from a live Workshop session. Skills
+    // rebuild a character from game files, so offer animations without swapping out this scene.
+    internal async Task ShowSavedModAsync(string name, ModelViewerRequest request, string scene, CancellationToken token)
+    {
+        if (_request != null || _browserClosed) throw new InvalidOperationException("The preview window is unavailable.");
+        _request = request;
+        Title = $"Arkive Asset Viewer · {name} · {request.ObjectName}";
+        var loading = _loading = new CancellationTokenSource();
+        using var startup = CancellationTokenSource.CreateLinkedTokenSource(token, loading.Token);
+        await _nativeEffects.PrepareModelAsync(_service, request, scene, SceneCacheRoot, startup.Token, ParticleAssetRoot);
+        await _pageReadyTask.Task.WaitAsync(startup.Token);
+        var message = new { type = "load", theme = _theme, remember = RememberViewSettings, nativeHandshake = true,
+            savedMod = true, baseUrl = $"https://{SceneHost}/" };
+        PageBrowser?.PostWebMessageAsJson(JsonSerializer.Serialize(message)[..^1] + ",\"scene\":" + scene + "}");
+        await _sceneLoaded.Task.WaitAsync(TimeSpan.FromMinutes(2), startup.Token);
+        startup.Token.ThrowIfCancellationRequested();
+        _ = OfferAnimationsAsync(request, loading.Token);
+    }
+
     private Func<CancellationToken, Task<ModelViewerEdits?>>? _edits;
     private bool _showEdits = true;
     private readonly List<FileSystemWatcher> _watchers = [];
@@ -100,6 +136,7 @@ public partial class ModelViewerWindow : Window
             _browserClosed = true;
             _nativeEffects.Dispose();
             _skillLoading?.Cancel();
+            _modStill?.TrySetCanceled();
             _bake?.Completion.TrySetCanceled();
             _sceneLoaded.TrySetCanceled();
             // Ends the viewer's browser processes, which otherwise live until Arkive closes.
@@ -390,6 +427,7 @@ public partial class ModelViewerWindow : Window
         catch (Exception exception) when (exception is WebView2RuntimeNotFoundException or COMException or IOException
                                               or UnauthorizedAccessException)
         {
+            _pageReadyTask.TrySetCanceled();
             _log($"Model viewer could not start WebView2: {exception}");
             UnavailableText.Text = exception is WebView2RuntimeNotFoundException
                 ? "Arkive's Asset Viewer needs the Microsoft Edge WebView2 Runtime, which is part of Windows 10 and 11 " +
@@ -441,12 +479,23 @@ public partial class ModelViewerWindow : Window
             case "requestBake":
                 _ = BakeToChosenFolderAsync();
                 break;
+            case "savedModFailed":
+                _sceneLoaded.TrySetException(new InvalidDataException("The viewer could not load this saved mesh."));
+                break;
+            case "modStillFailed":
+                _modStill?.TrySetException(new InvalidDataException("The viewer could not load this edited mesh."));
+                break;
             case "libraryThumbnail":
-                if (LibraryThumbnail is not null && _request is not null && _edits is null &&
+                if ((LibraryThumbnail is not null || _modStill is not null) && _request is not null && _edits is null &&
                     root.TryGetProperty("id", out var id) && id.TryGetInt32(out var frame) && frame == _thumbnailId &&
                     root.TryGetProperty("image", out var image) && image.GetString() is { Length: > 0 and <= 524288 } encoded)
                 {
-                    try { LibraryThumbnail(_request, Convert.FromBase64String(encoded)); }
+                    try
+                    {
+                        var bytes = Convert.FromBase64String(encoded);
+                        if (_modStill != null) _modStill.TrySetResult(bytes);
+                        else LibraryThumbnail!(_request, bytes);
+                    }
                     catch (Exception ex) when (ex is FormatException or IOException or NotSupportedException or ArgumentException)
                     {
                         _log($"Asset still unavailable: {ex.Message}");

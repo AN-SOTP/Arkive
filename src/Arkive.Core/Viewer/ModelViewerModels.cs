@@ -12,7 +12,8 @@ public sealed record ModelViewerRequest(
     string ClassName,
     string ObjectName)
 {
-    public IReadOnlyList<ModelViewerRequest>? LookMaterials { get; init; }
+    public IReadOnlyList<ModelViewerRequest?>? LookMaterials { get; init; }
+    public bool PartialLook { get; init; }
     public IReadOnlyList<ModelViewerRequest> LookTextures { get; init; } = [];
 }
 

@@ -209,7 +209,7 @@ export function createNativePlayback(button, status, post, ready, viewerWindow, 
       if (!scene) throw new Error('No native scene to capture.');
       if (baking) scene.overlays = [];
       const frame = captureFrame(source, player, true, scene);
-      if (frame.omitted) throw new Error('Incomplete native export.');
+      if (frame.omitted || frame.pendingMesh) throw new Error('Incomplete native export.');
       frame.output = output;
       frame.bakeSlot = bakeSlot;
       if (baking) frame.width = frame.height = size;
@@ -260,6 +260,9 @@ export function createNativePlayback(button, status, post, ready, viewerWindow, 
       }
       if (!scene) drawScene();
       const frame = captureFrame(viewer, player, true, scene);
+      // Geometry and shader selection finish asynchronously. onGeometry requests another
+      // frame on success or failure. Don't disable D3D11 for the entire attack while waiting.
+      if (frame.pendingMesh) { clear(); return false; }
       if (scene?.parts.length && !viewer.map && !viewer.state.debugOutput) {
         const scale = Math.min(2, 3840 / frame.width, 2160 / frame.height,
           Math.sqrt(4194304 / (frame.width * frame.height)));

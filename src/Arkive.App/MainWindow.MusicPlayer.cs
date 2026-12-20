@@ -419,6 +419,7 @@ public partial class MainWindow
         _a = _b = -1;
         _seeking = false;
         MusicWave.ReleaseMouseCapture();
+        MusicHover.Visibility = Visibility.Collapsed;
         MusicPeaks.Data = null;
         MusicMarkers.Children.Clear();
         MusicElapsed.Rect = new Rect(0, 0, 0, 30);
@@ -499,24 +500,42 @@ public partial class MainWindow
         if (_musicOutput == null || PhasePending && !CancelPhase()) return;
         _attemptedNext = null;
         _seeking = MusicWave.CaptureMouse();
-        SeekMusic(e);
+        PreviewMusicPosition(e.GetPosition(MusicWave).X, true);
     }
     private void MusicSeek_Move(object sender, MouseEventArgs e)
     {
-        if (_seeking && e.LeftButton == MouseButtonState.Pressed) SeekMusic(e);
+        PreviewMusicPosition(e.GetPosition(MusicWave).X, _seeking && e.LeftButton == MouseButtonState.Pressed);
+    }
+    private void MusicSeek_Leave(object sender, MouseEventArgs e)
+    {
+        if (!_seeking) MusicHover.Visibility = Visibility.Collapsed;
     }
     private void MusicSeek_End(object sender, MouseButtonEventArgs e)
     {
-        if (_seeking) SeekMusic(e);
-        _seeking = false;
+        if (!_seeking) return;
+        PreviewMusicPosition(e.GetPosition(MusicWave).X, true);
         MusicWave.ReleaseMouseCapture();
+    }
+    private void MusicSeek_LostCapture(object sender, MouseEventArgs e)
+    {
+        _seeking = false;
+        if (!MusicWave.IsMouseOver) MusicHover.Visibility = Visibility.Collapsed;
         UpdatePhaseControls();
     }
-    private void SeekMusic(MouseEventArgs e)
+    private void PreviewMusicPosition(double x, bool seek)
     {
-        if (_musicOutput is not { } output || MusicWave.ActualWidth < 1) return;
-        var fraction = Math.Clamp(e.GetPosition(MusicWave).X / MusicWave.ActualWidth, 0, 1);
-        output.Frame = (int)(fraction * (output.Music.Frames - 1));
+        var width = MusicWave.ActualWidth;
+        if (_musicOutput is not { } output || width < 1) return;
+        var music = output.Music;
+        x = Math.Clamp(x, 0, width);
+        int frame = Math.Min(music.Frames - 1, (int)(x / width * music.Frames));
+        long tenths = (frame * 10L + music.Rate / 2) / music.Rate;
+        MusicHoverTime.Text = $"{tenths / 600}:{tenths / 10 % 60:00}.{tenths % 10}";
+        Canvas.SetLeft(MusicHoverLine, Math.Min(x, width - 1));
+        Canvas.SetLeft(MusicHoverBadge, Math.Clamp(x - MusicHoverBadge.Width / 2, 0, Math.Max(0, width - MusicHoverBadge.Width)));
+        MusicHover.Visibility = Visibility.Visible;
+        if (!seek) return;
+        output.Frame = frame;
         UpdateMusicClock();
     }
     private void MusicWave_SizeChanged(object sender, SizeChangedEventArgs e) => DrawMusicWave();
@@ -542,6 +561,8 @@ public partial class MainWindow
         geometry.Freeze();
         MusicPeaks.Data = geometry;
         DrawMusicMarkers();
+        if (MusicWave.IsMouseOver || _seeking) PreviewMusicPosition(Mouse.GetPosition(MusicWave).X, false);
+        else MusicHover.Visibility = Visibility.Collapsed;
         UpdateMusicClock();
     }
 

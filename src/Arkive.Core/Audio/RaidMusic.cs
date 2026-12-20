@@ -198,8 +198,8 @@ public static class RaidMusic
             if (times.Any(t => !double.IsFinite(t) || t < 1 || t > part.ExitMs.Value - part.EntryMs + 5000)) continue;
             // Both enabled Sword of Thaemine timelines start this battle at different
             // offsets. Keep the full scene before it when no single edit is supported.
-            if (first.EventName == "bgm_valhatrond_ed_03_m07_scene_kamenwithsword" &&
-                second.EventName == first.EventName + "_battlemusicstart" && second.Versions[0].Loops)
+            if (first.EventName == MusicActivities.SwordScene &&
+                second.EventName == MusicActivities.SwordBattle && second.Versions[0].Loops)
                 entries[to] = Handoff(second);
             if (times.Count != 1) continue;
             double ms = times.Single();

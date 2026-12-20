@@ -107,6 +107,8 @@ main { display: grid; grid-template-rows: auto auto minmax(120px, 1fr) 5px var(-
 #vfxPanel .muted, #audioPanel .muted { margin: 6px 0; }
 #audioPanel label { display: flex; gap: 6px; align-items: center; }
 #audioList > div { padding: 6px; border-top: 1px solid var(--line); overflow-wrap: anywhere; }
+#audioList summary { cursor: pointer; }
+#audioList label, #audioList details { margin-top: 4px; }
 #audioList .current { background: var(--sel); }
 #audioList button, #audioList select { margin-right: 6px; }
 #nativeDialog { max-width: 90vw; color: var(--text); background: var(--panel); border: 1px solid var(--line); }

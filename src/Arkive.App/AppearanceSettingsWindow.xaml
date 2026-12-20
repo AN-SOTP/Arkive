@@ -85,7 +85,11 @@
                                Text="Current user only; no administrator access. Double-clicking imports a mod, never installs it." />
                 </StackPanel>
                 <StackPanel Grid.Row="10" Grid.ColumnSpan="2">
-                    <TextBlock x:Name="UpdateVersionText" FontWeight="SemiBold" />
+                    <DockPanel>
+                        <Button x:Name="ReleaseNotesButton" DockPanel.Dock="Right" Content="Release notes"
+                                Click="ReleaseNotes_Click" Margin="6,0,0,0"/>
+                        <TextBlock x:Name="UpdateVersionText" FontWeight="SemiBold" VerticalAlignment="Center" TextWrapping="Wrap"/>
+                    </DockPanel>
                     <CheckBox x:Name="CheckUpdatesCheckBox" Content="Check for application updates on startup" Margin="0,8,0,8" />
                     <TextBlock Text="Public releases need no token. A token is only for builds that update from a private fork: use your own fine-grained token with Contents: read-only access. Stored only in Windows Credential Manager."
                                TextWrapping="Wrap" FontSize="12" Foreground="{DynamicResource TextSecondaryBrush}" />

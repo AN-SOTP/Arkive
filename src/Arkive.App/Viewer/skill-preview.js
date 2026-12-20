@@ -313,6 +313,19 @@ export function createSkillPreview(context) {
         object.quaternion.copy(rotator(holder.socket.rotation, 65536));
       }
     }
+    if (holder && notify.actorAligned && notify.attach) {
+      // Keep the beam on the moving socket, but do not inherit wrist pitch, roll or yaw.
+      // Its offset and any authored rotation are in the caster's frame.
+      const socket = object.position.clone();
+      const bone = parent;
+      parent = root;
+      object.quaternion.identity();
+      object.position.set(0, 0, 0);
+      object.userData.followSocket = (offset) => {
+        bone.updateWorldMatrix(true, false);
+        root.worldToLocal(object.position.copy(socket).applyMatrix4(bone.matrixWorld)).add(offset);
+      };
+    }
     parent.add(object);
     parent.updateWorldMatrix(true, false);
     const scale = new THREE.Vector3().setFromMatrixScale(parent.matrixWorld).x || 1;
@@ -333,6 +346,10 @@ export function createSkillPreview(context) {
     // it grows from, a slash tipped over. The offsets above are not turned by it.
     if (notify.rotation?.some((value) => value)) object.quaternion.multiply(rotator(notify.rotation, 360));
     object.scale.set(units * effectScale[0], units * effectScale[2], units * effectScale[1]);
+    if (object.userData.followSocket) {
+      object.userData.actorOffset = object.position.clone();
+      object.userData.followSocket(object.userData.actorOffset);
+    }
     // An effect the skill does not attach (UE3's bAttach off: dust, decals, impacts) is only placed at its socket when
     // it starts and stays there in the world while the character and its weapon move on. Actions that do not say
     // attach the effects that last a while.
@@ -365,7 +382,7 @@ export function createSkillPreview(context) {
         post: /^FX_Post\./i.test(notify.system),
         projectile: notify.projectile ? { ...notify.projectile } : undefined,
       }));
-      return { ...stage, notifies, projectiles: [] };
+      return { ...stage, bladeMount: data.bladeMounts?.[index], notifies, projectiles: [] };
     }) };
     external.solo = null;
     player.data = data;
@@ -829,7 +846,9 @@ export function createSkillPreview(context) {
       if (clip) animation.posePart(clip, clipTime(stage, clip, local));
       else if (weapon.propIdle && weapon.clips.has(weapon.propIdle)) animation.posePart(weapon.clips.get(weapon.propIdle), 0);
       const bone = weapon.root.parent;
-      const replaced = (player.data?.replacesHandWeapons && /^wp_\d+$/i.test(weapon.socket)) ||
+      const replaced = (stage.bladeMount === 'pair' && /^wp_3$/i.test(weapon.socket)) ||
+        (stage.bladeMount === 'combined' && /^wp_[12]$/i.test(weapon.socket)) ||
+        (player.data?.replacesHandWeapons && /^wp_\d+$/i.test(weapon.socket)) ||
         (player.data?.unarmed && (/^wp_[12]$/i.test(weapon.socket) ||
           (/^wp_3$/i.test(weapon.socket) && weapon.sockets?.some(s => /^startcontrol1$/i.test(s.name)))));
       const inactiveArm = weapon.animatedArm && stage.anim && !clip?.tracks?.some(t => t.rotations > 1 || t.positions > 1);
@@ -932,6 +951,8 @@ export function createSkillPreview(context) {
       });
     }
     for (const item of player.effects) {
+      const binding = item.anchor.userData;
+      binding.followSocket?.(binding.actorOffset);
       const elapsed = Math.min(dt, Math.max(0, t - item.startedAt));
       if (item.speed && item.effect.active) {
         const moving = Math.min(elapsed, Math.max(0, item.stopAt - t + elapsed));

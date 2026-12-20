@@ -11,6 +11,58 @@ internal readonly record struct BossSpot(float X, float Y, float Z, float Facing
 
 public static class BossArenas
 {
+    public static (ZoneMap map, BossPlacement spawn)[] Locations(
+        string packagesRoot, IEnumerable<GameZone> zones, IEnumerable<string> packages,
+        IEnumerable<BossPlacement> placements, CancellationToken token)
+    {
+        var matches = placements.ToLookup(p => p.ZoneId);
+        var selected = zones.Where(z => matches.Contains(z.Id)).ToList();
+        var missing = matches.Select(g => g.Key).Except(selected.Select(z => z.Id)).ToHashSet();
+        if (missing.Count > 0 && ZoneMapSidecar.FindArchive(packagesRoot) is { } archive)
+        {
+            foreach (var (zone, levels) in ZoneMapSidecar.ReadLevels(archive, missing, token))
+                selected.Add(new GameZone(zone, $"Zone {zone} · {string.Join(", ", levels)}", levels));
+        }
+        return RankLocations(ZoneMap.Group(selected, packages), matches, missing);
+    }
+
+    internal static (ZoneMap map, BossPlacement spawn)[] RankLocations(IEnumerable<ZoneMap> maps,
+        ILookup<long, BossPlacement> matches, IReadOnlySet<long> unnamed) =>
+        maps.SelectMany(map => map.Zones.SelectMany(z => matches[z.Id]).Select(p => (map, spawn: p)))
+            // Keep existing named defaults except where we can distinguish the actual fight from its intro.
+            .OrderBy(c => c.spawn is { ZoneId: 37094, NpcId: 480813 } ? -1 : unnamed.Contains(c.spawn.ZoneId) ? 2 :
+                c.spawn.ZoneId is 37803 or 37804 ? 1 : 0)
+            .ThenBy(c => c.spawn.NpcId).ThenBy(c => c.spawn.ZoneId)
+            .DistinctBy(c => (c.map.Key, c.spawn.Origin)).ToArray();
+
+    public static IEnumerable<BossPlacement> EncounterPlacements(IReadOnlySet<long> ids, IReadOnlyList<BossPlacement> placements)
+    {
+        // The boss is placed off-centre once. The three stage markers sit on floor06,
+        // floor24 and a second instance of floor06 in a different environment volume.
+        if (ids.Contains(486101) && placements.Any(p => p is { ZoneId: 37543, NpcId: 486101 }))
+        {
+            var markers = placements.Where(p => p.ZoneId == 37543 && p.NpcId is >= 486121 and <= 486123)
+                .Distinct().ToArray();
+            if (markers.Length == 3 && markers.Select(p => p.NpcId).Distinct().Count() == 3 &&
+                markers.Select(p => p.Origin).Distinct().Count() == 3)
+                return markers.Concat(placements.Where(p => p.ZoneId != 37543 && ids.Contains(p.NpcId)));
+        }
+        return placements.Where(p => ids.Contains(p.NpcId));
+    }
+
+    public static string LocationName(ZoneMap map, BossPlacement spawn) => (spawn.ZoneId, spawn.NpcId) switch
+    {
+        (37543, 486121) => "Final Day · Phase 1 · Gold",
+        (37543, 486122) => "Final Day · Phase 2 · Abyss",
+        (37543, 486123) => "Final Day · Phase 3 · Red",
+        (37803 or 37804, _) => "Thaemine's Despair",
+        (37094, 480813) => "Phantom Astalgia · Gate 5 (legacy)",
+        (37091, 480815) => "Phantom Astalgia · Raid intro",
+        (37094, _) => "Phantom Astalgia · Final gates (legacy)",
+        (37092, _) => "Phantom Astalgia · Middle gates (legacy)",
+        _ => map.Name
+    };
+
     public static BossPlacement CombatCentre(BossPlacement spawn, IEnumerable<(int Mesh, Vector3 Pivot)> floors)
     {
         var centres = floors.Where(f => Math.Abs(f.Pivot.Y - spawn.Origin.Y) < .35f &&
@@ -35,6 +87,40 @@ public static class BossArenas
                 && Math.Abs(a.Size - home.Size) <= home.Size * .01f
                 && Vector3.Distance(Centre(a), Centre(home)) > home.Size)
             .Select(a => spawn with { Origin = Centre(a) + offset }).Distinct().ToArray();
+    }
+
+    // The intact Final Day floor is split across two mesh families. A later cinematic
+    // repeats some sections with different materials. Require one coherent, complete set.
+    public static int[] FinalDayFloor(IReadOnlyList<(string Key, int Material, Matrix4x4 Transform)> pieces)
+    {
+        const string prefix = "bg_rad_kazeroth_n.bg_rad_kazeroth_floor";
+        var keys = Enumerable.Range(0, 27).Select(i => "20" + Suffix(i))
+            .Concat(Enumerable.Range(0, 11).Select(i => "21" + Suffix(i)))
+            .Select(s => prefix + s + "_sm").ToArray();
+        static string Suffix(int i) => i == 0 ? "" : ((char)('a' + i - 1)).ToString();
+
+        var candidates = pieces.Index().ToLookup(p => p.Item.Key, StringComparer.OrdinalIgnoreCase);
+        foreach (var (_, anchor) in candidates[keys[0]])
+        {
+            var origin = anchor.Transform;
+            if (anchor.Material < 0 || origin.M22 <= 0) continue;
+            var selected = new List<int>();
+            foreach (var key in keys)
+            {
+                var matches = candidates[key].Where(p => p.Item.Material == anchor.Material &&
+                    Vector3.DistanceSquared(p.Item.Transform.Translation, origin.Translation) < .0025f &&
+                    Vector3.DistanceSquared(Vector3.TransformNormal(Vector3.UnitX, p.Item.Transform),
+                        Vector3.TransformNormal(Vector3.UnitX, origin)) < .0001f &&
+                    Vector3.DistanceSquared(Vector3.TransformNormal(Vector3.UnitZ, p.Item.Transform),
+                        Vector3.TransformNormal(Vector3.UnitZ, origin)) < .0001f &&
+                    Vector3.DistanceSquared(Vector3.TransformNormal(Vector3.UnitY, p.Item.Transform),
+                        Vector3.TransformNormal(Vector3.UnitY, origin)) < .0001f).Take(2).ToArray();
+                if (matches.Length != 1) break;
+                selected.Add(matches[0].Index);
+            }
+            if (selected.Count == keys.Length) return selected.ToArray();
+        }
+        return [];
     }
 
     public static int[] PlatformQuarters(IReadOnlyList<Matrix4x4> transforms)

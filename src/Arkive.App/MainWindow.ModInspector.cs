@@ -11,8 +11,12 @@ public partial class MainWindow
         var several = selected.Length > 1;
         var row = selected.FirstOrDefault();
         ModSelectionActions.Visibility = several ? Visibility.Collapsed : Visibility.Visible;
+        ModViewerButton.Visibility = !several && row != null && DefaultViewerAsset(row.Entry) != null
+            ? Visibility.Visible : Visibility.Collapsed;
+        ModViewerButton.IsEnabled = idle && row is { Status.FileMissing: false } && _modRender == null;
         ModGroupActions.Visibility = several ? Visibility.Visible : Visibility.Collapsed;
-        ModGroupActions.IsEnabled = idle;
+        ModGroupActions.IsEnabled = CanToggleMods;
+        ModGroupPriority.IsEnabled = ModGroupPack.IsEnabled = idle;
         ModPriorityActions.Visibility = selected.Length == 1 ? Visibility.Visible : Visibility.Collapsed;
         ModPriorityActions.IsEnabled = idle;
         ModRenameButton.IsEnabled = idle && row is not null && !row.Status.FileMissing;
@@ -83,6 +87,16 @@ public partial class MainWindow
         OpenActionsMenu(anchor, ModLibraryRowMenu);
     }
 
+    private void ModAssets_SizeChanged(object sender, SizeChangedEventArgs e)
+    {
+        // The inspector docks to the right or below. Keep the useful columns readable in
+        // both; the details disclosure always contains every field, even without a mouse.
+        ReadOnlySpan<int> widths = [0, 0, 552, 752, 920, 398, 1110, 1010, 1240];
+        var grid = (DataGrid)sender;
+        for (int i = 2; i < grid.Columns.Count; i++)
+            grid.Columns[i].Visibility = e.NewSize.Width >= widths[i] ? Visibility.Visible : Visibility.Collapsed;
+    }
+
     private void ShowModConflicts_Click(object sender, RoutedEventArgs e) => ModLibraryConflictsTab.IsSelected = true;
 
     private async void EnableGroup_Click(object sender, RoutedEventArgs e) =>
@@ -112,14 +126,14 @@ public partial class MainWindow
             await SaveGroupPriorityAsync(rows, priority, relative: false);
     }
 
-    private Task SaveGroupPriorityAsync(ModLibraryRow[] rows, int value, bool relative) =>
-        RunModLibraryOperationAsync("Mod priority", async () =>
+    private Task SaveGroupPriorityAsync(ModLibraryRow[] rows, int value, bool relative)
+    {
+        var settings = rows.Select(row => row.Setting with { Priority = relative ? row.Priority + value : value }).ToArray();
+        if (settings.Any(s => s.Priority is < ArkiveModLibrary.MinimumPriority or > ArkiveModLibrary.MaximumPriority))
         {
-            var ids = rows.Select(row => row.Entry.ModId).ToArray();
-            if (relative) await _arkiveModLibrary.RaisePrioritiesAsync(ids, value);
-            else await _arkiveModLibrary.SetPrioritiesAsync(ids, value);
-            await SynchronizeModSelectionsAsync("mod priorities changed", onlyIfChanged: true,
-                deferWorkspace: true, changedModIds: ids);
-            return $"Updated {ids.Length} priorities. Review changes before applying.";
-        });
+            ModLibraryStatusText.Text = "A selected mod is already at the priority limit.";
+            return Task.CompletedTask;
+        }
+        return StageSelection(settings, $"Updated {settings.Length} priorities.");
+    }
 }

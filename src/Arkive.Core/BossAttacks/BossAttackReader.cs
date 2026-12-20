@@ -43,6 +43,7 @@ public static class BossAttackReader
         var decals = new HashSet<int>();
         foreach (var notify in actions.SelectMany(action => action.Notifies))
         {
+            if (notify.Disabled && notify.Kind == "Effect") continue;
             if (notify.SkillEffectId is { } id) hits.Add(id);
             if (notify.Decal is { } decal)
             {
@@ -81,6 +82,9 @@ public static class BossAttackReader
         var events = new List<BossAttackEvent>();
         foreach (var notify in stage.Notifies)
         {
+            // Different outcomes can contain the same projectile rows, individually enabled
+            // for the directions that failed (e.g. Kazeros's three damage checks).
+            if (notify.Disabled && notify.Kind == "Effect") continue;
             if (notify.SkillEffectId is { } id && hits(id) is { } hit)
             {
                 var kind = hit.Kind switch
@@ -121,13 +125,26 @@ public static class BossAttackReader
             else if (notify.Branch is { } branch)
             {
                 // Some conditions point one past the variant. Never follow that index into the next variant.
-                var stages = branch.IsNext ? (index + 1 < end ? [index + 1] : []) : branch.Stages
+                // File order need not be playback order. A turn can jump over its opposite
+                // and an appended windup can return to an earlier release stage.
+                var nextIndex = stage.NextStage is > 0 ? stage.NextStage.Value : index - start + 1;
+                int[] stages = branch.IsNext
+                    ? (nextIndex < end - start && nextIndex != index - start ? [start + nextIndex] : [])
+                    : branch.Stages
                     .Where(target => target >= -1 && target <= end - start)
                     .Select(target => target == end - start ? BossAttackEvent.EndVariant : target < 0 ? -1 : start + target).ToArray();
                 var valid = branch.IsNext || stages.Length == branch.Stages.Count;
+                var hasFallback = false;
+                if (valid && branch.Otherwise is { } other && other >= 0 && other < end - start &&
+                    !stages.Contains(start + other))
+                {
+                    stages = [.. stages, start + other];
+                    hasFallback = true;
+                }
                 events.Add(new BossAttackEvent("move", notify.Start, 0)
                 {
                     Condition = branch.Condition,
+                    HasFallback = hasFallback,
                     Stages = valid ? stages : [],
                     Chances = valid ? branch.Chance : null,
                     Hit = branch.SkillEffectId is { } checkedHit ? hits(checkedHit) : null,

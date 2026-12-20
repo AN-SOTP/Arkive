@@ -55,7 +55,44 @@ const { secondaryMotion } = await import(new URL('secondary-motion.js', viewer))
   geometry.attributes.skinWeight.array.fill(0);
   assert.equal(secondaryMotion(root, clip).count, 0, 'unused skeleton chains must stay still');
 }
-const { crossingCues } = await import(new URL('boss-audio.js', viewer));
+const { planCue, cueVoices, switchKey, timeline } = await import(new URL('boss-audio-plan.js', viewer));
+{
+  const timing = { probability: 100, delayMs: 120, fadeMs: 25 };
+  const pick = { mode: 'random', randomMode: 'normal', avoidRepeatCount: 1, usesWeights: true,
+    playlist: [{ nodeId: 3, weight: 3 }, { nodeId: 4, weight: 1 }] };
+  const sw = { groupType: 'switch', groupId: 700, defaultSwitchId: 10,
+    cases: [{ switchId: 10, nodeIds: [2] }, { switchId: 20, nodeIds: [3, 4] }] };
+  const rules = { actions: [{ isPlay: true, targetId: 1, timing },
+    { isPlay: false, typeCode: 0x0103, targetId: 18, timing: { ...timing, delayMs: 0 } }],
+    nodes: { 1: { switch: sw, parent: 5, delay: .05 }, 2: { pick, delay: 0 },
+      3: { source: 31, delay: 0 }, 4: { source: 42, delay: 0, properties: { volumeDb: -2 } },
+      5: { delay: 0, properties: { volumeDb: -1, pitchCents: 100 } } } };
+  const cue = { rules, actor: 'a', time: 3, sources: [31, 42] }, history = new Map(), switches = new Map();
+  const choose = (x, actor = 'a') => planCue({ ...cue, actor }, history, switches, () => x);
+  assert.equal(choose(.7).voices[0].id, 31);
+  const second = choose(.1).voices[0];
+  assert.deepEqual([second.id, second.db, second.cents, second.fadeMs], [42, -3, 100, 25]);
+  assert.equal(choose(.8, 'b').voices[0].id, 42);
+  switches.set(switchKey(sw, 'a'), 20);
+  const plan = choose(0);
+  assert.deepEqual(plan.voices.map(v => v.id), [31, 42]);
+  const events = timeline([{ ...cue, plan }]);
+  assert.deepEqual(events.map(v => v.time), [3, 3.17, 3.17]);
+  assert.equal(events[0].local, true);
+  assert.deepEqual(cueVoices({ ...cue, plan, chosen: 42 }).map(v => v.id), [42]);
+  timing.probability = 10;
+  assert.equal(choose(.2).voices.length, 0);
+  timing.probability = 100;
+  switches.clear();
+  history.clear();
+  pick.randomMode = 'shuffle';
+  pick.avoidRepeatCount = 0;
+  assert.deepEqual([0, 0, 0].map(x => choose(x).voices[0].id), [31, 42, 31]);
+  pick.mode = 'sequence';
+  history.clear();
+  assert.deepEqual([.8, 0, .8].map(x => choose(x).voices[0].id), [31, 42, 31]);
+}
+const { crossingCues, syncSource } = await import(new URL('boss-audio.js', viewer));
 {
   const events = [
     { time: 0, sources: [1] }, { time: .001, sources: [2] },
@@ -69,6 +106,13 @@ const { crossingCues } = await import(new URL('boss-audio.js', viewer));
   assert.deepEqual(crossingCues(events, 4.101, 8.24), events.slice(-2));
   assert.deepEqual(crossingCues(events, null, 8.24), []);
   assert.deepEqual(crossingCues(events, 9, 0), [events[0]]);
+  const cast = { time: .001, event: 'cast', sources: [11, 12], chosen: 12 };
+  const next = { ...cast, time: 2.83, chosen: null };
+  assert.equal(syncSource(cast), 12);
+  assert.equal(syncSource({ ...cast, chosen: 99 }), null);
+  assert.equal(syncSource({ ...cast, sources: [12], missing: 1 }), 12);
+  assert.deepEqual(crossingCues([cast, next], 0, 3), [cast]);
+  assert.equal(syncSource(next), null);
   assert.deepEqual(crossingCues([{ time: 1, sources: [1], missing: 1 }], 0, 1), []);
 }
 const { animateUniforms, applyPreviewLighting } = await import(new URL('uniform-animation.js', viewer));
@@ -141,6 +185,16 @@ const fx = new ParticleEffect({ model, root, parent, assets });
   offset.hasDynamic = true;
   assert.equal(offset.pickShader().factory, 'fparticleoffsetcentervertexfactory');
   offset.hasDynamic = previous;
+  const atlas = emitter('fire', 1, moduleOf('subuv', { subimageindex: table(1.25) }));
+  Object.assign(atlas.modules[0].values, { boffsetcenter: false, interpolationmethod: 'psuvim_linear_blend',
+    subimages_horizontal: 6, subimages_vertical: 6 });
+  const fire = new EffectAssets();
+  fire.textures.spark = { shader: { factories: { fparticledynamicparametervertexfactory: 'plain',
+    fparticlesubuvdynamicparametervertexfactory: 'atlas' }, shaders: { plain: shader, atlas: shader } } };
+  const burst = new ParticleEffect({ root, parent, assets: fire, model: { emitters: [atlas] } });
+  assert.equal(burst.emitters[0].pickShader().id, 'atlas');
+  assert.equal(burst.emitters[0].material.defines.ARK_COPY_SPRITE, 1);
+  burst.dispose();
 }
 {
   const same = new ParticleEffect({ root, parent, assets, model: { emitters: [
@@ -328,7 +382,20 @@ overlap.dispose();
   const fx = new ParticleEffect({ root, parent, assets: meshes, model: { emitters: [
     split(1, true), split(2, false), split(3, true, moduleOf('meshmaterial', {})),
   ] } });
+  assert.ok(fx.emitters.every(e => e.meshPending));
   loaded({ scene });
+  assert.ok(fx.emitters.every(e => !e.meshPending));
+  const fail = new EffectAssets();
+  fail.meshes.split = 'unavailable';
+  let failed, refreshed = 0;
+  fail.gltfLoader.load = (_, done, progress, error) => { failed = error; };
+  fail.onGeometry = () => refreshed++;
+  const failedFx = new ParticleEffect({ root, parent, assets: fail, model: { emitters: [split(1, true)] } });
+  failed();
+  assert.equal(refreshed, 1);
+  assert.equal(failedFx.emitters[0].meshPending, false);
+  fail.mesh('split', geometry => assert.equal(geometry, null));
+  failedFx.dispose();
   const [both, single, slots] = fx.emitters.map(e => e.geometry);
   assert.equal(both.attributes.position.count, 8);
   assert.equal(both.attributes.position.getX(4), 150);
@@ -1258,7 +1325,37 @@ const { alignFixedWarnings, groundFan, exampleTurn, sampleProjectile, tracePath,
   assert.deepEqual(sampleProjectile(effect, 1), impact);
 }
 
-const { bossCueAt, bossCueRoutes, defaultBranch } = await import(new URL('boss-cues.js', viewer));
+const { bossCueAt, bossCueRoutes, defaultBranch, unlinkedStages, fusionOutcomes, matchesDifficulty } = await import(new URL('boss-cues.js', viewer));
+{
+  assert.ok(matchesDifficulty({ mode: 'Extreme Hard', evidence: 'rule' }, 'Extreme', 'rule'));
+  assert.ok(!matchesDifficulty({ mode: 'Hard', evidence: 'variant' }, 'Extreme', 'variant'));
+  assert.ok(!matchesDifficulty({ mode: 'Extreme', evidence: 'candidate' }, 'Extreme', 'exclusive'));
+  assert.ok(matchesDifficulty({ mode: 'Extreme Normal', evidence: 'variant' }, 'Extreme', ''));
+  assert.ok(matchesDifficulty({ mode: 'Extreme', evidence: 'candidate' }, 'Extreme', 'additions'));
+  assert.ok(matchesDifficulty({ mode: 'Extreme Hard', evidence: 'exclusive' }, 'Extreme', 'additions'));
+  assert.ok(!matchesDifficulty({ mode: 'Extreme Hard', evidence: 'rule' }, 'Extreme', 'additions'));
+  assert.ok(!matchesDifficulty({ mode: 'Extreme Hard', evidence: 'rule' }, 'Hard', ''));
+  const labels = ['3곳 모두 저지 실패', '좌측만 저지 성공', '우측만 저지 성공', '후방만 저지 성공',
+    '좌우측 저지 성공', '좌후측 저지 성공', '우후측 저지 성공', '저지 성공 시'];
+  const split = stages => ({ events: [{ kind: 'move', condition: 'MultipleStatusEffect', stages }] });
+  const attack = { id: 4300084, variantStarts: [0, 1], stages: [
+    split([1]), split([2, 3, 4]), split([5, 6, 7]), split([8, 9, 10, 11]),
+    ...labels.map(name => ({ name, events: [] }))] };
+  const routes = fusionOutcomes(attack, 1);
+  assert.equal(routes.length, 8);
+  assert.deepEqual(routes[0], { index: 11, label: 'All three', choices: [1, 3] });
+  assert.deepEqual(routes.at(-1), { index: 4, label: 'None', choices: [2] });
+  assert.deepEqual(fusionOutcomes(attack, 0), []);
+  attack.stages[2] = split([1, 6, 7]);
+  assert.deepEqual(fusionOutcomes(attack, 1), []);
+}
+{
+  const stages = [[1, 3, -1], [0], [], [], [], [], []].map((targets, index) => ({
+    index, anim: index < 5 ? 'attack' : null, events: targets.length ? [{ kind: 'move', stages: targets }] : [],
+    visualEnd: index === 5 ? 1 : 0
+  }));
+  assert.deepEqual(unlinkedStages({ stages, variantStarts: [0, 4] }).map(s => s.index), [2, 5]);
+}
 {
   assert.equal(defaultBranch([-2, 1]), 1);
   assert.equal(defaultBranch([-1, 1]), 0);

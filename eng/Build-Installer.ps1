@@ -15,6 +15,10 @@ $sourceVersion = $properties.SelectSingleNode('/Project/PropertyGroup/Version').
 if (-not $Version) { $Version = $sourceVersion }
 if ($Version -notmatch '^\d+\.\d+\.\d+$') { throw 'Version must be major.minor.patch.' }
 if ($Version -ne $sourceVersion) { throw "Version $Version disagrees with Directory.Build.props ($sourceVersion). Update Directory.Build.props instead of overriding the version." }
+$notes = Join-Path $root "eng/release-notes/$Version.txt"
+if (-not (Test-Path -LiteralPath $notes -PathType Leaf) -or [string]::IsNullOrWhiteSpace((Get-Content -LiteralPath $notes -Raw))) {
+    throw "Add release notes at $notes before building the installer."
+}
 if (-not $ToolsDirectory) { $ToolsDirectory = Join-Path $root 'tools\external' }
 if (-not $IsccPath) {
     $candidates = @((Join-Path $root 'tools\build-tools\inno\ISCC.exe'),

@@ -67,16 +67,14 @@ public partial class MainWindow
                 var choices = await Task.Run(() =>
                 {
                     var ids = boss.NpcIds.ToHashSet();
-                    var matches = placements.Where(p => ids.Contains(p.NpcId)).ToLookup(p => p.ZoneId);
-                    var maps = ZoneMap.Group(zones.Zones.Where(z => matches.Contains(z.Id)), files.Keys);
-                    return maps.SelectMany(map => map.Zones.SelectMany(z => matches[z.Id]).Select(p => (map, spawn: p)))
-                        .OrderBy(c => c.spawn.NpcId).ThenBy(c => c.spawn.ZoneId)
-                        .DistinctBy(c => (c.map.Key, c.spawn.Origin)).ToArray();
+                    return BossArenas.Locations(root, zones.Zones, files.Keys,
+                        BossArenas.EncounterPlacements(ids, placements), token);
                 }, token);
                 if (selected >= choices.Length) throw new InvalidOperationException("No recorded placement in an indexed map for this boss.");
                 var (map, spawn) = choices[selected];
-                Status($"Preparing {map.Name}…");
-                var progress = new ArenaProgress(p => Status($"{map.Name} · {p.Stage} {p.Completed}/{p.Total}"));
+                var name = BossArenas.LocationName(map, spawn);
+                Status($"Preparing {name}…");
+                var progress = new ArenaProgress(p => Status($"{name} · {p.Stage} {p.Completed}/{p.Total}"));
                 var (directory, scene) = await BuildZoneSceneAsync(map, progress, token, bossArena: true);
                 if (scene.Environments.Count == 0) throw new InvalidDataException("The map has no usable environment.");
                 var alternatives = BossArenas.AlternatePlatforms(spawn, scene.Arenas)
@@ -93,9 +91,9 @@ public partial class MainWindow
                 PostBossAttacks(new
                 {
                     type = "arena", request, selected, variant, env.Cubemap, env.CubemapAngle,
-                    locations = choices.Select((c, i) => $"{i + 1}. {c.map.Name} · {c.spawn.NpcId}"),
+                    locations = choices.Select((c, i) => $"{i + 1}. {BossArenas.LocationName(c.map, c.spawn)} · {c.spawn.NpcId}"),
                     alternatives = alternatives.Length,
-                    text = variant == 0 ? map.Name : $"{map.Name} · alternate platform {variant}"
+                    text = variant == 0 ? name : $"{name} · alternate platform {variant}"
                 });
             }
             finally { _arenaBuild.Release(); }

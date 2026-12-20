@@ -25,7 +25,7 @@ export function captureFrame(viewer, player, live = false, scene = null) {
   const geometryIds = new Map();
   // Static geometry is shared across instances and frames; it must not consume the simulation allowance.
   let meshWords = 2_400_000, budget = 65_536 * 20, omitted = 0, needsColour = false;
-  let omission;
+  let omission, pendingMesh = false;
   function omit(effect, emitter, reason) {
     omitted++;
     omission ??= `${reason} · ${effect.systemKey ?? effect.model?.system ?? 'effect'} · ${emitter.model.name}`;
@@ -40,6 +40,7 @@ export function captureFrame(viewer, player, live = false, scene = null) {
       const sim = live && e.nativeVisible ? e.nativePlan : null;
       const n = sim ? 0 : offset ? e.distortionCount : e.geometry?.instanceCount ?? 0;
       if ((!n && !sim) || !e.object.visible) continue;
+      if (e.meshPending) { pendingMesh = true; continue; }
       if (sim) effect.parent?.updateWorldMatrix(true, false);
       e.object.updateWorldMatrix(true, false);
       e.object.userData.prepareParticles?.(camera);
@@ -154,7 +155,7 @@ export function captureFrame(viewer, player, live = false, scene = null) {
     projection[14] *= 0.01;
   }
   return { view, projection, sockets,
-    aspect: camera.aspect, time: player.time, groups, meshes, omitted, omission, width, height, scene,
+    aspect: camera.aspect, time: player.time, groups, meshes, omitted, omission, pendingMesh, width, height, scene,
     shaders: live && scene?.upload ? shaderHints(player.warm?.effects ?? (viewer.centimetres ? player.effects.map(item => item.effect) : [])) : null,
     depth: live ? inputs?.depth : encode(inputs?.depth), colour: live ? inputs?.colour : encode(inputs?.colour) };
 }

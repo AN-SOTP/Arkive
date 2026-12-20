@@ -492,7 +492,19 @@ async function loadModel() {
   const parts = scene.parts?.length ? scene.parts : [{ modelUrl: scene.modelUrl, materialOffset: 0, materialCount: scene.materials.length }];
   const root = new THREE.Group();
   for (const [partIndex, part] of parts.entries()) {
-    const gltf = await new GLTFLoader().loadAsync(state.base + part.modelUrl);
+    const loader = new GLTFLoader();
+    if (state.savedMod) {
+      // Saved mods only need the embedded mesh and local viewer resources.
+      const base = new URL(state.base);
+      loader.manager = new THREE.LoadingManager();
+      loader.manager.setURLModifier(url => {
+        const source = new URL(url, base);
+        if (source.protocol !== 'blob:' && source.protocol !== 'data:' && source.origin !== base.origin)
+          throw new Error('External mesh resource in saved mod.');
+        return url;
+      });
+    }
+    const gltf = await loader.loadAsync(state.base + part.modelUrl);
     const summoned = partIndex >= (scene.summonStart ?? Infinity);
     if (summoned) {
       gltf.scene.userData.attached = true;
@@ -507,8 +519,13 @@ async function loadModel() {
       let local = original?.userData?.arkiveMaterialSlot;
       if (local === undefined) {
         const name = original?.name?.replace(/\.\d{3}$/, '');
-        local = scene.materials.slice(part.materialOffset, part.materialOffset + part.materialCount)
-          .findIndex((m) => m.name === name || m.reference === name || m.name === original?.name);
+        const materials = scene.materials.slice(part.materialOffset, part.materialOffset + part.materialCount);
+        local = materials.findIndex((m) => m.name === name || m.reference === name || m.name === original?.name);
+        if (local < 0 && state.savedMod && name) {
+          const tail = name.replace(/'$/, '').split('.').pop().toLowerCase();
+          const match = m => m.name.toLowerCase() === tail;
+          if (materials.filter(match).length === 1) local = materials.findIndex(match);
+        }
       }
       object.userData.slot = local < 0 ? -1 : local + part.materialOffset;
       object.userData.part = partIndex;
@@ -1047,6 +1064,13 @@ async function load(message) {
   $('loading').textContent = `Loading ${message.scene.object.objectName}…`;
   if (message.remember === false) preferences.remember = false;
   if (!preferences.restored) restorePreferences();
+  state.modStill = !!message.modStill;
+  state.savedMod = state.modStill || !!message.savedMod;
+  if (state.savedMod) $('umodelButton').hidden = true; // UModel would open the package, not this archive.
+  if (message.modStill) {
+    state.toggles.grid = false;
+    resize();
+  }
   if (Number.isFinite(message.studioYaw)) {
     const previous = state.studioAngle ?? 0;
     state.studioAngle = -message.studioYaw * Math.PI / 32768;
@@ -1103,11 +1127,27 @@ async function load(message) {
     } else {
       showLod(scene.lods[0]?.index ?? 0);
       focus();
+      if (message.modStill) {
+        // Fit the projected bounds, not the enclosing sphere; fit sleeves and long skirts as well.
+        const size = state.bounds.getSize(new THREE.Vector3());
+        const half = size.multiplyScalar(0.5);
+        const direction = camera.position.clone().sub(controls.target).normalize();
+        const right = new THREE.Vector3().crossVectors(direction, camera.up).normalize();
+        const up = new THREE.Vector3().crossVectors(right, direction);
+        const tan = Math.tan(THREE.MathUtils.degToRad(camera.fov / 2));
+        const extent = axis => half.x * Math.abs(axis.x) + half.y * Math.abs(axis.y) + half.z * Math.abs(axis.z);
+        const distance = Math.max(extent(up), extent(right) / camera.aspect) * 1.06 / tan + extent(direction);
+        if (Number.isFinite(distance) && distance > 0) {
+          camera.position.copy(controls.target).addScaledVector(direction, distance);
+          controls.update();
+        }
+      }
     }
   } catch (error) {
     $('statusbar').textContent = `Could not load the model: ${error.message}`;
+    if (state.savedMod) { post({ type: state.modStill ? 'modStillFailed' : 'savedModFailed' }); return; }
   }
-  if (!embeddedHost) {
+  if (!embeddedHost && !state.modStill) {
     renderMaterials();
     renderTextures();
     try {
@@ -1117,7 +1157,7 @@ async function load(message) {
   }
   const counts = scene.materials.reduce((a, m) => (a[m.recipe.status] = (a[m.recipe.status] ?? 0) + 1, a), {});
   const games = scene.materials.filter((m) => m.gameShader).length;
-  $('statusbar').textContent = (scene.edits ? `With your edits (${scene.edits.applied.length}) · ` : '') +
+  $('statusbar').textContent = (state.savedMod ? 'Saved mod · ' : scene.edits ? `With your edits (${scene.edits.applied.length}) · ` : '') +
     `${scene.object.packageAlias}.${scene.object.objectName} · ${scene.materials.length} materials ` +
     `(${games} using the game's shader; recipes: ${counts.verified ?? 0} verified, ${counts.inferred ?? 0} inferred, ${counts.fallback ?? 0} stored-texture) · ` +
     `${scene.textures.length} textures · prepared in ${scene.preparationSeconds}s`;

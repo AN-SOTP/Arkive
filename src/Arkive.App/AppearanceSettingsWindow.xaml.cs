@@ -16,6 +16,7 @@ public partial class AppearanceSettingsWindow : Window
     {
         InitializeComponent();
         _checkUpdates = checkUpdates;
+        if (ReleaseNotes.Content is null) ReleaseNotesButton.Visibility = Visibility.Collapsed;
         CheckUpdatesCheckBox.IsChecked = checkForUpdatesOnStartup;
         UpdateVersionText.Text = $"Arkive {Arkive.Core.Updates.ArkiveReleasePolicy.CurrentVersion.ToString(3)} — application updates";
         UpdateStatusText.Text = "Downloads and installation happen only after you click Install update.";
@@ -55,6 +56,8 @@ public partial class AppearanceSettingsWindow : Window
         try { UpdateCredentialStore.Delete(); UpdateTokenBox.Clear(); UpdateStatusText.Text = "Access token removed."; }
         catch (System.ComponentModel.Win32Exception) { UpdateStatusText.Text = "Windows could not remove the credential."; }
     }
+
+    private void ReleaseNotes_Click(object sender, RoutedEventArgs e) => ReleaseNotes.Show(this);
 
     private async void CheckUpdates_Click(object sender, RoutedEventArgs e)
     {

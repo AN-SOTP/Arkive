@@ -30,6 +30,25 @@ internal static class ParticlePreviewChecks
             (sprite with { SimulatedCount = CascadeEmitter.Limit }).Supported(layout) &&
             !(sprite with { SimulatedCount = CascadeEmitter.Limit + 1 }).Supported(layout),
             "Expanded beam points and live particles must have separate bounds.");
+
+        var pair = sprite with { Instances = new float[2 * NativeParticleGroup.Stride] };
+        pair.Instances[NativeParticleGroup.Stride + 7] = .25f;
+        DxbcStageParameter[] position = [new("POSITION", 0, 0, 0, 0, 0)];
+        var vertices = Enumerable.Repeat(Vector4.One, 12).ToArray();
+        pair.WriteSprites(Matrix4x4.Identity, position, Vector3.Zero, vertices, sceneColour: true);
+        Program.Check(vertices.Take(6).All(v => v == Vector4.Zero) && vertices.Skip(6).All(v => v.W == 1),
+            "A fully faded screen copy must not cover earlier effects or suppress a live neighbour.");
+        pair.WriteSprites(Matrix4x4.Identity, position, Vector3.Zero, vertices);
+        Program.Check(vertices.All(v => v.W == 1), "Additive shaders may emit light at zero coverage.");
+        pair.Instances[4] = -.5f;
+        pair.Instances[5] = 3;
+        pair.Instances[7] = .9f;
+        DxbcStageParameter[] colour = [new("TEXCOORD", 1, 0, 0, 0, 0)];
+        pair.WriteSprites(Matrix4x4.Identity, colour, Vector3.Zero, vertices, additive: true);
+        Program.Check(vertices.Take(6).All(v => v == new Vector4(0, 3, 0, .9f)),
+            "Negative additive tints must not darken the scene or clip HDR highlights.");
+        pair.WriteSprites(Matrix4x4.Identity, colour, Vector3.Zero, vertices);
+        Program.Check(vertices[0].X == -.5f, "Other passes retain signed tint inputs.");
     }
 
     private static void CheckGroundProjection()
@@ -200,6 +219,17 @@ internal static class ParticlePreviewChecks
             context.UpdateSubresource(model, scene, 0, size * 16);
             compositor.Draw(effects, view, size, size, pixels, offsets, null, null, null, 0, -1, false, false, enableBloom: false);
             Program.Check(pixels[centre * 4 + 3] == 0, "Distortion left coverage at the old silhouette.");
+            int Green(float alpha)
+            {
+                model[centre] = Vector4.UnitW;
+                overlay[centre] = new(8, 1.4f, .08f, alpha);
+                context.UpdateSubresource(model, scene, 0, size * 16);
+                context.UpdateSubresource(overlay, effects, 0, size * 16);
+                compositor.Draw(effects, view, size, size, pixels, null, null, null, null, 0, -1, false, false, enableBloom: false);
+                return pixels[centre * 4 + 1];
+            }
+            Program.Check(Green(0) < 130 && Green(1) > 210 && pixels[centre * 4 + 2] < 100,
+                "Bright opaque cores should roll off by channel without whitening additive light or lifting blue.");
             model[centre + 1] = Vector4.UnitW;
             Halo(.4f, 0, false);
             Array.Fill(pixels, (byte)0xab);
@@ -342,6 +372,15 @@ internal static class ParticlePreviewChecks
             SkillPreviewService.UsesBareHands(jab with { Stages = [stage with { Notifies = [arm with { Kind = "Trails" }] }] }) ||
             SkillPreviewService.UsesBareHands(jab with { Name = "unknown" }))
             throw new InvalidOperationException("NPC hand stance inference failed.");
+        var mounts = SkillPreviewService.ArchdemonMounts(4301346, [
+            stage with { Notifies = [arm with { Socket = "WP_1" }] },
+            stage with { Notifies = [] },
+            stage with { Notifies = [arm with { Socket = "wp_3" }] }]);
+        Program.Check(mounts is ["pair", "pair", "combined"] &&
+            SkillPreviewService.ArchdemonMounts(4301342, [stage]) == null &&
+            SkillPreviewService.UsesBareHands(new SkillAction(4301343, "rush", [])) &&
+            SkillPreviewService.UsesBareHands(new SkillAction(4301344, "hellfire", [])),
+            "Regional Archdemon actions must choose one weapon stance at a time.");
         var old = Directory.CreateDirectory(Path.Combine(root, "flare", "export", "fx_01", "MaterialInstanceConstant"));
         File.WriteAllText(Path.Combine(old.FullName, "flare.props.txt"), "");
         if (ParticleAssetFinder.MaterialFolder(root, "flare", "fx_01") != Path.Combine(root, "flare") ||
@@ -576,7 +615,7 @@ internal static class ParticlePreviewChecks
                     {"kind":"projectile","start":1,"projectileId":7,"launch":{"x":0,"y":500,"angle":90,"turn":90,"seed":218},
                      "hit":{"id":9,"offsetAngleRandom":330,"area":{"shape":"none","origin":0,"offsetX":0,"offsetY":500,"offsetAngle":0}}}]}]},
                   {"id":2,"name":"Wings","title":"Wings","hitCount":0,"variantStarts":[0,1],
-                   "difficulties":[{"mode":"Extreme Hard","evidence":"variant","detail":"Replacement"},{"mode":"Hell","evidence":"exclusive","detail":"Name"}],"stages":[
+                   "difficulties":[{"mode":"Extreme Hard","evidence":"variant","detail":"Replacement"},{"mode":"Extreme Normal","evidence":"rule","detail":"Override"},{"mode":"Extreme","evidence":"candidate","detail":"Event"},{"mode":"Hell","evidence":"exclusive","detail":"Name"}],"stages":[
                     {"index":0,"name":"First","duration":1,"events":[{"kind":"counter","start":0.2,"duration":0.5}]},
                     {"index":1,"name":"Second","duration":2,"events":[{"kind":"warning","start":0.1,"duration":1,"justGuard":true,
                      "hit":{"id":12,"area":{"shape":"circle","range":100,"inner":0,"origin":0,"x":0,"y":0,"angle":0}}}]}]}]}
@@ -591,7 +630,13 @@ internal static class ParticlePreviewChecks
                 setFilter('difficultyFilter', 'Extreme');
                 """);
             await Expect("document.querySelectorAll('#attackList [data-id]').length === 1 && document.querySelector('.difficulty').title.includes('Replacement')");
-            await page.ExecuteScriptAsync("setFilter('evidenceFilter','label')");
+            await Expect("document.querySelectorAll('#attackList .difficulty').length === 1 && document.querySelector('.difficulty').textContent === 'Extreme' && document.querySelector('.difficulty').title.includes('Extreme Normal')");
+            await Expect("[...document.querySelectorAll('#difficultyFilter option')].filter(o => o.textContent.startsWith('Extreme')).length === 1");
+            await page.ExecuteScriptAsync("setFilter('evidenceFilter','additions')");
+            await Expect("document.querySelector('.difficulty').title.includes('Replacement')");
+            await page.ExecuteScriptAsync("setFilter('difficultyFilter','Hard')");
+            await Expect("!document.querySelector('#attackList [data-id]') && !document.getElementById('evidenceFilter').value");
+            await page.ExecuteScriptAsync("setFilter('difficultyFilter','Extreme'); setFilter('evidenceFilter','label')");
             await Expect("!document.querySelector('#attackList [data-id]')");
             await page.ExecuteScriptAsync("setFilter('evidenceFilter','exclusive'); setFilter('difficultyFilter','Hell')");
             await Expect("document.querySelector('.difficulty.exclusive').textContent === 'Hell only' && !document.querySelector('.difficulty:not(.exclusive)')");
@@ -661,6 +706,64 @@ internal static class ParticlePreviewChecks
             await Expect("document.querySelectorAll('#attackList .row').length === 1 && document.querySelector('#paths [data-variant]').value === '0' && document.querySelector('#events').textContent.includes('Counter window')");
             Console.WriteLine("PASS: counter and Just Guard filters, search and badges select their own playable variants");
             Console.WriteLine("PASS: particle WebGL scene samplers, Boss Attacks isolation and native frame request");
+            await page.ExecuteScriptAsync("""
+                (async () => {
+                  const { createAttackAudio } = await import('./boss-audio.js');
+                  const byId = id => document.getElementById(id);
+                  const audio = createAttackAudio(byId, () => {}, t => window.cueJump = t, () => {});
+                  const cue = { actor: 'boss', animation: 'cast', event: 'voice', step: 1, time: .001, offset: .001 };
+                  const events = [{ available: [41, 42], missing: 0 }, { available: [41, 42], missing: 0 },
+                    { available: [], missing: 1, missingIds: [77] }];
+                  const attack = [cue, { ...cue, step: 2, time: 2.83 }, { ...cue, event: 'missing' }];
+                  audio.reset(8, attack);
+                  await audio.receive({ request: 8, events });
+                  const list = byId('audioList');
+                  list.querySelector('select').value = '42';
+                  list.querySelector('input').click();
+                  list.querySelector('button').click();
+                  window.checkedAudio = byId('audioStatus').textContent.includes('1 chosen · 1 manual · 1 unresolved')
+                    && !list.children[1].querySelector('input').checked && list.querySelector('details').textContent.includes('77');
+                  audio.reset(9, attack);
+                  await audio.receive({ request: 8, events });
+                  window.checkedAudio &&= !list.querySelector('select');
+                  await audio.receive({ request: 9, events });
+                  window.resetAudio = !list.querySelector('input').checked;
+                  const timing = { delayMs: 0, fadeMs: 0, probability: 100 };
+                  const rules = { actions: [{ isPlay: true, targetId: 1, timing }], nodes: {
+                    1: { delay: 0, switch: { groupType: 'switch', groupId: 30, defaultSwitchId: 10, cases: [
+                      { switchId: 10, nodeIds: [2] }, { switchId: 20, nodeIds: [3] }] } },
+                    2: { delay: 0, layers: [3, 4] }, 3: { delay: 0, source: 41 }, 4: { delay: .1, source: 42 }
+                  } };
+                  audio.reset(10, [cue]);
+                  await audio.receive({ request: 10, events, ids: [7], rules: { 7: rules }, languages: { 42: 'korean' },
+                    variants: { 42: { 'english(us)': 70, korean: 42 } } });
+                  const pick = byId('audioSwitches').querySelector('select');
+                  window.layeredAudio = list.textContent.includes('Layers · 41 + 42 (Korean) +0.100 s')
+                    && byId('audioStatus').textContent.includes('1 auto');
+                  pick.value = '20';
+                  pick.dispatchEvent(new Event('change'));
+                  window.switchedAudio = list.textContent.includes('Auto · 41') && !list.textContent.includes('Layers');
+                  list.querySelector('select').value = '42';
+                  list.querySelector('input').click();
+                  byId('newTake').click();
+                  window.overrideAudio = list.querySelector('input').checked && list.querySelector('select').value === '42';
+                  const voice = byId('voiceLanguage');
+                  voice.value = 'english(us)';
+                  voice.dispatchEvent(new Event('change'));
+                  window.voiceChanged = list.textContent.includes('70 (English)') && list.querySelector('input').checked
+                    && byId('audioSwitches').querySelector('select').value === '20';
+                  audio.reset(11, [cue]);
+                  await audio.receive({ request: 11, events, languages: { 42: 'korean' } });
+                  window.voiceChanged &&= voice.value === 'english(us)' && list.textContent.includes('42 (Korean, fallback)')
+                    && !byId('voiceStatus').hidden;
+                  audio.reset(12);
+                  window.resetSwitch = !byId('audioSwitches').children.length;
+                })();
+                """);
+            await Expect("window.checkedAudio && window.resetAudio && window.cueJump === .001");
+            await Expect("window.layeredAudio && window.switchedAudio && window.overrideAudio && window.resetSwitch && window.voiceChanged");
+            Console.WriteLine("PASS: attack audio switch defaults, layer timing and per-cue overrides across takes");
+            Console.WriteLine("PASS: attack audio source selection is per cue and resets on a new path");
             await Load("index");
             await CheckSkillClips(page, Expect, embedded: false);
             await Load("boss-attacks");

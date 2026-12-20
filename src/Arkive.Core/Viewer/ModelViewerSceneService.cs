@@ -94,9 +94,10 @@ public sealed class ModelViewerSceneService
         if (request.LookMaterials is { Count: > 0 } || request.LookTextures.Count > 0)
         {
             var overrides = (request.LookMaterials ?? []).Concat(request.LookTextures);
-            var slots = string.Join('|', overrides.Select(m => ModelViewerCache.Key(m.PackagePath, m.ExportIndex, m.ObjectName, CurrentSchemaVersion)));
+            var slots = (request.PartialLook ? "partial:" : "") + string.Join('|', overrides.Select(m => m == null ? "original" : ModelViewerCache.Key(m.PackagePath, m.ExportIndex, m.ObjectName, CurrentSchemaVersion)));
             key += "-" + Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(slots)))[..16];
         }
+        if (_cache.CompactKeys) key = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(key)))[..20];
         var gate = SceneGates[(uint)StringComparer.OrdinalIgnoreCase.GetHashCode(key) % SceneGates.Length];
         await gate.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
@@ -235,13 +236,25 @@ public sealed class ModelViewerSceneService
         var exportRoot = Path.Combine(directory, UmodelFolder);
         var objectPackages = LoadedObjects.Parse(request, export.Diagnostics);
         var replacements = request.LookMaterials;
-        if (replacements is { Count: > 0 } && replacements.Count == slotNames.Count)
+        var originalSlots = slotNames.Count;
+        if (request.PartialLook && replacements is { Count: > 0 })
+        {
+            // A saved outfit may leave body slots intact and append slots beyond the original mesh.
+            var names = slotNames.ToList();
+            for (var i = names.Count; i < replacements.Count; ++i)
+                names.Add(replacements[i]?.ObjectName ?? throw new InvalidDataException("Missing added material slot."));
+            slotNames = names;
+        }
+        else if (replacements?.Count != originalSlots) replacements = null;
+        if (replacements is { Count: > 0 })
         {
             for (var slot = 0; slot < replacements.Count; slot++)
             {
-                var m = replacements[slot];
+                if (replacements[slot] is not { } m || slot >= slotNames.Count) continue;
                 var original = UmodelPropertyTree.ParseObjectReference(slotNames[slot])?.Name ?? slotNames[slot];
-                if (m.ObjectName.Equals(original, StringComparison.OrdinalIgnoreCase)) continue;
+                // A named slot may exist on an outfit yet not have exported with its mesh
+                // (e.g. a body material with missing regional imports). Export it explicitly.
+                if (!request.PartialLook && m.ObjectName.Equals(original, StringComparison.OrdinalIgnoreCase)) continue;
                 var entry = new UmodelAssetEntry(m.ExportIndex, m.SerialOffset, m.SerialSize, m.ClassName, m.ObjectName);
                 var (extra, failure) = await Tolerate(_bridge.ExportForViewerAsync(m.PackagePath, entry, exportRoot,
                     request.PackageSearchRoot, cancellationToken)).ConfigureAwait(false);
@@ -274,7 +287,8 @@ public sealed class ModelViewerSceneService
         for (var slot = 0; slot < slotNames.Count; slot++)
         {
             var reference = slotNames[slot];
-            var description = replacements?.Count == slotNames.Count ? FindMaterial(materials, replacements[slot].ObjectName) : null;
+            var description = replacements != null && slot < replacements.Count && replacements[slot] is { } replacement
+                ? FindMaterial(materials, replacement.ObjectName) : null;
             description ??= FindMaterial(materials, reference);
             if (description is null)
             {

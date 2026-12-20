@@ -162,7 +162,12 @@ internal sealed class NativeSceneCompositor(ID3D11Device device, ID3D11DeviceCon
             c = max(c,0);
             float m = peak(c);
             float mapped = m <= .55 ? m : 1 - .2025 / (m - .1);
-            float3 combined = max(0,behind)+c*(mapped/max(.0001,m));
+            // Preserve the hue of additive glows. On bright covered surfaces let each channel
+            // approach the display limit independently, so hot cores retain their inner gradient.
+            float3 ranged = c*(mapped/max(.0001,m));
+            float3 channel = min(c, 1 - .2025 / (max(.55,c) - .1));
+            float film = saturate(fx.a) * smoothstep(.55,1.25,dot(c,float3(.2126,.7152,.0722)));
+            float3 combined = max(0,behind)+lerp(ranged,channel,film);
             // A distorted silhouette needs coverage from the same UV as its colour.
             float alpha = saturate(back.a);
             alpha = max(alpha + (1-alpha)*saturate(fx.a),saturate(peak(c)));

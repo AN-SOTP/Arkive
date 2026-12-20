@@ -15,7 +15,7 @@ internal static class SkillActionSmokeTests
 
     // A Guardian Clash-like action as the client serialises it: classes and names as length-prefixed strings (a
     // negative length is UTF-16), fields at fixed offsets between them.
-    private static byte[] Action()
+    private static byte[] Action(string effectName = "Wing", bool attached = false, bool aligned = false)
     {
         var stream = new MemoryStream();
         var writer = new BinaryWriter(stream);
@@ -28,8 +28,8 @@ internal static class SkillActionSmokeTests
         Text("CEFActionNotify_Anim"); Zeros(16); writer.Write(0f); writer.Write(0f); writer.Write(1.1f); Zeros(12);
         Text("Anim"); Zeros(8); Text("SK_NotosCrash_01"); Zeros(24);
         Text("CEFActionNotify_PlayParticleEffect"); Zeros(16); writer.Write(0.22f); writer.Write(0.22f); writer.Write(0f); Zeros(12);
-        Text("Wing"); Text("FX-01"); Zeros(85); Text("CEFActionParticleData"); Zeros(36); Text("CEFParticleData"); Zeros(12);
-        Text("ParticleSystem'FX_PC_DDK_03.Group.Par_S_DDK_NotosCrash_Wing_01'"); Zeros(59); Text("B_Wing_Root");
+        Text(effectName); Text("FX-01"); writer.Write(100); Zeros(16); writer.Write(aligned ? 1 : 0); Zeros(61); Text("CEFActionParticleData"); Zeros(36); Text("CEFParticleData"); Zeros(12);
+        Text("ParticleSystem'FX_PC_DDK_03.Group.Par_S_DDK_NotosCrash_Wing_01'"); Zeros(8); writer.Write(attached ? 1 : 0); Zeros(47); Text("B_Wing_Root");
         // The effect's place: two 1.0s, an offset, a second offset (a height), a turn in whole rotation units, six
         // unused floats and a scale.
         Zeros(8); writer.Write(1f); writer.Write(1f);
@@ -56,6 +56,11 @@ internal static class SkillActionSmokeTests
         Assert(stage.Notifies.Count == 3 && stage.Notifies[0] is { Kind: "Anim", Asset: "SK_NotosCrash_01" },
             "the animation notify was not read: " + string.Join(", ", stage.Notifies.Select(notify => $"{notify.Kind}:{notify.Asset}")));
         var effect = stage.Notifies[1];
+        static bool Aligned(string name, bool attach, bool flag) =>
+            SkillActionReader.Read(Action(name, attach, flag)).Single().Stages.Single().Notifies[1].ActorAligned;
+        Assert(Aligned("Beam", true, true) && !Aligned("Wing", true, true) &&
+            !Aligned("beam", false, true) && !Aligned("beam", true, false),
+            "Only attached beams with the orientation flag should use the actor's axes.");
         Assert(effect.IsParticle && Math.Abs(effect.Start - 0.22f) < 1e-6 && effect.Name == "Wing" &&
                effect.ParticlePath == "FX_PC_DDK_03.Group.Par_S_DDK_NotosCrash_Wing_01" &&
                effect.Asset == "FX_PC_DDK_03.Par_S_DDK_NotosCrash_Wing_01" && effect.Socket == "B_Wing_Root" && effect.Group == "FX-01",

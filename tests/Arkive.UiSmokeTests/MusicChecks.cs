@@ -275,7 +275,8 @@ internal static class MusicChecks
             window.MusicSection.SelectedItem = "Jukebox";
             window.MusicGrid.SelectedIndex = 2;
             var single = new MusicTimeline(entries[0].Versions[2], [new(8000, 1, new short[8000 * 199])], 1);
-            Set("_musicOutput", new MusicOutput(single) { Frame = 8000 * 68 });
+            var previewOutput = new MusicOutput(single) { Frame = 8000 * 68 };
+            Set("_musicOutput", previewOutput);
             Set("_peaks", Enumerable.Range(0, 480).Select(i => Math.Abs(Math.Sin(i * .92) * Math.Cos(i * .07))).ToArray());
             window.MusicBar.Visibility = Visibility.Visible;
             window.PlayingTitle.Text = names[0];
@@ -307,6 +308,23 @@ internal static class MusicChecks
             Check(window.MusicPosition.ToolTip?.ToString()?.Contains("Track") == true, "Missing track definition");
             Check(Math.Abs(window.MusicElapsed.Rect.Width - window.MusicWave.ActualWidth * 68 / 199) < .01 &&
                 window.MusicPeaks.Data != null, "Progress does not clip the played waveform");
+            double waveWidth = window.MusicWave.ActualWidth;
+            Invoke("PreviewMusicPosition", waveWidth / 2, false);
+            window.UpdateLayout();
+            Check(window.MusicHover.IsVisible && !window.MusicHover.IsHitTestVisible && window.MusicHoverTime.Text == "1:39.5" &&
+                previewOutput.Frame == 8000 * 68, "Time preview moved playback or blocked the waveform");
+            if (shots != null) Capture(window, shots, "music-hover.png");
+            Invoke("PreviewMusicPosition", -20d, false);
+            Check(window.MusicHoverTime.Text == "0:00.0" && Canvas.GetLeft(window.MusicHoverBadge) == 0, "Hover before track start");
+            Invoke("PreviewMusicPosition", waveWidth + 20, false);
+            Check(window.MusicHoverTime.Text == "3:19.0" && Canvas.GetLeft(window.MusicHoverBadge) + window.MusicHoverBadge.Width <= waveWidth,
+                "Time preview escaped the right edge");
+            Invoke("PreviewMusicPosition", waveWidth / 2, true);
+            Check(previewOutput.Frame == single.Frames / 2, "Seek and preview disagree");
+            previewOutput.Frame = 8000 * 68;
+            Invoke("MusicSeek_Leave", window.MusicWave, null!);
+            Check(!window.MusicHover.IsVisible, "Time preview remained after pointer exit");
+            Invoke("UpdateMusicClock");
             window.Width = 2370;
             window.Height = 910;
             await Task.Delay(120);

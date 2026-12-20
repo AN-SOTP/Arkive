@@ -7,6 +7,8 @@
     <ServerGarbageCollection>true</ServerGarbageCollection>
     <UseWPF>true</UseWPF>
     <ApplicationIcon>Assets/Arkive.ico</ApplicationIcon>
+    <NotesVersion>$(Version.Split('-')[0])</NotesVersion>
+    <NotesPath>../../eng/release-notes/$(NotesVersion).txt</NotesPath>
   </PropertyGroup>
   <ItemGroup>
     <InternalsVisibleTo Include="Arkive.UiSmokeTests" />
@@ -14,6 +16,8 @@
     <Resource Include="Assets/Banners/*.jpg" />
     <Resource Include="Assets/Tweaks/*.jpg" />
     <Resource Include="Assets/Arkive.ico" />
+    <EmbeddedResource Include="$(NotesPath)" LogicalName="Arkive.Notes.$(NotesVersion).txt"
+                      Condition="Exists('$(NotesPath)')" />
     <Content Include="Viewer/**/*" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
     <None Include="../Arkive.Core/runtimes/win-x64/native/Arkive.Crunch.Native.dll" Link="Arkive.Crunch.Native.dll" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
   </ItemGroup>
