@@ -8,7 +8,9 @@ internal sealed record MusicUse(MusicEntry Entry)
     private static string Role(MusicEntry item)
     {
         var name = item.EventName;
+        if (item.Versions[0].Component) return "Separate parts";
         if (item.SongId != null) return "Jukebox";
+        if (item.IsSceneHandoff) return "Scene transition";
         if (name.StartsWith("bgm_memories_mbprop_")) return "Music Box";
         if (name == "bgm_death_05_m05_monsterskill_kazeroth_light_start") return "Mechanic";
         if (name.Contains("_weatherchange_")) return "Weather";
@@ -39,6 +41,14 @@ internal sealed record MusicUse(MusicEntry Entry)
 
     public static string Purpose(MusicEntry entry, MusicVersion version)
     {
+        if (version.Component && version.Label.StartsWith("Unmuted"))
+            return "This event unmutes music that may already be playing. Select a part to hear it from the start.";
+        if (version.Component)
+            return "Select a part to hear it on its own. The event does not establish a single mix for the gate queue.";
+        if (entry.Raid.Album == RaidMusic.VykasLegacy && entry.EventName.EndsWith("_in"))
+            return "Original gate 1. The two groups fought different forms of Morphe. The entrance already includes the Incubus loop.";
+        if (entry.Raid.Album == RaidMusic.KayangelLegacy)
+            return "Original gate 1 in Skygate Nelasia, before Tienis. The transporter and Tienis ready events share the same music.";
         if (entry.EventName == "bgm_astalgiap_ed_04_m01_ready_5thgate" && entry.SetupOnly)
             return "Original gate 5. The ready music is unresolved. These clips are prepared for the battle.";
         if (entry.EventName == "bgm_astalgiap_ed_04_m03_battle_5thgate_abrelshud")

@@ -11,7 +11,7 @@ public sealed class MusicRecording
         Events = entries.OrderBy(Preference).ToArray();
     }
 
-    public static int Preference(MusicEntry e) => e.SongId != null ? 0 : e.SetupOnly ? 6 :
+    public static int Preference(MusicEntry e) => e.SongId != null ? 0 : e.SetupOnly ? 6 : e.Versions[0].Component ? 3 :
         e.IsSceneHandoff || !e.IsActivity && e.Assignments.Any(r => !r.IsScene) ? 1 :
         e.EventName == "bgm_astalgiap_ed_04_m07_ready_6thgate" && e.Assignments.Length == 0 ? 2 :
         e.EventName.Contains("skip") ? 5 : e.EventName.EndsWith("_out") ? 4 :

@@ -42,7 +42,7 @@ internal static class BannerArtworkManager
             // rather than the bright azure used by the previous palette.
             Color.FromRgb(84, 108, 180),
             Color.FromRgb(56, 72, 88),
-            0.14,
+            0.115,
             "https://lostark.game.onstove.com/Artwork"),
         new(
             "Kazeros",

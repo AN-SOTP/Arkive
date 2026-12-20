@@ -11,16 +11,40 @@ internal static class MusicActivities
     public const string Behemoth = "Epic Raid · Behemoth";
     public const string Kayangel = "Kayangel";
     public const string Ivory = "Ivory Tower of Chaos";
+    private const string Guardians = "Guardian Raids";
+    private const string Tarkal = "Assault Raid · Tarkal";
     private const string Final = "Kazeros Raid · Final Act · ";
 
     // ZoneBase 37001–37042. Each has a separate entrance and no internal checkpoints.
     private static readonly Dictionary<string, string> Dungeon = new()
     {
+        ["gatepara"] = "Sea of Indolence", ["gatepara2"] = "Tranquil Karkosa", ["gatepara3"] = "Alaric's Sanctuary",
         ["gatepara_c_01"] = "Sea of Indolence", ["gatepara_c_02"] = "Tranquil Karkosa",
         ["gatepara_c_03"] = "Alaric's Sanctuary", ["elveria_ed_01"] = "Demon Beast Canyon",
         ["elveria_ed_02"] = "Necromancer's Origin", ["palacedp_ed_01"] = "Hall of the Twisted Warlord",
         ["palacedp_ed_02"] = "Hildebrandt Palace", ["arroganta_ed_01"] = "Road of Lament",
         ["arroganta_ed_02"] = "Forge of Fallen Pride", ["orehaw_ed_01"] = "Aira's Oculus", ["orehaw_ed_02"] = "Oreha Preveza"
+    };
+
+    // ZoneBase 30801–10, 30831/33, 30864 and 30881–87. Loading events and
+    // cues often use different map names. No checkpoint order is implied here.
+    private static (string Album, string Area)? RaidMap(string key) => key switch
+    {
+        "raid_mistracia" or "mistracia" or "mistracia_popup_start" => ("Abyss Raid · Mystic", "Mystracia"),
+        "raid_dccastle" or "kaishuter" => ("Abyss Raid · Kaishuter", "Destroyed Chaos Sanctuary"),
+        "raid" => (Guardians, "Frost Haven"),
+        "raid_fog" => (Guardians, "Foggy Ridge"),
+        "rad_redsanddst" or "raid_red" => (Guardians, "Red Sand Desert"),
+        "rad_drlands" or "raid_drlands" => (Guardians, "Scarred Crimson Land"),
+        "rad_landdrysc" or "raid_landdrysc" => (Guardians, "Woeful Drylands"),
+        "raid_fogfore" or "fogfore" => (Guardians, "Aberrant Mist Forest"),
+        "raid_ssswamp" or "ssswamp" => (Guardians, "Shadowed Swamp of Silence"),
+        "rad_ruinton" or "ruinton" => (Guardians, "Faded Oblivion Ruins"),
+        "rad_shatteredbs" or "shatteredbs" => (Guardians, "Fragmented Blood Scar"),
+        "rad_landsv" or "landsv" => (Guardians, "The Pathless Lands"),
+        "rad_event_winter" or "winterr" => (Guardians, "Winter event"),
+        "raid_win" or "raid_lose" or "raid_last_1m" => (Guardians, "Shared"),
+        _ => null
     };
 
     // SceneReplay 1204201–1204507, followed by zones 12046–12050, 11628 and 11614.
@@ -40,9 +64,11 @@ internal static class MusicActivities
 
     private static string Key(string name)
     {
-        var key = name.StartsWith("bgm_", StringComparison.Ordinal) ? name[4..] : name;
-        int end = key.IndexOf("_m", StringComparison.Ordinal);
-        if (end < 0) end = key.IndexOf("_level_", StringComparison.Ordinal);
+        if (!name.StartsWith("bgm_", StringComparison.Ordinal)) return name;
+        var key = name[4..];
+        // The level suffix itself can contain "_m", as in _level_mogurobosszone.
+        int end = key.IndexOf("_level_", StringComparison.Ordinal);
+        if (end < 0) end = key.IndexOf("_m", StringComparison.Ordinal);
         return end < 0 ? key : key[..end];
     }
 
@@ -55,10 +81,11 @@ internal static class MusicActivities
             key is "catheralh_ed_01" or "catheralh_ed_02") return Dungeons;
         if (set.Equals("s_bgm_mode", StringComparison.OrdinalIgnoreCase))
         {
-            if (key is "temple" or "raid_temple" or "desertedar" or "behen") return "Raids";
+            if (key is "temple" or "raid_temple" or "desertedar" or "behen" || RaidMap(key) != null) return "Raids";
             if (key is "hgnellasia_ed" or "cradleel_ed" or "dchaosa_ed" or "cgardena_ed" || Dungeon.ContainsKey(key))
                 return Dungeons;
         }
+        if (key == "rad_shads" && set.Equals("s_bgm_limlake_s", StringComparison.OrdinalIgnoreCase)) return "Raids";
         return set.Equals("s_bgm_ocean2", StringComparison.OrdinalIgnoreCase) && Dungeon.ContainsKey(key) ? Dungeons : null;
     }
 
@@ -66,6 +93,8 @@ internal static class MusicActivities
     {
         var key = Key(name);
         if (Dungeon.TryGetValue(key, out var dungeon)) return new(0, 0, cue, null, dungeon);
+        if (RaidMap(key) is { } map) return new(0, 0, cue, map.Area, map.Album);
+        if (key == "rad_shads") return new(0, 0, cue, "Tarkal, Flame of Darkness", Tarkal);
         // On maps with multiple checkpoints the boundary is estimated from the named
         // approach, ready and boss events. Preserve retired encounters outside live routes.
         switch (key)
@@ -84,7 +113,8 @@ internal static class MusicActivities
                 new(2, 0, cue, "Demon Beast Commander Valtan");
             case "gardentp_ed": return cue switch
             {
-                > 0 and < 4 => new(0, 0, cue, "Incubus", "Legion Raid · Vykas · Legacy"),
+                0 => new(0, 0, cue, "Vykas"),
+                < 4 => new(1, 0, cue, name.Contains("inquebusdream") ? "Nightmarish Morphe" : "Incubus Morphe", RaidMusic.VykasLegacy),
                 < 8 => new(1, 0, cue, "Covetous Devourer Vykas"),
                 _ => new(2, 0, cue, "Covetous Legion Commander Vykas")
             };
@@ -93,12 +123,23 @@ internal static class MusicActivities
                 < 6 => new(1, 0, cue, "Saydon"), < 11 => new(2, 0, cue, "Kakul"),
                 _ => new(3, 0, cue, "Kakul-Saydon")
             };
-            case "hgnellasia_ed": return new(1, 0, cue, "Tienis", Kayangel);
+            // Zone 37101. M03 ends the guard encounter and restores the same
+            // preparation playlist that M04 starts for the current first gate.
+            case "hgnellasia_ed": return cue switch
+            {
+                0 => new(0, 0, cue, null, Kayangel),
+                < 4 => new(1, 0, cue, "Skygate Nelasia", RaidMusic.KayangelLegacy),
+                _ => new(1, 0, cue, "Tienis", Kayangel)
+            };
             case "cradleel_ed": return cue < 6 ? new(2, 0, cue, "Prunya", Kayangel) : new(3, 0, cue, "Lauriel", Kayangel);
             case "dchaosa_ed": return cue < 5 ? new(1, 0, cue, "Kaltaya, the Blooming Chaos", Ivory) :
                 new(2, 0, cue, "Rakathus, the Lurking Arrogance", Ivory);
-            case "cgardena_ed": return cue is >= 2 and <= 4 ? new(0, 0, cue, "Firehorn", Ivory + " · Legacy") :
-                new(3, 0, cue, "Lazaram, the Trailblazer", Ivory);
+            case "cgardena_ed": return cue switch
+            {
+                0 => new(0, 0, cue, null, Ivory),
+                >= 2 and <= 4 => new(3, 0, cue, "Firehorn", RaidMusic.IvoryLegacy),
+                _ => new(3, 0, cue, "Lazaram, the Trailblazer", Ivory)
+            };
         }
         var prefix = key.Split('_', 2)[0];
         if (Story.TryGetValue(prefix, out var scene) && (key.EndsWith("_1end") || key.EndsWith("_d") || key == "fatechamber"))
@@ -114,6 +155,22 @@ internal static class MusicActivities
         if (e.Raid.Cue == 0 && !name.Contains("_m00")) return int.MaxValue;
         return e.Raid.Cue;
     }
+
+    // Some numbered battle events have no audio actions. The preceding
+    // cutscene actually starts the battle playlist on its enabled timeline.
+    public static string? BattleTransition(string name) => name switch
+    {
+        "bgm_gardentp_ed_m10_mscene_biackiss_awaken_skipend" => "Vykas · Awakened battle",
+        "bgm_cradleel_ed_m08_scene_lauriellastphase_skipend" => "Lauriel · Phase 2",
+        "bgm_sennarb_ed_02_m05_scene_to2ndphase_skipend" => "Brelshaza · Phase 2",
+        "bgm_sennarb_ed_02_m07_scene_to3rdphase_skipend" => "Brelshaza · Phase 3",
+        "bgm_valhatrond_ed_01_m09_scene_3rdphaseentry_skipend" => "Killineza · Phase 3",
+        "bgm_valhatrond_ed_03_m07_scene_kamenwithsword_battlemusicstart" => "Thaemine · Battle after the sword",
+        "bgm_valhatrond_ed_03_m13_scene_shadowworld_skipend" => "Thaemine · Shadow world battle",
+        "bgm_valhatrond_ed_04_m07_scene_2ndfakeclear_skipend" => "Thaemine · Eclipse",
+        "bgm_pandemcl_ed_01_m10_scene_bossattackingpriests_skipend" => "Maurug · Phase 2",
+        _ => null
+    };
 
     private static readonly Dictionary<string, string> Scenes = new()
     {
@@ -182,6 +239,30 @@ internal static class MusicActivities
         ["heartrb_ed_m05_mscene_valtanrevive"] = "Valtan Returns to Life",
         ["heartrb_ed_m09_mscene_valtandead"] = "Valtan Ripped to Shreds",
         ["gardentp_ed_m02_mscene_inquebusappear"] = "Morphe's Entrance",
+        ["hgnellasia_ed_m02_battle_guardofthefirmament"] = "Guard of the Firmament · Battle",
+        ["cgardena_ed_m04_finish_firehorn"] = "Firehorn · Defeat",
+        ["orehaw_ed_02_level_mogurobosszone"] = "Moguro · Battle",
+        ["kaishuter_m04_lastbattle"] = "Kaishuter · Final battle",
+        ["kaishuter_m02_mscene_gotophase4"] = "Kaishuter · Transition to phase 4",
+        ["kaishuter_m03_newspace"] = "Kaishuter · New area",
+        ["rad_shads_m06_scene_to2phase"] = "Tarkal · Transition to phase 2",
+        ["mistracia_m02_1st_phase"] = "Mystic · Phase 1",
+        ["mistracia_m01_scene_appear"] = "Mystic · Encounter",
+        ["mistracia_m01_scene_appear_end"] = "Mystic · Encounter ends",
+        ["mistracia_m03_scene_1stappear"] = "Mystracia · First appearance",
+        ["mistracia_m03_scene_1stappear_end"] = "Mystracia · First appearance ends",
+        ["mistracia_m04_scene_arrival_end"] = "Mystracia · Arrival ends",
+        ["raid_m01_aman_scene"] = "Frost Haven · Armen",
+        ["gardentp_ed_m10_mscene_biackiss_awaken"] = "Vykas Awakens",
+        ["raid_win"] = "Raid victory",
+        ["raid_lose"] = "Raid defeat",
+        ["raid_last_1m"] = "Final minute",
+        ["mistracia_popup_start"] = "Mystracia · Opening",
+        ["palacedp_ed_01_m04_bosszone"] = "Hall of the Twisted Warlord · Boss battle",
+        ["palacedp_ed_02_m08_boss_finalphase"] = "Hildebrandt Palace · Final phase",
+        ["gatepara_c_03_m10_scene_start_p2"] = "Alaric · Phase 2 intro",
+        ["gatepara_c_03_m11_battle_arkadia_p2"] = "Alaric · Phase 2 battle",
+        ["sennarb_ed_02_m07_scene_to3rdphase"] = "Brelshaza · Transition to phase 3",
         ["gardentp_ed_m05_mscene_biackissappear"] = "Vykas Reveals Herself",
         ["gardentp_ed_m07_mscene_biackiss_hairdown"] = "To Desire's Birth",
         ["gardentp_ed_m12_mscene_biackissdead"] = "Desire Swallows Vykas",
@@ -289,6 +370,9 @@ internal static class MusicActivities
         if (Scenes.TryGetValue(core, out var scene)) return scene;
         var pos = RaidMusic.Position(name);
         string subject = pos.Area ?? album.Split(" · ")[^1];
+        if (album == Guardians && name.StartsWith("bgm_raid_") && name.EndsWith("_m00")) return subject + " · Entry";
+        if (album == Guardians && core.EndsWith("_m01")) return subject + " · Field";
+        if (core.EndsWith("_standby")) return subject + " · Standby";
         if (pos.Cue == 0 && !name.Contains("_m00") && !name.Contains("_mscene") && !name.Contains("_level_")) return subject + " · Playlists";
         var suffix = Regex.Replace(core, @"^.*?_m(?:scene)?\d+_", "");
         if (Descriptions.TryGetValue(suffix, out var description)) return $"{subject} · {description}";

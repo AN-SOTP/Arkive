@@ -153,6 +153,26 @@ internal static class SoundSmokeTests
         RaidMusic.LinkTransitions(noStop, _ => [new(1, 0x0400, 33)]);
         Assert(!noStop[1].IsSceneHandoff, "A second play action alone established a handoff");
 
+        const string lauriel = "bgm_cradleel_ed_m08_scene_lauriellastphase";
+        MusicEntry Kayangel(string name, uint playlist, bool loop, double seconds) =>
+            new("Lauriel", "Kayangel", "Abyssal Dungeons", "Cutscene",
+                [new MusicVersion("Music", new(name, "s_bgm_mode", playlist, [playlist]),
+                    [new(playlist, ExitMs: 14000)], loop) { PlaylistId = playlist }])
+                { Assignments = [At(name, seconds) with { Zone = 37102, Event = "s_bgm_mode." + name }] };
+        var start = Kayangel(lauriel, 22, false, 0);
+        var phase = Kayangel(lauriel + "_skipend", 33, true, 8.85);
+        List<MusicEntry> kayangel = [start, phase];
+        RaidMusic.LinkTransitions(kayangel, _ => [new(1, 0x0100, 22), new(2, 0x0300, 33)]);
+        Assert(RaidMusic.GateQueue(kayangel, start, false).Count == 2 &&
+            RaidMusic.QueueVersion(kayangel[0], kayangel[1]).Parts[0].ExitMs == 8850 &&
+            new MusicQuery("Kayangel G3 Battle").Matches(kayangel[1]), "Lauriel's second phase was lost");
+        var conflict = phase.Assignments[0] with { Zone = 37814, Seconds = 9 };
+        List<MusicEntry> differentTimes = [
+            start with { Assignments = [.. start.Assignments, start.Assignments[0] with { Zone = 37814 }] },
+            phase with { Assignments = [.. phase.Assignments, conflict] }];
+        RaidMusic.LinkTransitions(differentTimes, _ => [new(1, 0x0100, 22), new(2, 0x0300, 33)]);
+        Assert(!differentTimes[1].IsSceneHandoff, "Conflicting scene times were silently combined");
+
         var bytes = new byte[210];
         BitConverter.GetBytes(37124).CopyTo(bytes, 8);
         var unit = "CEFSequenceTriggerUnit\0"u8;
@@ -178,8 +198,48 @@ internal static class SoundSmokeTests
             Album("bgm_catheralh_ed_02_m01_ready", "mode2") == "Horizon Cathedral" &&
             RaidMusic.Position("bgm_cradleel_ed_m07_battle_lauriel_1stphase").Gate == 3 &&
             RaidMusic.Position("bgm_orehaw_ed_01_m02_kikerabattle").Gate == 0 &&
-            RaidMusic.Position("bgm_cgardena_ed_m03_battle_firehorn").Gate == 0,
+            RaidMusic.Position("bgm_cgardena_ed_m03_battle_firehorn") is { Legacy: true, Gate: 3 },
             "A dungeon gate or legacy encounter was misplaced");
+        Assert(Album("bgm_orehaw_ed_02_level_mogurobosszone") == "Oreha Preveza" &&
+            Album("bgm_kaishuter_m04_lastbattle") == "Abyss Raid · Kaishuter" &&
+            Album("raid_mistracia") == Album("bgm_mistracia_m03_keepgoing") &&
+            Album("bgm_raid_red_m00") == "Guardian Raids" &&
+            Album("bgm_rad_shads_m05_battle_1phase_tarkal", "limlake_s") == "Assault Raid · Tarkal" &&
+            Album("bgm_rad_desha_m03_battle_narhashi", "limlake_s") != "Assault Raid · Tarkal",
+            "Raid lookup missed a map or consumed an unrelated zone");
+        static MusicEntry Cue(string name, uint source, bool part = false)
+        {
+            var sound = new SoundEvent(name, name.Contains("gardentp") ? "s_bgm_commanderraid" : "s_bgm_mode", source, [source]);
+            var (group, album, stage) = MusicLibrary.Classify(sound);
+            return new(MusicActivities.Label(name, album, stage), album, group, stage,
+                [new MusicVersion("Cue", sound, [new(source, ExitMs: 5000)]) { Component = part }]);
+        }
+        var morphe = Cue("bgm_gardentp_ed_m03_battle_inquebus_in", 1);
+        var dream = Cue("bgm_gardentp_ed_m03_battle_inquebusdream_in", 2);
+        var vykas = Cue("bgm_gardentp_ed_m04_keepgoing2", 3);
+        var guard = Cue("bgm_hgnellasia_ed_m02_battle_guardofthefirmament", 4);
+        var transporter = Cue("bgm_hgnellasia_ed_m03_scene_arrivaloftransporter", 5);
+        var tienis = Cue("bgm_hgnellasia_ed_m04_ready", 5);
+        var firehorn = Cue("bgm_cgardena_ed_m03_battle_firehorn", 6);
+        var lazaram = Cue("bgm_cgardena_ed_m05_ready_lazalam", 7);
+        MusicEntry[] raids = [morphe, dream, vykas, guard, transporter, tienis, firehorn, lazaram];
+        Assert(morphe.Title.StartsWith("Incubus Morphe") && dream.Title.StartsWith("Nightmarish Morphe") &&
+            RaidMusic.GateQueue(raids, dream, false).SequenceEqual([morphe, dream]) &&
+            RaidMusic.GateQueue(raids, guard, false).SequenceEqual([guard, transporter]) &&
+            RaidMusic.GateQueue(raids, tienis, false).SequenceEqual([tienis]) &&
+            RaidMusic.GateQueue(raids, firehorn, false).SequenceEqual([firehorn]) &&
+            RaidMusic.GateQueue(raids, lazaram, false).SequenceEqual([lazaram]), "Legacy and current gates mixed");
+        Assert(!new MusicQuery("Vykas G1").Matches(morphe) && new MusicQuery("Vykas G1").Matches(vykas) &&
+            new MusicQuery("Morphe G1").Matches(dream) && new MusicQuery("Kayangel Legacy G1").Matches(guard) &&
+            new MusicQuery("G1").Matches(guard, legacyAlbum: true) && !new MusicQuery("Kayangel G1").Matches(guard) &&
+            !new MusicQuery("Ivory Tower G3").Matches(firehorn), "Retired gates polluted current gate searches");
+        var separate = Cue("bgm_gardentp_ed_m05_mscene_biackissappear", 8, true);
+        Assert(RaidMusic.GateQueue([vykas, separate], vykas, false).SequenceEqual([vykas]), "A single layer entered the gate queue");
+        var plan = guard.Versions[0];
+        Assert(ActivityPlaylists.SamePlayback(plan, plan with { PlaylistId = 42 }) &&
+            !ActivityPlaylists.SamePlayback(plan, plan with { Loops = true }) &&
+            !ActivityPlaylists.SamePlayback(plan, plan with { Parts = [new(4, ExitMs: 4999)] }),
+            "Parallel playlists with different markers or repeats were treated as interchangeable");
         Assert(Album("bgm_bvictorysite_1end_mscene01_gloriousending", "kazerothraid_finalact").EndsWith("Velyonar Site of Triumph") &&
             Album("bgm_cerevictory_1end_m04_scene_victorydeclaration", "kazerothraid_finalact").EndsWith("Allied Forces Site of Triumph"),
             "Sites of Triumph were confused");
@@ -226,7 +286,7 @@ internal static class SoundSmokeTests
             RaidMusic.Position("bgm_pandemcl_ed_02_m08_ready3").Gate == 3 &&
             RaidMusic.Position("bgm_astalgiap_ed_02_m05_battle_ashutarote").Area == "Ashtarot" &&
             RaidMusic.Position("bgm_astalgiap_ed_02_m06_ready_toprimevalnightmare").Gate == 3 &&
-            RaidMusic.Position("bgm_astalgiap_ed_01_m19_ready_2ndgate") is { LegacyBrelshaza: true, Gate: 2 } &&
+            RaidMusic.Position("bgm_astalgiap_ed_01_m19_ready_2ndgate") is { Legacy: true, Gate: 2 } &&
             RaidMusic.Position("bgm_froztc_m08_battle_corvuth").Gate == 2,
             "Shared maps mixed up checkpoint or legacy bosses");
         var end = Cue("06_m01_scene_fallingcastle", 1);

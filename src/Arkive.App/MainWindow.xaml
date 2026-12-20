@@ -586,8 +586,8 @@
                             <GradientStop Color="#F2FFFFFF" Offset="0.47" />
                             <GradientStop Color="#C8FFFFFF" Offset="0.60" />
                             <GradientStop Color="#78FFFFFF" Offset="0.74" />
-                            <GradientStop Color="#2AFFFFFF" Offset="0.87" />
-                            <GradientStop Color="#00FFFFFF" Offset="1" />
+                            <GradientStop x:Name="BannerArtworkTail" Color="#2AFFFFFF" Offset="0.87" />
+                            <GradientStop x:Name="BannerArtworkEnd" Color="#00FFFFFF" Offset="1" />
                         </LinearGradientBrush>
                     </Rectangle.OpacityMask>
                 </Rectangle>

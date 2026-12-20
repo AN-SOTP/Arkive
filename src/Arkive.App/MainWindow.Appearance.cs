@@ -12,6 +12,10 @@ public partial class MainWindow : Window
         var image = ((DialogHeader.Banner)FindResource("DialogBanner")).Image;
         BannerBackdropArtworkBrush.ImageSource = image;
         BannerArtworkBrush.ImageSource = image;
+        // Fade before the Commander artwork's upper-right wordmark, even on tall crops.
+        var commander = artwork.Id == "ThaemineCommander";
+        BannerArtworkTail.Offset = commander ? .81 : .87;
+        BannerArtworkEnd.Offset = commander ? .87 : 1;
         SetBannerCrop(artwork);
     }
 

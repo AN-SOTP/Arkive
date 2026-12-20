@@ -11,15 +11,19 @@ public sealed class MusicQuery
     private readonly AssetQuery _text;
     private readonly List<(int Gate, bool Exclude)> _gates = [];
     private readonly int? _section;
-    private readonly bool _legacyBrelshaza;
+    private readonly bool _legacy;
     public bool? HardRoute { get; }
 
     public bool HasGate => _gates.Any(g => !g.Exclude);
 
     public MusicQuery(string search)
     {
-        _legacyBrelshaza = search.Contains("legacy", StringComparison.OrdinalIgnoreCase) ||
-            search.Contains("Prokel", StringComparison.OrdinalIgnoreCase);
+        _legacy = search.Contains("legacy", StringComparison.OrdinalIgnoreCase) ||
+            search.Contains("Prokel", StringComparison.OrdinalIgnoreCase) ||
+            search.Contains("Morphe", StringComparison.OrdinalIgnoreCase) ||
+            search.Contains("Nelasia", StringComparison.OrdinalIgnoreCase) ||
+            search.Contains("Firmament", StringComparison.OrdinalIgnoreCase) ||
+            search.Contains("Firehorn", StringComparison.OrdinalIgnoreCase);
         // Keep words like "normal" and "hard" as ordinary title searches elsewhere.
         if (search.Contains("denouement", StringComparison.OrdinalIgnoreCase))
         {
@@ -49,8 +53,8 @@ public sealed class MusicQuery
 
     public bool Matches(MusicEntry entry, bool hiddenRoute = false, MusicReference? location = null, bool legacyAlbum = false)
     {
-        // Original G2 and current G2 are different fights. Keep ordinary G2 searches current.
-        if (entry.Raid is { LegacyBrelshaza: true, Gate: 2 } && HasGate && !legacyAlbum && !_legacyBrelshaza) return false;
+        // These original numbers were reused. Original Brelshaza G5 has no current counterpart.
+        if (entry.Raid is { Legacy: true, Gate: <= 3 } && HasGate && !legacyAlbum && !_legacy) return false;
         if (_section.HasValue && _section != entry.Raid.Section) return false;
         foreach (var (gate, exclude) in _gates)
         {

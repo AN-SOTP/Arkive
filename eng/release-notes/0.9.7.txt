@@ -1,0 +1,15 @@
+Arkive 0.9.7 brings back music from retired encounters, adds more raid albums and improves the way gate queues move from cutscenes into battle.
+
+### Explore → Music
+
+- **Legacy gates:** listen to Morphe in the original Vykas Gate 1, Skygate Nelasia in the original Kayangel Gate 1 and Firehorn in the original Ivory Tower Gate 3. Search `Kayangel G1` for the current encounter or `Kayangel Legacy G1` for the original. Use **+ Queue legacy** to play just that encounter.
+- **More raid albums:** find Mystic, Kaishuter, Guardian Raids and Tarkal under **Raids**, with artwork from the installed game. Browse Guardian Raid music by hunting ground or find the shared final-minute, victory and defeat cues.
+- **Scene transitions:** gate queues now pick up more battle music started by cutscenes, including Vykas’s awakening, Lauriel’s second phase, Thaemine’s sword and Shadow World sequences, and Brelshaza’s phase changes in the Kazeros raid. Look for **Scene transition** in the recording details.
+- **Playback and queues:** Arkive follows the game’s playlist order even when unused takes are present. It recognises more resumed recordings and skips reset cues and redundant starts. When only an individual layer can be identified, you can listen to it as a **Separate part** without adding it to automatic gate queues.
+
+Gate queues are listening arrangements. Timing and mixes that depend on player actions or encounter state can still differ from a live fight.
+
+### Interface and documentation
+
+- Lowered the **Thaemine — Legion Commander** banner slightly and adjusted its fade to hide the edge of the original logo.
+- Updated the README with side-by-side **List** and **Gallery** screenshots of the Visual Asset Library, plus new music search and queue examples.

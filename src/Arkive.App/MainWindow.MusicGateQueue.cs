@@ -30,7 +30,7 @@ public partial class MainWindow
                 foreach (var gate in activity.Where(e => e.Raid.Gate > 0).GroupBy(e => e.Raid.Gate).OrderBy(g => g.Key))
                 {
                     bool split = gate.Key == 2 && gate.Any(e => e.Raid.Denouement);
-                    options.Add(new(gate.Key, Denouement: split, Legacy: album == RaidMusic.BrelshazaLegacy));
+                    options.Add(new(gate.Key, Denouement: split, Legacy: RaidMusic.IsLegacy(album)));
                     if (split) options.Add(new(gate.Key, true, true));
                 }
             }
@@ -56,7 +56,7 @@ public partial class MainWindow
             return;
         }
         MusicQueueGate.Visibility = Visibility.Visible;
-        MusicQueueGate.Content = entry.Raid.LegacyBrelshaza ? $"+ Queue legacy G{entry.Raid.Gate}" :
+        MusicQueueGate.Content = entry.Raid.Legacy ? $"+ Queue legacy G{entry.Raid.Gate}" :
             entry.Raid is { Denouement: true, Gate: 2 }
             ? HiddenRoute(entry) ? "+ Queue G2 · Hard+" : "+ Queue G2 · Solo / Normal" : $"+ Queue gate {entry.Raid.Gate}";
         MusicQueueGate.ToolTip = $"Append the gate listening arrangement from {entry.Album}, ignoring search and stage filters. " +
@@ -92,7 +92,8 @@ public partial class MainWindow
         MusicQueue.ScrollIntoView(_queue[first]);
         MusicPlayQueue.BringIntoView();
         var route = selected.Raid is { Denouement: true, Gate: 2 } ? hidden ? " (Hard+)" : " (Solo / Normal)" : "";
-        MusicCount.Text = $"Added {gate.Count} cues for gate {selected.Raid.Gate}{route}. " +
+        var gateLabel = selected.Raid.Legacy ? "original gate" : "gate";
+        MusicCount.Text = $"Added {gate.Count} cues for {gateLabel} {selected.Raid.Gate}{route}. " +
             (first == 0 ? "Choose Play queue to start." : "Double-click the selected queue entry to start this gate.");
     }
 

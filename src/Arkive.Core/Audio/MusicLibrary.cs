@@ -77,6 +77,7 @@ public sealed record MusicVersion(string Label, SoundEvent Sound, MusicPart[] Pa
     public uint? ResumedPlaylist { get; init; }
     public bool ApproximateMix { get; init; }
     public bool AlternateMix { get; init; }
+    public bool Component { get; init; }
     public string? SourceTitle { get; init; }
     public int CycleStart => RepeatFrom ?? Parts.Length - 1;
     public bool IsIntroLoop => IsSequence && CycleStart > 0;
@@ -94,7 +95,7 @@ public sealed record MusicEntry(string Title, string Album, string Group, string
     public int? CoverIndex { get; init; }
     public bool IsActivity => Group is "Raids" or MusicActivities.Dungeons;
     public RaidPosition Raid { get; } = Group is "Raids" or MusicActivities.Dungeons ? RaidMusic.Position(Versions[0].Sound.Name) : NoRaid;
-    public uint? PlayingPlaylist => Versions[0].PlaylistId ?? (RaidPlaylists is [var id] ? id : null);
+    public uint? PlayingPlaylist => Versions[0].Component ? null : Versions[0].PlaylistId ?? (RaidPlaylists is [var id] ? id : null);
     private static readonly RaidPosition NoRaid = new(0, 0, 0);
     public bool SetupOnly { get; init; }
     public MusicReference[] Assignments
@@ -117,8 +118,9 @@ public sealed record MusicEntry(string Title, string Album, string Group, string
         Versions[0].IsSequence ? "Cycle" :
         Versions[0].Loops ? "Loop" : Versions[0].Parts[0].ExitMs.HasValue ? "Timed cue" :
         Versions.Length > 1 ? $"{Versions.Length} clips" : "Clip";
-    public string SearchText => $"{OriginalText} {MatchedSong} {ReferenceText}";
-    internal string SearchAt(MusicReference link) => $"{OriginalText} {MatchedSong} {link.SearchText}";
+    public string SearchText => $"{SearchTerms} {MatchedSong} {ReferenceText}";
+    internal string SearchAt(MusicReference link) => $"{SearchTerms} {MatchedSong} {link.SearchText}";
+    private string SearchTerms => IsSceneHandoff ? $"{OriginalText} {Title} {Stage}" : OriginalText;
     private string ReferenceText { get; init; } = "";
     private string OriginalText { get; } = MusicLibrary.Searchable(string.Join(' ', Title, Album, Group, Stage,
         SongId, MusicLibrary.AreaNote(Versions[0].Sound.Name),
@@ -266,14 +268,20 @@ public sealed class MusicLibrary
                 active = battle[0].PlaylistId;
             }
             else if (index != null && active is { } target &&
-                (lists.Length != 1 || lists[0].Id != target || sound.SourceIds.Count == 0) &&
+                (lists.Length != 1 || lists[0].Id != target || sound.SourceIds.Count == 0 || isActivity && versions.Count == 0) &&
                 TargetVersion(catalog, index, sound, target) is { } plan)
             {
                 if (actions.Any(a => a.TargetId == target && a.Type == "resume"))
                     versions.Insert(0, plan with { ResumedPlaylist = target, Label = "Resumed · " + plan.Label });
                 else if (links.Length > 0 && sound.SourceIds.Count == 0) versions.Insert(0, plan);
-                else if (lists.Length > 1 && lists.Any(n => n.Id == target) && plan.Parts.All(p => sound.SourceIds.Contains(p.Source)))
+                else if (lists.Any(n => n.Id == target) && plan.Parts.All(p => sound.SourceIds.Contains(p.Source)))
                     versions.Insert(0, plan with { Sound = sound, Label = "Active · " + plan.Label });
+            }
+            if (isActivity && index != null && versions.Count == 0 &&
+                ActivityPlaylists.Resolve(catalog, index, sound, actions) is { Length: > 0 } plans)
+            {
+                versions.AddRange(plans);
+                active = plans[0].Component ? null : plans[0].PlaylistId;
             }
             // A few scene songs are ordinary Sound objects. A single resolved leaf is
             // sufficient only when the event plays that exact source and no other.
@@ -292,6 +300,7 @@ public sealed class MusicLibrary
             if (versions.Count == 0 && sound.SourceIds.Count == 0) continue;
             foreach (var id in sound.SourceIds)
             {
+                if (versions.Any(v => v.Component && v.Parts is [var part] && part.Source == id && part.ExitMs == null)) continue;
                 string label = versions.FirstOrDefault() is { IsIntroLoop: true } intro && intro.Parts.Count(p => p.Source == id) == 1
                     ? (intro.Parts.Skip(intro.CycleStart).Any(part => part.Source == id) ? "Loop" : "Intro") : "Clip";
                 versions.Add(new($"{label} · {id}", sound, [new(id)]));
@@ -335,12 +344,18 @@ public sealed class MusicLibrary
                 stage = RaidMusic.Position(sound.Name).OrderLabel + "Setup";
             }
             var primary = versions[0].PlaylistId ?? (lists.Length == 1 ? lists[0].Id : (uint?)null);
+            bool setup = isActivity && !versions[0].Component && resumedId == null && (active == null || versions[0].PlaylistId != active) &&
+                (lists.Length > 1 || actions.Count > 0 && (active == null || lists.Length == 1 && active != lists[0].Id));
+            if (setup && sound.Name.EndsWith("_out"))
+            {
+                title += " · Reset";
+                stage = RaidMusic.Position(sound.Name).OrderLabel + "Setup";
+            }
             entries.Add(new(title, album, group, stage, [.. versions])
             {
                 Assignments = links,
                 RaidPlaylists = !isActivity ? [] : resumedId is { } rid && lists.Length == 0 ? [rid] : lists.Select(n => n.Id).ToArray(),
-                SetupOnly = isActivity && resumedId == null && (active == null || versions[0].PlaylistId != active) &&
-                    (lists.Length > 1 || actions.Count > 0 && (active == null || lists.Length == 1 && active != lists[0].Id)),
+                SetupOnly = setup,
                 ResumesPlaylist = primary != null && actions.Any(a => a.TargetId == primary && a.Type == "resume") &&
                     !actions.Any(a => (a.TargetId == primary || a.TargetId == 0) && a.Type == "stop")
             });
@@ -394,8 +409,11 @@ public sealed class MusicLibrary
     {
         if (index.Node(target) is not { Read: true, MusicPlaylist: not null } list) return null;
         var sources = new HashSet<uint>();
-        foreach (var segmentId in list.Children)
+        // Child objects can include unused takes. Follow the written playlist,
+        // retaining every exported source as an individual clip in Build.
+        foreach (var segmentId in ActivityPlaylists.Segments(list.MusicPlaylist).Distinct())
         {
+            if (!list.Children.Contains(segmentId)) return null;
             if (segmentId == resolvedSegment && resolvedClip != null)
             {
                 if (catalog.Clip(resolvedClip.SourceId) == null) return null;
@@ -535,7 +553,7 @@ public sealed class MusicLibrary
     {
         var filter = new MusicQuery(query);
         var matches = Entries.Where(e => (group == null || e.Group == group) && (album == null || e.Album == album) &&
-            filter.Matches(e, legacyAlbum: album == RaidMusic.BrelshazaLegacy));
+            filter.Matches(e, legacyAlbum: RaidMusic.IsLegacy(album)));
         if (filter.HasGate) matches = RaidMusic.InOrder(matches);
         return matches.GroupBy(Recording).Select(g => g.MinBy(MusicRecording.Preference)!);
     }

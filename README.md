@@ -14,13 +14,15 @@ Arkive operates on files **while the game, launcher and anti-cheat are closed**.
 
 ## Screenshots
 
-The asset library and mod examples use fictional data. The 3D viewers, maps, [Music](#user-content-music), [Sounds](#user-content-sounds) and login screens use a local game installation. The outfit photos show a custom mod in game. These are examples, not downloadable mods.
+The mod examples use fictional data. The Asset Library, 3D viewers, maps, [Music](#user-content-music), [Sounds](#user-content-sounds) and login screens use a local game installation. The outfit photos show a custom mod in game. These are examples, not downloadable mods.
 
-### Asset Library
+### Visual Asset Library
 
-In **Explore → Asset library**, search by filename or in-game name. Select a result to inspect its details, open a preview or follow its relationships.
+In **Explore → Asset library**, search by filename or in-game name. **List** puts icons beside the names. Switch to **Gallery** to compare larger thumbnails without losing your search or selection. [See all library views and filters](#user-content-asset-library-1).
 
-![Arkive asset library with demonstration search results](docs/screenshots/asset-library.png)
+| List | Gallery |
+|---|---|
+| [![Asset Library list with item icons, object names and the selected asset’s details](docs/screenshots/asset-library.png)](docs/screenshots/asset-library.png) | [![Asset Library gallery with resizable item tiles and the inspector open](docs/screenshots/asset-library-gallery.png)](docs/screenshots/asset-library-gallery.png) |
 
 ### Edit Mods
 
@@ -421,6 +423,8 @@ On first use Arkive reads the installed game's levels and caches their music ref
 
 In **Explore → Music**, choose **Raids** or **Abyssal Dungeons** and pick an activity. The **Gates** selector appears beside the activity for encounters with multiple checkpoints. You can filter by stage or search for a boss, event name or source ID.
 
+When a gate number has been reused, a search such as `Kayangel G1` finds the current fight. Add **Legacy** to find the original encounter. Try `Vykas Legacy G1` for Morphe, `Kayangel Legacy G1` for Skygate Nelasia or `Ivory Tower Legacy G3` for Firehorn. The **+ Queue legacy** button adds only the original gate’s music.
+
 <details>
 <summary><strong>One recording, multiple uses</strong></summary>
 
@@ -441,6 +445,7 @@ The comparison checks source identity, order, trims, segment boundaries, repetit
 
 * **Abyss Raid · Argos** has three phases in the Temple of Reconstructed Memory. Gate 3 puts the introduction before the main phase, despite its higher event number. Choose a weather cue manually for an alternative. The default queue avoids playing every weather change.
 * **Epic Raid · Behemoth** uses Neglected Ancient Ruin and Behemoth's Hideout. Their loading events are `DesertedAR` and `BeheN` in the mode bank.
+* **Guardian Raids** groups music by hunting ground, alongside shared victory, defeat and final-minute cues. Look under **Raids** for **Mystic**, **Kaishuter** and **Tarkal** as well. These albums group related music without assuming a gate order.
 * **Legion Raid · Thaemine** has four gates. Valtan and Vykas have two current gates. Kakul-Saydon and Akkan have three. Brelshaza has four. The older Vykas and Brelshaza encounters are accessible separately.
 * **Legion Raid · Brelshaza → Gate 4** includes **Brelshaza · Battle** and **Battle continuation**. The game calls the final encounter gate 6 internally. The battle starts with a separate localized recording that fills the playlist’s empty first segment. The second segment loops. Choose **Illusion** under either battle cue to hear the alternate music. The encounter decides when to switch mixes.
 * **Legion Raid · Brelshaza · Legacy** has separate filters and queues for **Original gate 2** and **Original gate 5**. Try `Brelshaza Legacy G2` for Prokel, or `Brelshaza G5` for Brelshaza, Monarch of Nightmares. The Prokel queue plays the outside group’s music and then the inside duel so you can hear both perspectives. The fifth gate offers the main battle track and the Skill B layer separately. The ready event prepares clips but its own music is unresolved in this client.
@@ -479,7 +484,9 @@ The opening of Thaemine Gate 4 event `bgm_valhatrond_ed_04_m06_prop_startfinalka
 
 With **Join queued cues** enabled, Arkive prepares the next raid or dungeon recording during the last 20 seconds of the current one. It plays every segment and requested loop pass before joining on the same audio device. You can still choose a manual switch. A–B, **One** and **Loop part** hold the current track. If the next recording loads too late or needs another channel layout, regular queue playback takes over and a gap is possible.
 
-Gate queues estimate a listening order. They omit setup events, skip-only alternatives and consecutive duplicates. Where a transition already includes the next phase's loop, it plays once as a single arrangement. **+ Queue visible** adds each visible recording once in list order.
+Gate queues estimate a listening order. They omit setup and reset events, skip-only alternatives and consecutive duplicates. Where a transition already includes the next phase's loop, it plays once as a single arrangement. **+ Queue visible** adds each visible recording once in list order.
+
+**Scene transition** marks music started by a cutscene, such as Lauriel’s second phase. **Separate part** means a layer or unmuted track is available to play on its own, but its timing or balance depends on the game. Select a version to hear it. Arkive leaves these parts out of automatic gate queues.
 
 **Scene timing** uses the interval between two events on the same track when the second event stops the first playlist and starts or resumes a different one. The gate queue selects this version for the linked pair. The full cue stays available separately. A scene can end a cue early or leave a gap before the next event. Battles, player actions and retries can change the timing outside these scenes.
 

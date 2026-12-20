@@ -7,8 +7,9 @@ namespace Arkive.Core.Audio;
 public sealed record RaidPosition(int Gate, int Section, int Cue, string? Area = null, string? Album = null)
 {
     public bool Denouement => Album == RaidMusic.Denouement;
+    public bool Legacy => RaidMusic.IsLegacy(Album);
     public bool LegacyBrelshaza => Album == RaidMusic.BrelshazaLegacy;
-    public string OrderLabel => LegacyBrelshaza ? $"Original G{Gate} · {Cue:00} · " : Denouement && Gate == 2
+    public string OrderLabel => Legacy ? $"Original G{Gate} · {Cue:00} · " : Denouement && Gate == 2
         ? $"Gate 2-{Section - 3} · " + (Cue > 0 ? $"{Cue:00} · " : "")
         : (Gate > 0 ? $"Gate {Gate} · " : "") +
           (Cue > 0 ? (Section > 0 ? $"{Section:00}.{Cue:00} · " : $"{Cue:00} · ") : "");
@@ -17,6 +18,10 @@ public sealed record RaidPosition(int Gate, int Section, int Cue, string? Area =
 public static class RaidMusic
 {
     public const string BrelshazaLegacy = "Legion Raid · Brelshaza · Legacy";
+    public const string VykasLegacy = "Legion Raid · Vykas · Legacy";
+    public const string KayangelLegacy = MusicActivities.Kayangel + " · Legacy";
+    public const string IvoryLegacy = MusicActivities.Ivory + " · Legacy";
+    public static bool IsLegacy(string? album) => album is BrelshazaLegacy or VykasLegacy or KayangelLegacy or IvoryLegacy;
     internal const string Denouement = "Kazeros Raid · Denouement · Final Day";
     private const string Fortress = "Kazeros Raid · Act 4 · Fortress of Destruction";
     private static readonly Regex Map = new(@"^(?:bgm_)?death_0([1-6])(?:_|$)", RegexOptions.IgnoreCase);
@@ -184,21 +189,44 @@ public static class RaidMusic
             var first = entries[from];
             var second = entries[to];
             var full = first.Versions[0];
-            if (times.Count != 1 || first.Album != second.Album || first.Raid.Gate != second.Raid.Gate ||
+            if (first.Album != second.Album || first.Raid.Gate != second.Raid.Gate ||
                 first.SetupOnly || second.SetupOnly || full.Loops || full.PlaylistId is not { } old ||
                 full.Parts is not [{ ExitMs: not null, Repetitions: 1 } part] ||
                 second.Versions[0].PlaylistId is not { } next || old == next) continue;
             var actions = actionsOf(second.Versions[0].Sound.EventId);
             if (!actions.Any(a => a.Type == "stop" && a.TargetId == old) || ActiveTarget(actions) != next) continue;
+            if (times.Any(t => !double.IsFinite(t) || t < 1 || t > part.ExitMs.Value - part.EntryMs + 5000)) continue;
+            // Both enabled Sword of Thaemine timelines start this battle at different
+            // offsets. Keep the full scene before it when no single edit is supported.
+            if (first.EventName == "bgm_valhatrond_ed_03_m07_scene_kamenwithsword" &&
+                second.EventName == first.EventName + "_battlemusicstart" && second.Versions[0].Loops)
+                entries[to] = Handoff(second);
+            if (times.Count != 1) continue;
             double ms = times.Single();
-            if (ms < 1 || ms > part.ExitMs.Value - part.EntryMs + 5000) continue;
-            // Only this audited skip-named event is promoted to a new gate queue position.
-            // It starts a distinct intro and loop during Apocalyptic Poem.
+            // The bank calls these events "skipend", but the enabled scene track
+            // schedules them in normal playback. These cues have no subsequent
+            // numbered battle/field cue that would play the same arrangement.
+            // In Sennar M03 the next numbered battle already plays a byte-identical
+            // copy with the same markers, even though the media IDs differ.
             if (second.EventName.Contains("skip"))
             {
-                if (first.EventName != "bgm_valhatrond_ed_04_m07_scene_2ndfakeclear" ||
-                    second.EventName != first.EventName + "_skipend" || !second.Versions[0].IsIntroLoop) continue;
-                entries[to] = second with { IsSceneHandoff = true };
+                if (second.EventName != first.EventName + "_skipend" ||
+                    !second.Versions[0].Loops && first.EventName != "bgm_pandemcl_ed_01_m06_scene_destroywallfirst" ||
+                    first.EventName is not (
+                        "bgm_valhatrond_ed_04_m07_scene_2ndfakeclear" or
+                        "bgm_valhatrond_ed_01_m09_scene_3rdphaseentry" or
+                        "bgm_valhatrond_ed_03_m01_scene_enrty3rd" or
+                        "bgm_valhatrond_ed_03_m13_scene_shadowworld" or
+                        "bgm_desertedar_m03_scene_behemothappear" or
+                        "bgm_gardentp_ed_m10_mscene_biackiss_awaken" or
+                        "bgm_cradleel_ed_m08_scene_lauriellastphase" or
+                        "bgm_pandemcl_ed_01_m06_scene_destroywallfirst" or
+                        "bgm_pandemcl_ed_01_m10_scene_bossattackingpriests" or
+                        "bgm_pandemcl_ed_02_m07_scene_appearance" or
+                        "bgm_sennarb_ed_02_m05_scene_to2ndphase" or
+                        "bgm_sennarb_ed_02_m07_scene_to3rdphase" or
+                        "bgm_sennarb_ed_02_m09_scene_abrelshud_clear")) continue;
+                entries[to] = Handoff(second);
             }
             var timed = full with
             {
@@ -209,6 +237,10 @@ public static class RaidMusic
             };
             entries[from] = first with { Versions = [.. first.Versions, timed] };
         }
+
+        static MusicEntry Handoff(MusicEntry entry) => MusicActivities.BattleTransition(entry.EventName) is { } title
+            ? entry with { IsSceneHandoff = true, Title = title, Stage = entry.Raid.OrderLabel + "Battle · Scene transition" }
+            : entry with { IsSceneHandoff = true };
     }
 
     public static IReadOnlyList<MusicEntry> GateQueue(IEnumerable<MusicEntry> entries, MusicEntry selected, bool hidden)
@@ -220,11 +252,13 @@ public static class RaidMusic
         {
             var name = item.EventName;
             var v = item.Versions[0];
-            if (item.SetupOnly || name.Contains("_weatherchange_") || name.EndsWith("_out") || item.Raid.Cue == 99 || name.EndsWith("_field_clearzone") ||
+            if (item.SetupOnly || v.Component || name.Contains("_weatherchange_") || name.EndsWith("_out") || item.Raid.Cue == 99 || name.EndsWith("_field_clearzone") ||
                 name == "bgm_death_05_m05_monsterskill_kazeroth_light_start" ||
                 name.Contains("skip") && (!item.IsSceneHandoff || result.Count == 0 ||
                     QueueVersion(result[^1], item).NextSceneEvent == null) ||
-                name.Contains("fail") || name.EndsWith("_fromsolo") || name.EndsWith("_battlemusicstart") ||
+                name.Contains("fail") || name.EndsWith("_fromsolo") ||
+                name.EndsWith("_battlemusicstart") && (!item.IsSceneHandoff || result.Count == 0 ||
+                    name != result[^1].EventName + "_battlemusicstart") ||
                 name.EndsWith("_abyss") || name.EndsWith("_abyss_slow") || name.EndsWith("_finishhard") ||
                 v.Parts[0].ExitMs == null && item.Versions.Length > 1) continue;
             if (result.Count > 0)
@@ -262,6 +296,12 @@ public static class RaidMusic
                 actions.Any(r => r.TargetId == a.TargetId && r.Type == "resume")).ToArray();
             if (restored.Length == 1 && actions.Any(a => a.Type == "setVolume")) return restored[0].TargetId;
         }
+        var running = RunningTargets(actions);
+        return running.Count == 1 ? running.First() : null;
+    }
+
+    internal static HashSet<uint> RunningTargets(IReadOnlyList<SoundAction> actions)
+    {
         var running = new HashSet<uint>();
         var muted = new HashSet<uint>();
         foreach (var action in actions)
@@ -277,6 +317,6 @@ public static class RaidMusic
             }
         }
         running.ExceptWith(muted);
-        return running.Count == 1 ? running.First() : null;
+        return running;
     }
 }

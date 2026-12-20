@@ -333,7 +333,7 @@ public partial class MainWindow
                 .OrderByDescending(r => r == destination).ThenBy(r => r.IsScene).ThenBy(r => r.Scene == null).FirstOrDefault()))
             .Where(p => p.Place != null).ToDictionary(p => p.Key, p => p.Place!) : null;
         var entries = SectionEntries().Where(x => places != null ? places.ContainsKey(x.Key) :
-            (album == null || album == x.Album) && query.Matches(x, hidden, legacyAlbum: album == RaidMusic.BrelshazaLegacy));
+            (album == null || album == x.Album) && query.Matches(x, hidden, legacyAlbum: RaidMusic.IsLegacy(album)));
         if (ActivityCollection)
         {
             if (MusicStage.SelectedIndex > 0 && MusicStage.SelectedItem is ComboBoxItem stage)

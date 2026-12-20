@@ -41,7 +41,7 @@ public partial class MainWindow
         var entry = pick.Entry;
         var version = pick.Version;
         bool primary = version == entry.Versions[0];
-        bool assigned = primary || version.NextSceneEvent != null;
+        bool assigned = !version.Component && (primary || version.NextSceneEvent != null);
         var places = assigned ? entry.Assignments : [];
         void Label(string text, string color, string help)
         {
@@ -63,7 +63,9 @@ public partial class MainWindow
             Label("Area reference", "#469CE9", "A level music volume names this event. Position and game state can affect playback.");
         if (entry.IsActivity && entry.Raid.Gate > 0 && !entry.SetupOnly && assigned)
             Label("Listening arrangement", "#DEAA43", "Gate order is arranged by Arkive. A scene link only establishes local timing.");
-        if (version.AlternateMix)
+        if (version.Component)
+            Label("Separate part", "#A987EC", "The event controls this part. Its timing or balance depends on the state of the game.");
+        else if (version.AlternateMix)
             Label("Alternate mix", "#A987EC", "The encounter changes the mix during combat. This version lets you hear the alternate audio on its own.");
         else if (entry.SongId == null && places.Length == 0)
             Label(assigned ? "Unresolved" : "Individual clip", "#9298A5", assigned
