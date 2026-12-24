@@ -2131,7 +2131,9 @@
                                               SelectionChanged="MotionDonor_Changed" />
                                     <Button x:Name="MotionCompare" Content="Compare in 3D" Click="MotionPreview_Click" Margin="0,6,0,6"
                                             IsEnabled="False" Style="{StaticResource PrimaryButtonStyle}" />
-                                    <TextBlock Text="Preview only. Plays one clip without skill events or effects. No game files are changed."
+                                    <Button x:Name="MotionSave" Content="Save swap as .arkive…" IsEnabled="False" Click="MotionSave_Click" />
+                                    <Button x:Name="MotionCustom" Content="Create mod from baked GLB…" IsEnabled="False" Click="MotionSave_Click" Margin="0,6,0,6" />
+                                    <TextBlock x:Name="MotionSaveHint" Text="Select a direct emote to create a test mod."
                                                Foreground="{DynamicResource TextSecondaryBrush}" TextWrapping="Wrap" />
                                     <Separator Margin="0,12" />
                                     <TextBlock Text="References in this class and common actions" FontWeight="SemiBold" TextWrapping="Wrap" />

@@ -370,6 +370,8 @@ public static class ArkiveModFileService
     public static string ComputeContentSha256(ArkiveModFileAsset asset)
     {
         ArgumentNullException.ThrowIfNull(asset);
+        if (asset.Kind == UnifiedPackageAssetKind.Animation && asset.Animation is { } motion)
+            return Convert.ToHexString(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(motion)));
         if (asset.Kind == UnifiedPackageAssetKind.MaterialInstanceConstant && asset.Material is not null)
             return ComputeMaterialChangesSha256(asset.Material);
         if (asset.Kind == UnifiedPackageAssetKind.ParticleSystem && asset.Particle is not null)
@@ -489,6 +491,9 @@ public static class ArkiveModFileService
                 Refuse("ARK032", $"Asset {asset.AssetId} has an unsupported kind.");
             RequireText(asset.DisplayName, 200, "ARK033", "asset display name");
             ValidateTarget(asset);
+            if (asset.Kind == UnifiedPackageAssetKind.Animation && manifest.FormatVersion < ArkiveModFileFormat.AnimationFormatVersion ||
+                asset.Kind != UnifiedPackageAssetKind.Animation && asset.Animation != null)
+                Refuse("ARK050", "Animation recipes require a version 6 animation asset.");
             if (!targets.Add(ArkiveModTargetKey.From(asset)))
                 Refuse("ARK034",
                     $"The mod replaces {asset.Target.ObjectName} in {asset.Target.PhysicalPackageName} more than once.");
@@ -539,9 +544,20 @@ public static class ArkiveModFileService
 
     private static void ValidateAssetData(ArkiveModFileAsset asset)
     {
+        static bool ValidName(string? name) => name is { Length: > 0 and <= 128 } &&
+            name.All(c => char.IsAsciiLetterOrDigit(c) || c is '_' or '-');
         var files = asset.Files ?? [];
         switch (asset.Kind)
         {
+            case UnifiedPackageAssetKind.Animation:
+                if (asset.Animation is not { } a || files.Count != 0 || asset.Texture != null || asset.Mesh != null ||
+                    asset.Material != null || asset.Particle != null || asset.Physics != null || asset.Target.NativeExportIndex == null ||
+                    !ValidName(a.SetName) || !ValidName(a.Sequence) ||
+                    (a.Custom == null
+                        ? !IsSha256(a.DonorSha256) || !ValidName(a.Donor) || a.Sequence.Equals(a.Donor, StringComparison.OrdinalIgnoreCase)
+                        : a.Donor != null || a.DonorSha256 != null || !a.Custom.Valid()))
+                    Refuse("ARK050", "Expected a same-set swap or validated custom motion curves, with no embedded files.");
+                break;
             case UnifiedPackageAssetKind.Texture2D:
                 if (asset.Texture is not { Width: > 0 and <= 16384, Height: > 0 and <= 16384 } texture ||
                     string.IsNullOrWhiteSpace(texture.PixelFormat) || !Enum.IsDefined(texture.AlphaPolicy))

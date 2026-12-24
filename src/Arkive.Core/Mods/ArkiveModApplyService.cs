@@ -1514,6 +1514,7 @@ public sealed class ArkiveModApplyService
                     StaticMeshEdits = included.Select(edit => edit.Entry).OfType<StaticMeshEditEntry>().ToArray(),
                     ParticleEdits = included.Select(edit => edit.Entry).OfType<Particles.ParticleEffectEditEntry>().ToArray(),
                     PhysicsEdits = included.Select(edit => edit.Entry).OfType<Physics.PhysicsAssetEditEntry>().ToArray(),
+                    AnimationEdits = included.Select(edit => edit.Entry).OfType<AnimationEdit>().ToArray(),
                     InterfaceMovieEdits = included.Select(edit => edit.Entry).OfType<InterfaceMovieEditEntry>().ToArray(),
                 },
                 steps, cancellationToken).ConfigureAwait(false);
@@ -1759,6 +1760,7 @@ public sealed class ArkiveModApplyService
             .Concat(revision.MaterialAssets.Select(asset => ContentKey(asset.EditId, asset.CandidateExportSha256)))
             .Concat(revision.ParticleAssets.Select(asset => ContentKey(asset.EditId, asset.ContentSha256)))
             .Concat(revision.PhysicsAssets.Select(asset => ContentKey(asset.EditId, asset.ContentSha256)))
+            .Concat(revision.AnimationAssets.Select(asset => ContentKey(asset.EditId, asset.ContentSha256)))
             .Concat(revision.InterfaceMovieAssets.Select(asset => ContentKey(asset.EditId, asset.EditedMovieSha256)))
             .ToHashSet(StringComparer.Ordinal);
     }

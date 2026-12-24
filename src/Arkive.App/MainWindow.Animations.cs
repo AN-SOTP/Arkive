@@ -1,6 +1,7 @@
 using System.IO;
 using System.Windows;
 using System.Windows.Controls;
+using Arkive.Core.Animations;
 using Arkive.Core.Extraction;
 using Arkive.Core.GameData;
 using Arkive.Core.Mods;
@@ -201,6 +202,56 @@ public partial class MainWindow
         MotionOriginal.IsEnabled = !_preparingMotion && row?.Clip?.Sequence.Frames > 0;
         MotionDonor.IsEnabled = MotionDonor.Items.Count > 0;
         MotionCompare.IsEnabled = !_preparingMotion && row?.CanCompare == true && MotionDonor.SelectedItem != null;
+        var eligible = row != null && AnimationWorkshop.CanAuthor(row);
+        MotionSave.IsEnabled = eligible && MotionCompare.IsEnabled;
+        MotionCustom.IsEnabled = eligible && !_preparingMotion && File.Exists(Path.Combine(AppContext.BaseDirectory, "Arkive.MotionCodec.exe"));
+        MotionSaveHint.Text = eligible
+            ? (row!.Action.Label.Props > 0 ? $"Also changes the motion for {row.Action.Label.Props} world interactions. " : "") +
+              "Experimental · Import the saved file under Mods to apply. Custom clips need the full reference rig, baked at the original frame rate and length."
+            : "Preview only · Saving requires a direct emote with one known action and no sequence events.";
+    }
+
+    private async void MotionSave_Click(object sender, RoutedEventArgs e)
+    {
+        if (_preparingMotion || MotionTable.SelectedItem is not MotionRow { Clip: { } target } row ||
+            !AnimationWorkshop.CanAuthor(row) || _motions == null || _libraryRootPath != _motionRoot) return;
+        var donor = sender == MotionSave ? (MotionDonor.SelectedItem as MotionChoice)?.Clip : null;
+        string? glb = null;
+        if (sender == MotionCustom)
+        {
+            var open = new Microsoft.Win32.OpenFileDialog { Filter = "Baked animation (*.glb)|*.glb" };
+            if (open.ShowDialog(this) != true) return;
+            glb = open.FileName;
+        }
+        var save = new Microsoft.Win32.SaveFileDialog
+        {
+            Filter = "Arkive mod (*.arkive)|*.arkive",
+            FileName = $"{target.Sequence.Name} - {donor?.Sequence.Name ?? "custom"}.arkive"
+        };
+        if (save.ShowDialog(this) != true) return;
+        var output = save.FileName;
+        using var loading = _motionLoad = new CancellationTokenSource();
+        var token = loading.Token;
+        _preparingMotion = true;
+        UpdateMotionButtons();
+        MotionStatus.Text = "Checking the reference package and motion…";
+        try
+        {
+            var clean = await _arkiveModApply.ResolveCleanPackageAsync(target.Set.Path, token);
+            await Task.Run(() => AnimationWorkshop.SaveAsync(clean, row, donor, glb, output, token), token);
+            if (!token.IsCancellationRequested) MotionStatus.Text = $"Saved {output} · Import under Mods to test.";
+        }
+        catch (OperationCanceledException) when (token.IsCancellationRequested) { }
+        catch (Exception ex) when (ex is not OutOfMemoryException)
+        {
+            if (!token.IsCancellationRequested) MotionStatus.Text = $"Could not create animation mod: {ex.Message}";
+        }
+        finally
+        {
+            if (_motionLoad == loading) _motionLoad = null;
+            _preparingMotion = false;
+            UpdateMotionButtons();
+        }
     }
 
     private async void MotionPreview_Click(object sender, RoutedEventArgs e)

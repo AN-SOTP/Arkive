@@ -422,7 +422,7 @@ public partial class MainWindow : Window
         AuthoringRemoveButton.IsEnabled = idle && hasMod && selectionCount > 0;
         AuthoringRemoveButton.Content = selectionCount > 0 ? $"Remove selected ({selectionCount:N0})" : "Remove selected assets";
         // Matched physics have no file to open; Simple upscale's editor changes them with the mod's sliders.
-        AuthoringOpenButton.IsEnabled = idle && selected?.Edit is { Kind: not UnifiedPackageAssetKind.PhysicsAsset };
+        AuthoringOpenButton.IsEnabled = idle && selected?.Edit is { Kind: not (UnifiedPackageAssetKind.PhysicsAsset or UnifiedPackageAssetKind.Animation) };
         AuthoringColoursButton.IsEnabled = idle && selected?.Edit?.Entry is GuidedTextureModProjectEntry;
         var tintable = (selectionCount > 0 ? AuthoringAssetsGrid.SelectedItems.OfType<AuthoringAssetRow>()
                 : AuthoringAssetsGrid.Items.OfType<AuthoringAssetRow>())

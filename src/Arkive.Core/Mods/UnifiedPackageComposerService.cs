@@ -22,6 +22,7 @@ public enum UnifiedPackageAssetKind
     ParticleSystem,
     InterfaceMovie,
     PhysicsAsset,
+    Animation,
 }
 
 public sealed record UnifiedPackageBuildProgress(
@@ -94,6 +95,7 @@ public sealed record UnifiedPackageCompositionManifest(
 
     public int ParticleEffectCount { get; init; }
     public int PhysicsAssetCount { get; init; }
+    public int AnimationCount { get; init; }
     public int InterfaceMovieCount { get; init; }
 
     public bool MaterialsAppliedBeforeMeshes { get; init; }
@@ -148,6 +150,7 @@ public sealed record UnifiedPackageCompositionRequest(
 
     public IReadOnlyList<Particles.ParticleEffectEditEntry> ParticleEdits { get; init; } = [];
     public IReadOnlyList<Physics.PhysicsAssetEditEntry> PhysicsEdits { get; init; } = [];
+    public IReadOnlyList<AnimationEdit> AnimationEdits { get; init; } = [];
     public IReadOnlyList<InterfaceMovieEditEntry> InterfaceMovieEdits { get; init; } = [];
 
     public bool ForcePreviewOnly { get; init; }
@@ -294,7 +297,8 @@ public sealed class UnifiedPackageComposerService
             !manifest.EverySelectedAssetCatalogued || !manifest.OnePhysicalPayloadProduced ||
             manifest.Assets.Count == 0 ||
             manifest.Assets.Count != manifest.TextureCount + manifest.SkeletalMeshCount +
-                                     manifest.StaticMeshCount + manifest.MaterialCount + manifest.InterfaceMovieCount)
+                                     manifest.StaticMeshCount + manifest.MaterialCount + manifest.InterfaceMovieCount +
+                                     manifest.AnimationCount + manifest.ParticleEffectCount + manifest.PhysicsAssetCount)
             throw new InvalidDataException("The package composition does not retain every required proof gate.");
         if (manifest.VariableSizeMeshCount < 0 ||
             manifest.Assets.Count(asset => asset.VariableSizeReplacement) !=
@@ -415,6 +419,7 @@ public sealed class UnifiedPackageComposerService
         ArgumentNullException.ThrowIfNull(request.Package);
         if (request.TextureProjects.Count == 0 && request.MaterialEdits.Count == 0 &&
             request.MeshEdits.Count == 0 && request.StaticMeshEdits.Count == 0 && request.ParticleEdits.Count == 0 &&
+            request.AnimationEdits.Count == 0 &&
             request.PhysicsEdits.Count == 0 && request.InterfaceMovieEdits.Count == 0)
             throw new NotSupportedException(
                 "Select at least one texture, material, skeletal mesh, static mesh, particle effect or interface movie before rebuilding the package.");
@@ -505,6 +510,11 @@ public sealed class UnifiedPackageComposerService
             staticMeshInputs.Add((edit, source));
         }
 
+        foreach (var edit in request.AnimationEdits)
+            if (!SamePath(edit.SourcePackagePath, sourcePath) ||
+                !edit.Asset.Target.SourcePackageSha256.Equals(sourceHash, StringComparison.OrdinalIgnoreCase))
+                throw new InvalidDataException("Recreate the animation with the current package version.");
+
         foreach (var edit in request.InterfaceMovieEdits)
             if (!SamePath(edit.Manifest.SourcePackagePath, sourcePath) ||
                 !edit.Manifest.SourcePackageSha256.Equals(sourceHash, StringComparison.OrdinalIgnoreCase))
@@ -536,6 +546,7 @@ public sealed class UnifiedPackageComposerService
             .Concat(staticMeshInputs.Select(input => input.Source.NativeExportIndex))
             .Concat(request.ParticleEdits.SelectMany(particle => particle.Document.Patches.Select(patch => patch.ExportIndex).Distinct()))
             .Concat(request.PhysicsEdits.SelectMany(physics => physics.Document.Patches.Select(patch => patch.ExportIndex).Distinct()))
+            .Concat(request.AnimationEdits.Select(edit => edit.Asset.Target.NativeExportIndex!.Value))
             .Concat(request.InterfaceMovieEdits.Select(edit => edit.Manifest.NativeExportIndex)).ToArray();
         var duplicate = targetIndices.GroupBy(value => value).FirstOrDefault(group => group.Count() > 1);
         if (duplicate is not null)
@@ -560,6 +571,7 @@ public sealed class UnifiedPackageComposerService
                                  request.MeshEdits.Count * MeshSteps +
                                  request.StaticMeshEdits.Count * MeshSteps +
                                  request.ParticleEdits.Count + request.PhysicsEdits.Count +
+                                 request.AnimationEdits.Count +
                                  request.InterfaceMovieEdits.Count * InterfaceMovieSteps + 2);
         var step = 0;
         void Report(string objectName, string stage, string message) => progress?.Report(
@@ -1196,6 +1208,26 @@ public sealed class UnifiedPackageComposerService
                 staged.Manifest.AppendedSerialSize));
         }
 
+        var motionAssets = new List<GuidedAnimationRevision>();
+        foreach (var edit in request.AnimationEdits.OrderBy(item => item.Asset.Target.NativeExportIndex))
+        {
+            var target = edit.Asset.Target;
+            Report("Animation", "Replacing motion", edit.Asset.DisplayName);
+            var inputHash = await HashFileAsync(currentPackagePath, cancellationToken).ConfigureAwait(false);
+            var staged = await _meshStaging.BuildMotionAsync(currentPackagePath, inputHash, edit.Asset,
+                Path.Combine(root, $"animation-{motionAssets.Count + 1:00}"), cancellationToken).ConfigureAwait(false);
+            currentPackagePath = staged.OutputUpkPath;
+            stages.Add(new UnifiedPackageCompositionStage(
+                stages.Count + 1, UnifiedPackageAssetKind.Animation, target.ObjectName, target.NativeExportIndex!.Value,
+                inputHash, staged.Manifest.OutputPackageSha256, staged.OutputUpkPath, staged.ManifestPath)
+            {
+                VariableSizeReplacement = true,
+            });
+            motionAssets.Add(new GuidedAnimationRevision(edit.EditId, edit.Asset.DisplayName, target.ObjectName,
+                target.NativeExportIndex.Value, edit.ContentSha256, staged.Manifest.CompiledExportSha256, staged.ManifestPath,
+                staged.Manifest.AppendedSerialOffset, staged.Manifest.AppendedSerialSize));
+        }
+
         Report("Package", "Final validation", "Verifying the final catalogue and clean-source identity...");
         var finalHash = await HashFileAsync(currentPackagePath, cancellationToken).ConfigureAwait(false);
         var finalInfo = new FileInfo(currentPackagePath);
@@ -1337,6 +1369,17 @@ public sealed class UnifiedPackageComposerService
                 physics.ContentSha256, finalExportHash, catalogueAsset.SerialOffset, catalogueAsset.SerialSize,
                 physics.StagedUpkManifestPath));
         }
+        foreach (var asset in motionAssets)
+        {
+            var export = finalCatalogue.Assets.Single(a => a.ExportIndex == asset.NativeExportIndex);
+            var hash = await HashLogicalExportAsync(finalCatalogue.Summary, export, cancellationToken).ConfigureAwait(false);
+            if (hash != asset.CandidateExportSha256 || export.SerialOffset != asset.SerialOffset || export.SerialSize != asset.SerialSize)
+                throw new InvalidDataException($"Animation {asset.ObjectName} changed during composition.");
+            compositionAssets.Add(new UnifiedPackageCompositionAsset(
+                UnifiedPackageAssetKind.Animation, asset.EditId, asset.DisplayName, request.Package.Manifest.PackageAlias,
+                asset.NativeExportIndex, export.ClassName, asset.ObjectName, asset.ContentSha256,
+                hash, export.SerialOffset, export.SerialSize, asset.StagedUpkManifestPath) { VariableSizeReplacement = true });
+        }
         foreach (var asset in movieAssets)
         {
             var catalogueAsset = finalCatalogue.Assets.SingleOrDefault(candidate =>
@@ -1367,7 +1410,7 @@ public sealed class UnifiedPackageComposerService
         // Interface movies change length too, so they take the same append-and-retarget route and deployment gate.
         var variableSizeMeshCount = meshAssets.Count(asset => asset.VariableSizeReplacement) +
                                     staticMeshAssets.Count(asset => asset.VariableSizeReplacement) +
-                                    movieAssets.Count;
+                                    motionAssets.Count + movieAssets.Count;
         var previewOnly = variableSizeMeshCount > 0 && request.ForcePreviewOnly;
         var variableSizeDeploymentGateRequested = variableSizeMeshCount > 0 && !previewOnly;
         var bundleAssets = compositionAssets.Select(asset => new ArkiveModAsset(
@@ -1381,6 +1424,7 @@ public sealed class UnifiedPackageComposerService
                 UnifiedPackageAssetKind.ParticleSystem => ArkivePackageModBundleService.ParticleSystemValuesFormat,
                 UnifiedPackageAssetKind.PhysicsAsset => ArkivePackageModBundleService.PhysicsAssetValuesFormat,
                 UnifiedPackageAssetKind.StaticMesh => "NativeStaticMesh",
+                UnifiedPackageAssetKind.Animation => "AnimationSequence",
                 UnifiedPackageAssetKind.InterfaceMovie => "ScaleformMovie",
                 _ => "NativeSkeletalMesh",
             },
@@ -1400,6 +1444,7 @@ public sealed class UnifiedPackageComposerService
                 VariableSizeDeploymentGatePassed = false,
                 AddedNames = importStage?.Manifest.AddedNames ?? 0,
                 AddedImports = importStage?.Manifest.AddedImports ?? 0,
+                Animations = request.AnimationEdits.ToDictionary(e => e.Asset.Target.NativeExportIndex!.Value, e => e.Asset.Animation!),
                 ReferencedMaterials = meshMaterials,
             },
             cancellationToken).ConfigureAwait(false);
@@ -1426,6 +1471,9 @@ public sealed class UnifiedPackageComposerService
                         asset.StagedUpkManifestPath, cancellationToken)
                     .ConfigureAwait(false));
             }
+            foreach (var motion in motionAssets)
+                topologyVerifications.Add(await SkeletalMeshStagedUpkService.VerifyTopologyOutputAsync(
+                        motion.StagedUpkManifestPath, cancellationToken).ConfigureAwait(false));
             foreach (var asset in movieAssets)
                 topologyVerifications.Add(await SkeletalMeshStagedUpkService.VerifyTopologyOutputAsync(
                         asset.StagedUpkManifestPath, cancellationToken)
@@ -1568,6 +1616,7 @@ public sealed class UnifiedPackageComposerService
             StaticMeshCount = staticMeshAssets.Count,
             ParticleEffectCount = particleAssets.Count,
             PhysicsAssetCount = physicsAssets.Count,
+            AnimationCount = motionAssets.Count,
             InterfaceMovieCount = movieAssets.Count,
             MaterialsAppliedBeforeMeshes = true,
             VariableSizeMeshCount = variableSizeMeshCount,
@@ -1589,6 +1638,7 @@ public sealed class UnifiedPackageComposerService
             MaterialAssets = materialAssets,
             ParticleAssets = particleAssets,
             PhysicsAssets = physicsAssets,
+            AnimationAssets = motionAssets,
             InterfaceMovieAssets = movieAssets,
             CompositionManifestPath = manifestPath,
             PreviewOnly = previewOnly,

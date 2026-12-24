@@ -32,6 +32,9 @@ public sealed record ArkivePackageModBundleRequest(
     /// <summary>Imports the composition added to the package's import table (after all of its own).</summary>
     public int AddedImports { get; init; }
 
+    /// <summary>Rebuild each expected sequence from the baseline before approving the composed package.</summary>
+    public IReadOnlyDictionary<int, AnimationRecipe> Animations { get; init; } = new Dictionary<int, AnimationRecipe>();
+
     /// <summary>
     /// Other packages' materials each mesh (by object name) is drawn with: validation refuses unless the game folder
     /// gives every one of them to the mesh.
@@ -191,6 +194,24 @@ public sealed class ArkivePackageModBundleService
                 externalResults.Add(ValidatePhysicsBody(catalogue, asset));
                 continue;
             }
+            if (asset.ClassName.Equals("AnimSequence", StringComparison.OrdinalIgnoreCase))
+            {
+                var sequenceWatch = Stopwatch.StartNew();
+                if (!request.Animations.TryGetValue(asset.NativeExportIndex, out var recipe))
+                    throw new InvalidDataException("No corresponding animation recipe.");
+                var game = Extraction.ExportGame.Open(Path.GetDirectoryName(sourcePath)!, _protectionProvider);
+                using var original = game.OpenPackageFile(sourcePath);
+                using var rebuilt = game.OpenPackageFile(payloadPath);
+                var expected = Meshes.SkeletalMeshStagedUpkService.MotionCandidate(original, recipe, cancellationToken);
+                if (expected.Report.TargetExport != asset.NativeExportIndex ||
+                    !rebuilt.Read(asset.NativeExportIndex).AsSpan().SequenceEqual(expected.Bytes) ||
+                    recipe.Custom == null && !rebuilt.Read(expected.Report.SourceExport).AsSpan().SequenceEqual(original.Read(expected.Report.SourceExport)))
+                    throw new InvalidDataException("Animation readback failed or the donor is itself being changed.");
+                externalResults.Add(new ModExternalValidationResult(
+                    "Arkive sequence reader (identity and compressed motion comparison)", 1, 1, true, true, true,
+                    [$"{recipe.Sequence}: {expected.Report.Frames} frames, {expected.Report.Tracks} tracks."], sequenceWatch.Elapsed));
+                continue;
+            }
             if (AssetTypes.InterfaceMovie.CanEditClass(asset.ClassName))
             {
                 externalResults.Add(ValidateInterfaceMovie(catalogue, asset));
@@ -267,7 +288,8 @@ public sealed class ArkivePackageModBundleService
             asset.ClassName.Contains("StaticMesh", StringComparison.OrdinalIgnoreCase) &&
             !asset.ClassName.Contains("SkeletalMesh", StringComparison.OrdinalIgnoreCase));
         var interfaceMovieCount = assets.Count(asset => AssetTypes.InterfaceMovie.CanEditClass(asset.ClassName));
-        var meshCount = skeletalMeshCount + staticMeshCount + interfaceMovieCount;
+        var animationCount = assets.Count(asset => asset.ClassName.Equals("AnimSequence", StringComparison.OrdinalIgnoreCase));
+        var meshCount = skeletalMeshCount + staticMeshCount + interfaceMovieCount + animationCount;
         if (request.VariableSizeMeshCount > meshCount)
             Refuse("CPB021", "The variable-size count exceeds the combined skeletal mesh, static mesh and interface movie count.");
         var variableSizeDeploymentApproved = request.VariableSizeMeshCount > 0 &&
@@ -284,7 +306,7 @@ public sealed class ArkivePackageModBundleService
             new("COMBINED_ASSET_SET", ModReadinessCheckStatus.Passed,
                 $"Composition {request.CompositionId} contains {textureCount:N0} texture(s), " +
                 $"{skeletalMeshCount:N0} skeletal mesh(es), {staticMeshCount:N0} StaticMesh(es), and " +
-                $"{interfaceMovieCount:N0} interface movie(s)."),
+                $"{interfaceMovieCount:N0} interface movie(s), {animationCount:N0} animation(s)."),
             new("COMBINED_PAYLOAD_IDENTITY", ModReadinessCheckStatus.Passed,
                 $"One payload retains physical name {sourceName} and SHA-256 {payloadHash}."),
             new("COMBINED_PACKAGE_IDENTITY", ModReadinessCheckStatus.Passed,

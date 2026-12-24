@@ -409,6 +409,8 @@ public sealed class PackageInstallStateService
                     return (particle.Document.PackageAlias, particle.Document.PhysicalPackageName, particle.Document.SourcePackagePath);
                 case PhysicsAssetEditEntry physics:
                     return (physics.Document.PackageAlias, physics.Document.PhysicalPackageName, physics.Document.SourcePackagePath);
+                case AnimationEdit motion:
+                    return (motion.Asset.Target.PackageAlias, motion.Asset.Target.PhysicalPackageName, motion.SourcePackagePath);
                 case InterfaceMovieEditEntry movie:
                     return (movie.Manifest.PackageAlias, Path.GetFileName(movie.Manifest.SourcePackagePath), movie.Manifest.SourcePackagePath);
                 default:

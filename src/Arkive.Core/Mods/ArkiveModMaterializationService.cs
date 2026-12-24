@@ -359,6 +359,8 @@ public sealed class ArkiveModMaterializationService
                     asset, check, cancellationToken).ConfigureAwait(false),
                 UnifiedPackageAssetKind.PhysicsAsset => await MaterializePhysicsAsync(
                     asset, check, cancellationToken).ConfigureAwait(false),
+                UnifiedPackageAssetKind.Animation => await AnimationEdit.CreateAsync(
+                    _edits, asset, check, cancellationToken).ConfigureAwait(false),
                 UnifiedPackageAssetKind.InterfaceMovie => await MaterializeInterfaceMovieAsync(
                     asset, check, files, cancellationToken).ConfigureAwait(false),
                 _ => throw new ArkiveModRefusalException("AMM004", $"{asset.Kind} is not supported."),

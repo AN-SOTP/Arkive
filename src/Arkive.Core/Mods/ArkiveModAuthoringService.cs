@@ -77,6 +77,7 @@ public sealed class ArkiveModAuthoringService
                 .ConfigureAwait(false),
             Particles.ParticleEffectEditEntry particle => CaptureParticle(edit, particle, id),
             Physics.PhysicsAssetEditEntry physics => CapturePhysics(edit, physics, id),
+            AnimationEdit motion => new ArkiveModCapturedAsset(motion.Asset with { AssetId = id }, [], edit),
             InterfaceMovieEditEntry movie => await CaptureInterfaceMovieAsync(edit, movie, id, cancellationToken)
                 .ConfigureAwait(false),
             _ => throw new ArkiveModRefusalException("AUT001", $"{edit.DisplayName} is not a supported edit."),
@@ -622,6 +623,7 @@ public sealed class ArkiveModAuthoringService
         bool verifyFile = false)
     {
         if (edit.Entry is ArkiveModIndexedEdit indexed) return indexed.PortableSha256;
+        if (edit.Entry is AnimationEdit motion) return motion.ContentSha256;
         if (edit.Entry is Particles.ParticleEffectEditEntry particle) return particle.Document.ContentSha256;
         if (edit.Entry is Physics.PhysicsAssetEditEntry physics) return physics.Document.ContentSha256;
         if (edit.Entry is not MaterialInstanceEditEntry material)
@@ -966,6 +968,7 @@ public sealed class ArkiveModAuthoringService
                     .Concat(revision.MaterialAssets.Select(asset => asset.EditId))
                     .Concat(revision.ParticleAssets.Select(asset => asset.EditId))
                     .Concat(revision.PhysicsAssets.Select(asset => asset.EditId))
+                    .Concat(revision.AnimationAssets.Select(asset => asset.EditId))
                     .Concat(revision.InterfaceMovieAssets.Select(asset => asset.EditId)));
             }
         }

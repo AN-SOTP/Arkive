@@ -10,4 +10,5 @@ public enum AssetKind
     ParticleSystem,
     InterfaceMovie,
     PhysicsAsset,
+    Animation,
 }

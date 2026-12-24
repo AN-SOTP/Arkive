@@ -358,6 +358,7 @@ public static class WorkingFileIndex
                 UnifiedPackageAssetKind.InterfaceMovie => entry.Files.Count == 3,
             UnifiedPackageAssetKind.Texture2D => entry.Files.Count == 2,
             UnifiedPackageAssetKind.MaterialInstanceConstant => entry.Files.Count is 1 or 2,
+            UnifiedPackageAssetKind.Animation => entry.Files.Count == 1,
             UnifiedPackageAssetKind.ParticleSystem or UnifiedPackageAssetKind.PhysicsAsset => entry.Files.Count == 1,
             _ => false,
         };

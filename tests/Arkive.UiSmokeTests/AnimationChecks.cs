@@ -37,11 +37,11 @@ internal static class AnimationChecks
             window.MotionQuery.Text = "/A";
             window.UpdateLayout();
             Check(window.MotionTable.Items.Count == 1 && window.MotionOriginal.IsEnabled &&
-                window.MotionDonor.Items.Count == 1 && window.MotionCompare.IsEnabled, "Compatible pair was not offered.");
+                window.MotionDonor.Items.Count == 1 && window.MotionCompare.IsEnabled && window.MotionSave.IsEnabled, "Compatible pair was not offered.");
             window.MotionQuery.Clear();
             window.MotionLink.SelectedItem = "Unresolved";
             Check(window.MotionTable.Items.Count == 1 && !window.MotionOriginal.IsEnabled &&
-                !window.MotionCompare.IsEnabled, "Unresolved target enabled a preview.");
+                !window.MotionCompare.IsEnabled && !window.MotionSave.IsEnabled && !window.MotionCustom.IsEnabled, "Unresolved target enabled a preview or save.");
             window.MotionQuery.Text = "not found";
             Check(window.MotionTable.Items.Count == 0 && window.MotionTitle.Text == "", "Stale animation inspector.");
         }

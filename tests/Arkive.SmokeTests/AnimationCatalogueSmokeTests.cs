@@ -1,4 +1,8 @@
 using Arkive.Core.Extraction;
+using Arkive.Core.Animations;
+using Arkive.Core.Archives;
+using Arkive.Core.Meshes;
+using Arkive.Core.Mods;
 using Arkive.Core.Skills;
 using Arkive.Core.Viewer;
 
@@ -11,6 +15,12 @@ internal static class AnimationCatalogueSmokeTests
         new("motion catalogue resolves callers, variants and stance alternatives conservatively", Resolve),
         new("motion catalogue checks tracks, time and event constraints before comparison", Constraints),
         new("motion catalogue imports an independent baked GLB and rejects changed rigs or timing", CustomMotionChecks.Verify),
+        new("authored motion package round trip", () => AuthoredMotionChecks.Verify().GetAwaiter().GetResult(),
+            () => Environment.GetEnvironmentVariable("ARKIVE_MOTION_RIG") is null
+                ? new(false, "Optional animation rig not configured.") : SmokeTestPrerequisiteResult.Available),
+        new("offline motion package rebuild and readback", () => Offline().GetAwaiter().GetResult(),
+            () => Environment.GetEnvironmentVariable("ARKIVE_MOTION_CLEAN") is null
+                ? new(false, "Optional local package not configured.") : SmokeTestPrerequisiteResult.Available),
         new("motion catalogue compares local Female Warrior emotes", Installed,
             () => Environment.GetEnvironmentVariable("ARKIVE_ANIMATION_PACKAGES") is null
                 ? new(false, "Optional local animation fixtures not configured.") : SmokeTestPrerequisiteResult.Available),
@@ -19,6 +29,41 @@ internal static class AnimationCatalogueSmokeTests
     private static void Require(bool condition, string message)
     {
         if (!condition) throw new InvalidDataException(message);
+    }
+
+    private static async Task Offline()
+    {
+        string path = Environment.GetEnvironmentVariable("ARKIVE_MOTION_CLEAN")!;
+        string lab = Environment.GetEnvironmentVariable("ARKIVE_MOTION_LAB") ?? throw new InvalidOperationException();
+        var asset = await SkeletalMeshStagedUpkService.DescribeMotionAsync(path, "pc_wr_f_00_ani", "sc_surprise_1", "sc_cheerup_1", default);
+        var now = DateTimeOffset.UtcNow;
+        var mod = new ArkiveModFileManifest(ArkiveModFileFormat.FormatId, ArkiveModFileFormat.AnimationFormatVersion,
+            Guid.NewGuid().ToString("N"), "Female Warrior - Surprised to Encourage", "0.1.0", null,
+            "Animation test: /surprised plays the motion from /encourage. Four interactions reuse this action. No timing or sound changes.",
+            null, ["animation"], ArkiveModBundleService.WesternGlobalProfile, now, now, "Arkive animation workshop", [asset]);
+        var read = await ArkiveModFileService.WriteAsync(Path.Combine(lab, mod.Name + ".arkive"), mod, [new(asset, [])]);
+        var recipe = read.Manifest.Assets.Single();
+        Require(recipe.Files.Count == 0 && recipe.Animation == asset.Animation, "Recipe changed during packaging.");
+        var service = new SkeletalMeshStagedUpkService(protectionProvider: ChunkProtectionProviderFactory.CreateWesternGlobal());
+        var staged = await service.BuildMotionAsync(path, asset.Target.SourcePackageSha256, recipe, Path.Combine(lab, "trial"), default);
+        var game = ExportGame.Open(Path.GetDirectoryName(path)!);
+        using var source = game.OpenPackageFile(path);
+        using var output = game.OpenPackageFile(staged.OutputUpkPath);
+        int target = asset.Target.NativeExportIndex!.Value;
+        var original = source.Read(target);
+        var changed = output.Read(target);
+        LevelProperties.Read(original, source.Catalog.Names, out int prefix);
+        Require(original.AsSpan(0, prefix).SequenceEqual(changed.AsSpan(0, prefix)), "Sequence identity changed.");
+        var donor = source.Catalog.Exports.Select((_, i) => i + 1).Single(i =>
+            source.ClassOf(i) == "animsequence" && Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(source.Read(i))) == recipe.Animation!.DonorSha256);
+        var motion = source.Read(donor);
+        LevelProperties.Read(motion, source.Catalog.Names, out int start);
+        Require(changed.AsSpan(prefix).SequenceEqual(motion.AsSpan(start)), "Motion differs from donor.");
+        Require(output.Catalog.Exports.Count == source.Catalog.Exports.Count, "Export count changed.");
+        for (var i = 1; i <= source.Catalog.Exports.Count; i++)
+            if (i != target && source.Catalog.Exports[i - 1].SerialSize > 0)
+                Require(source.Read(i).AsSpan().SequenceEqual(output.Read(i)), $"Unrelated export {i} changed.");
+        Console.WriteLine($"Verified {source.Catalog.Exports.Count} exports, {target} <- {donor}, {original.Length} -> {changed.Length} bytes.");
     }
 
     private static MotionClip Sample()
@@ -70,6 +115,16 @@ internal static class AnimationCatalogueSmokeTests
             Console.WriteLine($"{row.Action.Display} {row.Action.Label.Command} · {row.Status} · {row.SetName} · {row.Callers.Count} callers");
         Require(target.CanCompare && donor.CanCompare && target.Callers.Count == 1 && donor.Callers.Count >= 5, "Unexpected emote links.");
         Require(target.Action.Title == "Surprised" && donor.Action.Title == "Encourage", "English labels missing.");
+        Require(AnimationWorkshop.CanAuthor(target) && !AnimationWorkshop.CanAuthor(donor), "Wrong emote authoring eligibility.");
+        if (Environment.GetEnvironmentVariable("ARKIVE_MOTION_CLEAN") is { } clean &&
+            Environment.GetEnvironmentVariable("ARKIVE_MOTION_LAB") is { } lab)
+        {
+            var result = Path.Combine(lab, "catalogue.arkive");
+            AnimationWorkshop.SaveAsync(clean, target, donor.Clip, null, result, default).GetAwaiter().GetResult();
+            var saved = ArkiveModFileService.ReadAsync(result).GetAwaiter().GetResult().Manifest;
+            Require(saved.Assets.Single().Animation?.Sequence.Equals(target.Name, StringComparison.OrdinalIgnoreCase) == true,
+                "Wrong target in saved animation.");
+        }
         string cache = Env("CACHE");
         var set = JsonSerializer.Deserialize<ModelViewerAnimationSet>(File.ReadAllText(Path.Combine(cache, "animations.json")),
             JsonSerializerOptions.Web)! with { Directory = cache };

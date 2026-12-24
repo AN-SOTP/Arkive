@@ -70,6 +70,7 @@ internal static class AssetTypeSmokeTests
             // Physics assets are only changed by Simple upscale, never opened as a working copy of their own.
             ("physicsasset", AssetKind.PhysicsAsset, AssetKind.Object, null, [UnifiedPackageAssetKind.PhysicsAsset]),
             ("rb_bodysetup", AssetKind.Object, AssetKind.Object, null, []),
+            ("AnimSequence", AssetKind.Animation, AssetKind.Object, null, [UnifiedPackageAssetKind.Animation]),
             ("AnimSet", AssetKind.Object, AssetKind.Object, null, []),
         ];
         foreach (var (className, catalog, umodel, editable, accepts) in cases)

@@ -231,6 +231,7 @@ public static class ArkiveModSelectionService
                 .SetIncludedAsync(particle, included, cancellationToken).ConfigureAwait(false),
             Physics.PhysicsAssetEditEntry physics => await edits.PhysicsEdits
                 .SetIncludedAsync(physics, included, cancellationToken).ConfigureAwait(false),
+            AnimationEdit motion => await (motion with { Included = included }).SaveAsync(edits, cancellationToken).ConfigureAwait(false),
             InterfaceMovieEditEntry movie when edits.InterfaceMovies is { } movies => await movies
                 .SetIncludedAsync(movie, included, cancellationToken).ConfigureAwait(false),
             _ => null,
@@ -263,6 +264,9 @@ public static class ArkiveModSelectionService
                 break;
             case Physics.PhysicsAssetEditEntry physics:
                 await edits.PhysicsEdits.DeleteAsync(physics, cancellationToken).ConfigureAwait(false);
+                break;
+            case AnimationEdit motion:
+                File.Delete(motion.FilePath(edits));
                 break;
             case InterfaceMovieEditEntry movie when edits.InterfaceMovies is { } movies:
                 await movies.DeleteAsync(movie, cancellationToken).ConfigureAwait(false);

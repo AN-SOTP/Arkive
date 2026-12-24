@@ -171,6 +171,11 @@ public sealed class ArkiveModEditSnapshot
         if (workspaces.InterfaceMovies is { } movies)
             foreach (var movie in await movies.LoadAsync(cancellationToken).ConfigureAwait(false))
                 edits.Add(From(movie));
+        var motionRoot = AnimationEdit.Root(workspaces);
+        if (Directory.Exists(motionRoot))
+            foreach (var file in Directory.EnumerateFiles(motionRoot, "*.json"))
+                if (await AnimationEdit.LoadAsync(workspaces, file, cancellationToken).ConfigureAwait(false) is { } motion)
+                    edits.Add(motion);
         var snapshot = new ArkiveModEditSnapshot(edits);
         FullReadCompleted?.Invoke(workspaces, snapshot, readStart);
         return snapshot;
@@ -206,6 +211,7 @@ public sealed class ArkiveModEditSnapshot
                         edit.ManifestPath, cancellationToken).ConfigureAwait(false)),
                     UnifiedPackageAssetKind.PhysicsAsset => From(await workspaces.PhysicsEdits.LoadEntryAsync(
                         edit.ManifestPath, cancellationToken).ConfigureAwait(false)),
+                    UnifiedPackageAssetKind.Animation => await AnimationEdit.LoadAsync(workspaces, edit.ManifestPath, cancellationToken).ConfigureAwait(false),
                     UnifiedPackageAssetKind.InterfaceMovie when workspaces.InterfaceMovies is not null => From(
                         await InterfaceMovieEditWorkspaceStore.LoadEntryAsync(edit.ManifestPath, cancellationToken).ConfigureAwait(false)),
                     _ => null,
@@ -224,6 +230,7 @@ public sealed class ArkiveModEditSnapshot
                     edit.ManifestPath, cancellationToken).ConfigureAwait(false)),
                 PhysicsAssetEditEntry => From(await workspaces.PhysicsEdits.LoadEntryAsync(
                     edit.ManifestPath, cancellationToken).ConfigureAwait(false)),
+                AnimationEdit => await AnimationEdit.LoadAsync(workspaces, edit.ManifestPath, cancellationToken).ConfigureAwait(false),
                 InterfaceMovieEditEntry => From(await InterfaceMovieEditWorkspaceStore.LoadEntryAsync(
                     edit.ManifestPath, cancellationToken).ConfigureAwait(false)),
                 _ => null,
@@ -304,6 +311,7 @@ public sealed class ArkiveModEditSnapshot
                     : null,
             ParticleEffectEditEntry particle => particle.Document.ContentSha256,
             PhysicsAssetEditEntry physics => physics.Document.ContentSha256,
+            AnimationEdit motion => motion.ContentSha256,
             InterfaceMovieEditEntry movie => File.Exists(movie.Manifest.EditedMoviePath)
                 ? await HashFileCachedAsync(movie.Manifest.EditedMoviePath, cancellationToken).ConfigureAwait(false)
                 : null,
@@ -331,6 +339,7 @@ public sealed class ArkiveModEditSnapshot
                 MaterialInstanceEditEntry material => material.Document.SourcePackageSha256.ToUpperInvariant(),
                 ParticleEffectEditEntry particle => particle.Document.SourcePackageSha256.ToUpperInvariant(),
                 PhysicsAssetEditEntry physics => physics.Document.SourcePackageSha256.ToUpperInvariant(),
+                AnimationEdit motion => motion.Asset.Target.SourcePackageSha256,
                 InterfaceMovieEditEntry movie => movie.Manifest.SourcePackageSha256.ToUpperInvariant(),
                 _ => null,
             };

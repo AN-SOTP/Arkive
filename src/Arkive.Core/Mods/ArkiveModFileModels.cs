@@ -11,7 +11,8 @@ public static class ArkiveModFileFormat
 {
     public const string Extension = ".arkive";
     public const string FormatId = "arkive.mod";
-    public const int CurrentFormatVersion = 5;
+    public const int CurrentFormatVersion = 6;
+    public const int AnimationFormatVersion = 6;
     public const int NightmareFormatVersion = 5;
     // Version 2 added game table edits (GameData), version 3 item look edits (Looks) and version 4 physics assets; mods
     // without them are still written as version 1, so older Arkive versions keep reading them.
@@ -20,6 +21,7 @@ public static class ArkiveModFileFormat
     public const int PhysicsFormatVersion = 4;
 
     public static int VersionFor(ArkiveModFileManifest manifest) =>
+        manifest.Assets.Any(a => a.Kind == UnifiedPackageAssetKind.Animation) ? AnimationFormatVersion :
         manifest.NightmareWarnings is not null ? NightmareFormatVersion :
         manifest.Assets.Any(asset => asset.Kind == UnifiedPackageAssetKind.PhysicsAsset) ? PhysicsFormatVersion
         : manifest.Looks is not null ? LooksFormatVersion : manifest.GameData is not null ? GameDataFormatVersion : 1;
@@ -104,6 +106,16 @@ public sealed record ArkiveModFileAsset(
 
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public ArkiveModPhysicsData? Physics { get; init; }
+
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public AnimationRecipe? Animation { get; init; }
+}
+
+// Swaps reference a local donor. Custom replacements carry curves, never opaque native buffers.
+public sealed record AnimationRecipe(string SetName, string Sequence, string? Donor, string? DonorSha256)
+{
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public Animations.AuthoredMotion? Custom { get; init; }
 }
 
 /// <summary>

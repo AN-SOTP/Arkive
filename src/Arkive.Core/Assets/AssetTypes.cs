@@ -99,8 +99,13 @@ public static class AssetTypes
         CanEditClass: _ => false, AcceptsClass: IsPhysicsAsset,
         Previewable: false, DiscoveryScore: 1, SearchCategory: "PhysicsAsset");
 
+    public static readonly AssetType Animation = new(
+        AssetKind.Animation, UnifiedPackageAssetKind.Animation, "Animation", "animation", "animations",
+        CanEditClass: _ => false, AcceptsClass: name => name.Equals("AnimSequence", StringComparison.OrdinalIgnoreCase),
+        Previewable: false, DiscoveryScore: 1, SearchCategory: "Animation");
+
     /// <summary>Every type that can be put in a mod.</summary>
-    public static IReadOnlyList<AssetType> Moddable { get; } = [Texture, SkeletalMesh, StaticMesh, Material, ParticleEffect, InterfaceMovie, PhysicsAsset];
+    public static IReadOnlyList<AssetType> Moddable { get; } = [Texture, SkeletalMesh, StaticMesh, Material, ParticleEffect, InterfaceMovie, PhysicsAsset, Animation];
 
     /// <summary>The type a mod stores as <paramref name="kind"/>.</summary>
     public static AssetType For(UnifiedPackageAssetKind kind) =>
@@ -127,6 +132,7 @@ public static class AssetTypes
         if (IsParticleSystem(className)) return AssetKind.ParticleSystem;
         if (IsInterfaceMovieClass(className)) return AssetKind.InterfaceMovie;
         if (IsPhysicsAsset(className)) return AssetKind.PhysicsAsset;
+        if (Animation.AcceptsClass(className)) return AssetKind.Animation;
         return AssetKind.Object;
     }
 

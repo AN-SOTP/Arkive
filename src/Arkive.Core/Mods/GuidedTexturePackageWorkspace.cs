@@ -52,6 +52,11 @@ public sealed record GuidedStaticMeshPackageAssetRevision(
     bool VariableSizeReplacement);
 
 /// <param name="EditedMovieSha256">The edited movie file the package was built from.</param>
+public sealed record GuidedAnimationRevision(
+    string EditId, string DisplayName, string ObjectName, int NativeExportIndex,
+    string ContentSha256, string CandidateExportSha256, string StagedUpkManifestPath,
+    long SerialOffset, long SerialSize);
+
 public sealed record GuidedInterfaceMoviePackageAssetRevision(
     string EditId,
     string DisplayName,
@@ -109,6 +114,7 @@ public sealed record GuidedTexturePackageRevision(
     public IReadOnlyList<GuidedParticlePackageAssetRevision> ParticleAssets { get; init; } = [];
     /// <summary>Physics assets written in the same values pass as effects (SystemObjectName is the physics asset).</summary>
     public IReadOnlyList<GuidedParticlePackageAssetRevision> PhysicsAssets { get; init; } = [];
+    public IReadOnlyList<GuidedAnimationRevision> AnimationAssets { get; init; } = [];
     public IReadOnlyList<GuidedInterfaceMoviePackageAssetRevision> InterfaceMovieAssets { get; init; } = [];
 
     public string? CompositionManifestPath { get; init; }
@@ -122,7 +128,7 @@ public sealed record GuidedTexturePackageRevision(
     public string? VariableSizeDeploymentGateManifestPath { get; init; }
 
     public int TotalAssetCount => Assets.Count + MeshAssets.Count + StaticMeshAssets.Count + MaterialAssets.Count +
-                                  ParticleAssets.Count + PhysicsAssets.Count + InterfaceMovieAssets.Count;
+                                  ParticleAssets.Count + PhysicsAssets.Count + AnimationAssets.Count + InterfaceMovieAssets.Count;
 }
 
 public sealed record GuidedTexturePackageManifest(
