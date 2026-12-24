@@ -10,6 +10,7 @@ IReadOnlyList<IReadOnlyList<SmokeTestCase>> groups =
     ZoneExportSmokeTests.Cases,
     EffectExportSmokeTests.Cases,
     AnimationExportSmokeTests.Cases,
+    AnimationCatalogueSmokeTests.Cases,
     SoundExportSmokeTests.Cases,
     CutsceneExportSmokeTests.Cases,
     ZoneKitSmokeTests.Cases,

@@ -2083,6 +2083,66 @@
                         </Grid>
                     </DockPanel>
                 </TabItem>
+                <TabItem x:Name="AnimationsTab" Header="Animations">
+                    <DockPanel Margin="8">
+                        <DockPanel DockPanel.Dock="Top" Margin="0,0,0,6">
+                            <TextBlock Text="Animations" Style="{StaticResource PageTitle}" />
+                            <ComboBox x:Name="MotionClass" Width="192" DisplayMemberPath="Value" SelectedValuePath="Key"
+                                      SelectionChanged="MotionClass_Changed" ToolTip="Player class or base body" />
+                            <ComboBox x:Name="MotionCategory" Width="140" SelectionChanged="MotionFilter_Changed" />
+                            <ComboBox x:Name="MotionLink" Width="124" SelectionChanged="MotionFilter_Changed" ToolTip="How the client selects the sequence" />
+                            <Button Content="Reload" DockPanel.Dock="Right" Click="MotionReload_Click" />
+                            <TextBox x:Name="MotionQuery" TextChanged="MotionFilter_Changed" Margin="6,0"
+                                     Style="{StaticResource SearchField}" Tag="Search actions, commands, IDs or sequences" AutomationProperties.Name="Search animations"
+                                     ToolTip="Search actions, commands, clip names, sets and IDs" />
+                        </DockPanel>
+                        <TextBlock x:Name="MotionStatus" DockPanel.Dock="Top" Foreground="{DynamicResource TextSecondaryBrush}"
+                                   TextWrapping="Wrap" Margin="0,0,0,8" />
+                        <Grid>
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="2*" MinWidth="340" />
+                                <ColumnDefinition Width="6" />
+                                <ColumnDefinition Width="*" MinWidth="300" />
+                            </Grid.ColumnDefinitions>
+                            <DataGrid x:Name="MotionTable" AutoGenerateColumns="False" IsReadOnly="True" SelectionMode="Single"
+                                      SelectionUnit="FullRow" EnableRowVirtualization="True" SelectionChanged="MotionTable_Changed">
+                                <DataGrid.Columns>
+                                    <DataGridTextColumn Header="Action" Binding="{Binding Action.Title}" Width="1.2*" MinWidth="134" />
+                                    <DataGridTextColumn Header="ID" Binding="{Binding Action.Data.Id}" Width="78" />
+                                    <DataGridTextColumn Header="Type" Binding="{Binding Kind}" Width="96" />
+                                    <DataGridTextColumn Header="Sequence" Binding="{Binding Name}" Width="1.3*" MinWidth="148" />
+                                    <DataGridTextColumn Header="Set" Binding="{Binding SetName}" Width="*" MinWidth="112" />
+                                    <DataGridTextColumn Header="Link" Binding="{Binding Status}" Width="95" />
+                                    <DataGridTextColumn Header="Uses" Binding="{Binding Callers.Count}" Width="60" />
+                                </DataGrid.Columns>
+                            </DataGrid>
+                            <GridSplitter Grid.Column="1" HorizontalAlignment="Stretch" />
+                            <ScrollViewer Grid.Column="2" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+                                <StackPanel Margin="12,2,8,8">
+                                    <TextBlock x:Name="MotionTitle" FontSize="17" FontWeight="SemiBold" TextWrapping="Wrap" />
+                                    <TextBlock x:Name="MotionSummary" TextWrapping="Wrap" Margin="0,6,0,10"
+                                               Foreground="{DynamicResource TextSecondaryBrush}" />
+                                    <Button x:Name="MotionOriginal" Content="Preview original" Click="MotionPreview_Click" IsEnabled="False" />
+                                    <Separator Margin="0,12" />
+                                    <TextBlock Text="Compare a replacement" FontWeight="SemiBold" />
+                                    <TextBlock x:Name="MotionMatchHint" TextWrapping="Wrap" Margin="0,4,0,6"
+                                               Foreground="{DynamicResource TextSecondaryBrush}" />
+                                    <ComboBox x:Name="MotionDonor" DisplayMemberPath="Display" IsTextSearchEnabled="True"
+                                              SelectionChanged="MotionDonor_Changed" />
+                                    <Button x:Name="MotionCompare" Content="Compare in 3D" Click="MotionPreview_Click" Margin="0,6,0,6"
+                                            IsEnabled="False" Style="{StaticResource PrimaryButtonStyle}" />
+                                    <TextBlock Text="Preview only. Plays one clip without skill events or effects. No game files are changed."
+                                               Foreground="{DynamicResource TextSecondaryBrush}" TextWrapping="Wrap" />
+                                    <Separator Margin="0,12" />
+                                    <TextBlock Text="References in this class and common actions" FontWeight="SemiBold" TextWrapping="Wrap" />
+                                    <TextBlock x:Name="MotionReuse" Margin="0,6,0,12" TextWrapping="Wrap" />
+                                    <TextBlock Text="Stages and events" FontWeight="SemiBold" />
+                                    <TextBlock x:Name="MotionStages" Margin="0,6,0,0" TextWrapping="Wrap" />
+                                </StackPanel>
+                            </ScrollViewer>
+                        </Grid>
+                    </DockPanel>
+                </TabItem>
                 <TabItem x:Name="SoundsTab" Header="Sounds">
                     <DockPanel Margin="8">
                         <StackPanel DockPanel.Dock="Top" Margin="0,0,0,3">

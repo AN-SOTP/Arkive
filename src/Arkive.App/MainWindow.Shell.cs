@@ -65,6 +65,8 @@ public partial class MainWindow : Window
         if (MainTabControl.SelectedItem == BossAttacksTab) _ = StartBossAttacksAsync();
         else if (e.RemovedItems.Contains(BossAttacksTab)) PostBossAttacks(new { type = "pauseAttack" });
         if (MainTabControl.SelectedItem == MusicTab && IsLoaded) _ = OpenMusicAsync();
+        if (MainTabControl.SelectedItem == AnimationsTab && IsLoaded) OpenAnimations();
+        else if (e.RemovedItems.Contains(AnimationsTab)) _motionLoad?.Cancel();
     }
 
     private void UpdateBannerContext()
@@ -98,6 +100,11 @@ public partial class MainWindow : Window
         {
             PackageAliasText.Text = "Outfit Swap";
             PathText.Text = "Wear one player outfit in place of another, on any body.";
+        }
+        else if (MainTabControl.SelectedItem == AnimationsTab)
+        {
+            PackageAliasText.Text = "Animations";
+            PathText.Text = "Find player actions and compare motions in the Asset Viewer.";
         }
         else if (MainTabControl.SelectedItem == MusicTab)
         {
@@ -523,6 +530,7 @@ public partial class MainWindow : Window
 
     protected override void OnClosed(EventArgs e)
     {
+        _motionLoad?.Cancel();
         _modRender?.Cancel();
         ResetAttackAudio();
         CloseMusic();

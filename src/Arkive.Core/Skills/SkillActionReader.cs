@@ -25,6 +25,9 @@ public sealed record SkillActionNotify(
     IReadOnlyList<SkillEffectParameter> Parameters)
 {
     public string? TrailTrack { get; init; }
+    // Stance selectors contain multiple alternatives. Never pass them off as a single active Anim.
+    [System.Text.Json.Serialization.JsonIgnore]
+    public IReadOnlyList<string> StanceCandidates { get; init; } = [];
     public string? ParticlePath { get; init; }
     public IReadOnlyList<int> MeshParts { get; init; } = [];
     public bool HideParts { get; init; }
@@ -334,6 +337,13 @@ public static class SkillActionReader
             if (fields + 24 <= limit && Int(data, fields, 0) == 100 && Int(data, fields, 5) == 1)
                 notify = notify with { ActorAligned = true };
         }
+        if (kind == "Stance_Anim")
+            return notify with
+            {
+                StanceCandidates = tokens.GetRange(start + 1, end - start - 1).Select(t => t.Value)
+                    .Where(s => s.Contains('_') && s.All(c => char.IsAsciiLetterOrDigit(c) || c is '_' or '-'))
+                    .Distinct(StringComparer.OrdinalIgnoreCase).ToArray()
+            };
         if (kind == "Trails") return notify with { TrailTrack = track, Attach = true };
         if (kind == "HidePawn")
         {

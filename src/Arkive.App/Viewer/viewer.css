@@ -38,6 +38,9 @@ body { display: grid; grid-template-rows: auto 1fr auto; overflow: hidden; }
   padding: 6px 10px; background: var(--panel); border-bottom: 1px solid var(--line);
 }
 .group { display: flex; flex-wrap: wrap; gap: 4px; align-items: center; }
+#animationGroup[hidden], #animationGroup [hidden] { display: none; }
+#motionFrame { width: 150px; accent-color: var(--accent); }
+#motionFrameLabel { min-width: 66px; font-variant-numeric: tabular-nums; }
 .field { display: inline-flex; gap: 4px; align-items: center; color: var(--muted); }
 select, button, input {
   font: inherit; color: var(--text); background: var(--panel-2);

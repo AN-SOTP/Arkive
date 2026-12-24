@@ -46,7 +46,8 @@ public partial class ModelViewerWindow : Window
 
     // A dedicated window keeps the saved snapshot separate from a live Workshop session. Skills
     // rebuild a character from game files, so offer animations without swapping out this scene.
-    internal async Task ShowSavedModAsync(string name, ModelViewerRequest request, string scene, CancellationToken token)
+    internal async Task ShowSavedModAsync(string name, ModelViewerRequest request, string scene, CancellationToken token,
+        bool motionPreview = false)
     {
         if (_request != null || _browserClosed) throw new InvalidOperationException("The preview window is unavailable.");
         _request = request;
@@ -56,7 +57,7 @@ public partial class ModelViewerWindow : Window
         await _nativeEffects.PrepareModelAsync(_service, request, scene, SceneCacheRoot, startup.Token, ParticleAssetRoot);
         await _pageReadyTask.Task.WaitAsync(startup.Token);
         var message = new { type = "load", theme = _theme, remember = RememberViewSettings, nativeHandshake = true,
-            savedMod = true, baseUrl = $"https://{SceneHost}/" };
+            savedMod = true, motionPreview, baseUrl = $"https://{SceneHost}/" };
         PageBrowser?.PostWebMessageAsJson(JsonSerializer.Serialize(message)[..^1] + ",\"scene\":" + scene + "}");
         await _sceneLoaded.Task.WaitAsync(TimeSpan.FromMinutes(2), startup.Token);
         startup.Token.ThrowIfCancellationRequested();
@@ -257,6 +258,7 @@ public partial class ModelViewerWindow : Window
                 type = "animations",
                 baseUrl = $"https://{SceneHost}/{folder}/",
                 animSet = set.AnimSetName,
+                initialFile = offer!.InitialFile,
                 bones = set.Bones,
                 restPose = $"https://{SceneHost}/{folder}/{offer!.RestPoseFile}",
                 animations = set.Animations.Select(item => new { name = item.Name, group = item.Group, frames = item.Frames, rate = item.Rate, file = item.File }),

@@ -4,6 +4,7 @@ using System.Text;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 using Arkive.Core.External;
+using Arkive.Core.Animations;
 
 namespace Arkive.Core.Viewer;
 
@@ -11,7 +12,10 @@ namespace Arkive.Core.Viewer;
 public sealed record ModelViewerAnimation(string Name, string Group, int Frames, double Rate, string File);
 
 /// <summary>Animations offered for one mesh: the prepared set and UModel's rest pose of the mesh's skeleton (a file in its folder).</summary>
-public sealed record ModelViewerAnimationOffer(ModelViewerAnimationSet Set, string RestPoseFile);
+public sealed record ModelViewerAnimationOffer(ModelViewerAnimationSet Set, string RestPoseFile)
+{
+    public string? InitialFile { get; init; }
+}
 
 /// <summary>A character's animations, prepared for the viewer: an index and one small file per animation.</summary>
 public sealed record ModelViewerAnimationSet(
@@ -215,6 +219,39 @@ public sealed partial class ModelViewerAnimationService(UmodelBridge bridge, str
             .ThenBy(animation => animation.Name, StringComparer.OrdinalIgnoreCase)
             .ToList();
         return new ModelViewerAnimationSet(animSetName, outputDirectory, bones, animations);
+    }
+
+    /// <summary>Use the same coordinate conversions and packed keys for authored and PSA previews.</summary>
+    public static byte[] PackCustom(BakedMotion motion, IReadOnlyList<string> tracks)
+    {
+        if (motion.Frames < 2 || tracks.Count == 0 || (long)motion.Frames * tracks.Count > 4_000_000 ||
+            tracks.Distinct(StringComparer.OrdinalIgnoreCase).Count() != tracks.Count ||
+            !tracks[0].Equals(motion.Tracks.FirstOrDefault()?.Bone, StringComparison.OrdinalIgnoreCase))
+            throw new InvalidDataException("Invalid frame count, root or track list.");
+        var byName = motion.Tracks.ToDictionary(t => t.Bone, StringComparer.OrdinalIgnoreCase);
+        const int stride = 28;
+        var keys = new byte[checked(stride * motion.Frames * tracks.Count)];
+        for (int bone = 0; bone < tracks.Count; bone++)
+        {
+            if (!byName.TryGetValue(tracks[bone], out var track) || track.Positions.Length != motion.Frames ||
+                track.Rotations.Length != motion.Frames)
+                throw new InvalidDataException($"Missing or incomplete track: {tracks[bone]}.");
+            for (int frame = 0; frame < motion.Frames; frame++)
+            {
+                var offset = (frame * tracks.Count + bone) * stride;
+                var p = track.Positions[frame];
+                var q = track.Rotations[frame];
+                void Write(float value)
+                {
+                    if (!float.IsFinite(value)) throw new InvalidDataException("Invalid transform.");
+                    BinaryPrimitives.WriteSingleLittleEndian(keys.AsSpan(offset), value);
+                    offset += 4;
+                }
+                Write(p.X); Write(p.Y); Write(p.Z);
+                Write(q.X); Write(q.Y); Write(q.Z); Write(q.W);
+            }
+        }
+        return Pack(keys, motion.Frames, tracks.Count, stride);
     }
 
     /// <summary>

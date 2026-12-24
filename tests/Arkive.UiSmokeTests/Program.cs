@@ -45,6 +45,8 @@ internal static class Program
                     await ReleaseScreenshotCapture.RunAsync(shots);
                 else if (args is ["--extraction", ..])
                     await ExtractionWindowChecks.VerifyAsync(root);
+                else if (args is ["--animations"])
+                    await AnimationChecks.VerifyAsync(root);
                 else if (args is ["--music", ..])
                     await MusicChecks.VerifyAsync(root, args.ElementAtOrDefault(1));
                 else if (args is ["--buff-priorities", ..])
@@ -129,8 +131,8 @@ internal static class Program
         WorkspaceChecks.Open(window, "Mods");
         window.UpdateLayout();
         Check(tabs.Items.OfType<TabItem>().Where(tab => tab.Visibility == Visibility.Visible)
-                .Select(tab => tab.Header.ToString()).SequenceEqual(["Asset Library", "Create Mod", "Edit Mods", "Simple Upscale", "Character Studio", "Outfit Swap", "Sounds", "Login Screen", "Fonts", "Language", "Tweaks", "Boss Attacks", "Mods", "Music"]),
-            "The main navigation should expose Asset library, Create mod, Edit mods, Simple upscale, Character Studio, Outfit swap, Sounds, Login screen, Fonts, Language, Tweaks, Boss attacks, Mods and Music.");
+                .Select(tab => tab.Header.ToString()).SequenceEqual(["Asset Library", "Create Mod", "Edit Mods", "Simple Upscale", "Character Studio", "Outfit Swap", "Animations", "Sounds", "Login Screen", "Fonts", "Language", "Tweaks", "Boss Attacks", "Mods", "Music"]),
+            "Unexpected main navigation destinations.");
         Check(tabs.SelectedItem == Control<TabItem>(window, "ModifiedUpksTab"), "Mods was not the initial destination.");
         var kinds = Control<ComboBox>(window, "WorkshopKindComboBox").Items.OfType<ComboBoxItem>()
             .Select(item => $"{item.Content}={item.Tag}").ToArray();

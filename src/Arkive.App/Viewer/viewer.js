@@ -1157,7 +1157,7 @@ async function load(message) {
   }
   const counts = scene.materials.reduce((a, m) => (a[m.recipe.status] = (a[m.recipe.status] ?? 0) + 1, a), {});
   const games = scene.materials.filter((m) => m.gameShader).length;
-  $('statusbar').textContent = (state.savedMod ? 'Saved mod · ' : scene.edits ? `With your edits (${scene.edits.applied.length}) · ` : '') +
+  $('statusbar').textContent = (message.motionPreview ? 'Motion preview · ' : state.savedMod ? 'Saved mod · ' : scene.edits ? `With your edits (${scene.edits.applied.length}) · ` : '') +
     `${scene.object.packageAlias}.${scene.object.objectName} · ${scene.materials.length} materials ` +
     `(${games} using the game's shader; recipes: ${counts.verified ?? 0} verified, ${counts.inferred ?? 0} inferred, ${counts.fallback ?? 0} stored-texture) · ` +
     `${scene.textures.length} textures · prepared in ${scene.preparationSeconds}s`;
@@ -1523,8 +1523,14 @@ function poseAt(time, playback = false) {
 
 function poseClip(clip, time) {
   if (!clip) return;
-  const position = (time * clip.rate) % Math.max(1, clip.frames - 1);
+  const position = animation.inspector && !animation.playing && animation.scrub != null
+    ? animation.scrub : (time * clip.rate) % Math.max(1, clip.frames - 1);
   const frame = Math.floor(position), next = Math.min(frame + 1, clip.frames - 1), blend = position - frame;
+  if (animation.inspector && animation.lastFrame !== frame) {
+    animation.lastFrame = frame;
+    $('motionFrame').value = frame;
+    $('motionFrameLabel').textContent = `${frame + 1} / ${clip.frames}`;
+  }
   for (const [index, track] of clip.tracks.entries()) {
     const bones = clip.bones[index];
     if (!bones) continue;
@@ -1559,7 +1565,9 @@ function animationTick(now) {
 requestAnimationFrame(animationTick);
 
 async function playAnimation(file) {
+  const request = animation.pending = (animation.pending ?? 0) + 1;
   const info = animation.list.find((item) => item.file === file);
+  $('motionFrame').hidden = $('motionFrameLabel').hidden = !(info && animation.inspector);
   if (!info) {
     animation.clip = null;
     restorePose();
@@ -1568,21 +1576,32 @@ async function playAnimation(file) {
   }
   $('animationStatus').textContent = `Loading ${info.name}…`;
   if (!animation.restPose && animation.restUrl) {
-    animation.restPose = await (await fetch(animation.restUrl)).json();
+    const rest = await (await fetch(animation.restUrl)).json();
+    if (animation.pending !== request) return;
+    animation.restPose = rest;
     animation.rest = null;
   }
   resetMotion();
   const clip = parseClip(await (await fetch(animation.base + file)).arrayBuffer(), info);
+  if (animation.pending !== request) return;
   rememberRestPose();
   const byName = animationBones();
   clip.bones = (animation.bones ?? []).map((name) => byName.get(name.toLowerCase()) ?? null);
   animation.clip = clip;
-  animation.time = 0;
-  $('animationStatus').textContent = `${info.frames} frames · ${(info.frames / (info.rate || 30)).toFixed(1)} s`;
-  poseAt(0);
+  if (!animation.inspector) animation.time = 0;
+  else {
+    $('motionFrame').max = info.frames - 1;
+    animation.lastFrame = -1;
+  }
+  $('animationStatus').textContent = `${animation.inspector ? info.group + ' · ' : ''}${info.frames} frames · ${((info.frames - 1) / (info.rate || 30)).toFixed(2)} s`;
+  poseAt(animation.time);
 }
 
 function resetAnimation() {
+  animation.pending = (animation.pending ?? 0) + 1;
+  animation.inspector = false;
+  animation.scrub = null;
+  $('compareMotion').hidden = $('motionFrame').hidden = $('motionFrameLabel').hidden = true;
   resetMotion();
   animation.clip = null;
   animation.rest = null;
@@ -1590,6 +1609,8 @@ function resetAnimation() {
 }
 
 function showAnimations(message) {
+  animation.inspector = !!message.initialFile;
+  $('compareMotion').hidden = !animation.inspector || message.animations.length !== 2;
   animation.base = message.baseUrl;
   animation.list = message.animations;
   animation.bones = message.bones;
@@ -1606,7 +1627,9 @@ function showAnimations(message) {
       `<option value="${escapeHtml(item.file)}">${escapeHtml(item.name)}</option>`).join('')}</optgroup>`).join('');
   $('animationGroup').hidden = false;
   $('animationStatus').textContent = `${message.animations.length} animations`;
-  const remembered = preferences.remember && preferences.saved.animation
+  const remembered = message.initialFile
+    ? message.animations.find((item) => item.file === message.initialFile)
+    : preferences.remember && preferences.saved.animation
     ? message.animations.find((item) => item.name === preferences.saved.animation) : null;
   if (remembered) {
     select.value = remembered.file;
@@ -1614,6 +1637,19 @@ function showAnimations(message) {
   }
 }
 
+$('compareMotion').addEventListener('click', () => {
+  const select = $('animationSelect');
+  select.value = animation.list.find(item => item.file !== select.value).file;
+  select.dispatchEvent(new Event('change'));
+});
+$('motionFrame').addEventListener('input', () => {
+  if (!animation.inspector || !animation.clip) return;
+  animation.playing = false;
+  $('animationPlay').textContent = 'Play';
+  animation.scrub = Number($('motionFrame').value);
+  animation.time = animation.scrub / animation.clip.rate;
+  poseAt(animation.time);
+});
 $('animationSelect').addEventListener('change', (e) => {
   savePreferences({ animation: animation.list.find((item) => item.file === e.target.value)?.name ?? '' });
   playAnimation(e.target.value).catch((error) => {
@@ -1621,6 +1657,7 @@ $('animationSelect').addEventListener('change', (e) => {
   });
 });
 $('animationPlay').addEventListener('click', () => {
+  animation.scrub = null;
   animation.playing = !animation.playing;
   $('animationPlay').textContent = animation.playing ? 'Pause' : 'Play';
 });
