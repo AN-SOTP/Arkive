@@ -240,7 +240,9 @@ internal static class GameDataSmokeTests
         environment.Library.SetEnabledAsync(swap.ModId, true).GetAwaiter().GetResult();
         environment.Library.SetEnabledAsync(grades.ModId, true).GetAwaiter().GetResult();
         var tied = apply.PlanAsync().GetAwaiter().GetResult();
-        Assert(!tied.CanApply && tied.BlockingProblems.Any(problem => problem.Contains("same priority", StringComparison.Ordinal)),
+        Assert(!tied.CanApply && tied.BlockingProblems.Any(problem => problem.Contains("same priority", StringComparison.Ordinal)) &&
+               tied.Packages.Single(p => p.PhysicalPackageName == "data2.lpk").Contributors
+                   .Select(c => c.ModId).ToHashSet().SetEquals([swap.ModId, grades.ModId]),
             "two mods writing different values at one priority were not stopped");
         environment.Library.SetPriorityAsync(swap.ModId, 10).GetAwaiter().GetResult();
 
@@ -248,6 +250,12 @@ internal static class GameDataSmokeTests
         var row = plan.Packages.Single(package => package.PhysicalPackageName == ArkiveModApplyService.GameDataPackageName);
         Assert(plan.CanApply && row.Action == ArkiveModPackageAction.Rebuild && row.Contributors.Count == 2,
             $"the plan does not write the table edits: {row.Action} {row.Reason}");
+        var cached = tables.GameDatabaseAsync(swap.Manifest.GameData!.Edits.Single().Database).GetAwaiter().GetResult();
+        var cleanDatabase = File.ReadAllBytes(cached);
+        File.WriteAllBytes(cached, [1, 2, 3]);
+        var checkedPlan = apply.CheckUpdateAsync().GetAwaiter().GetResult();
+        Assert(checkedPlan.CanApply && File.ReadAllBytes(cached).SequenceEqual(cleanDatabase),
+            "a verified table check trusted the cached database");
         var result = apply.ApplyAsync(plan.Fingerprint).GetAwaiter().GetResult();
         Assert(result.Succeeded && Cell(archive, "Item", "Model", 325600323) == "EFDLItem_PC_B_Upper.PC_B_Upper" &&
                Cell(archive, "Item", "Grade", 100) == "6", "applying did not write the winning values");

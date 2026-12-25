@@ -1,10 +1,43 @@
 using Arkive.Core.Skills;
+using Arkive.Core.Animations;
 
 namespace Arkive.Core.Viewer;
 
 /// <summary>A preview-only projection. Never rename, mutate or duplicate the cached animation files.</summary>
 public static class MotionPreview
 {
+    // The viewer resolves each clip relative to the animation cache. Keep this temporary
+    // file separate from its index, with one owner even if multiple viewers are open.
+    public sealed class Custom : IDisposable
+    {
+        private readonly string _path;
+        public ModelViewerAnimationOffer Offer { get; }
+
+        public Custom(ModelViewerAnimationSet cache, string rest, MotionClip target, MotionImport imported)
+        {
+            if (!ReferenceEquals(imported.Target, target))
+                throw new InvalidDataException("Import the clip again for the selected animation.");
+            var original = Create(cache, rest, target);
+            var first = original.Set.Animations.Single();
+            var second = first with { Name = "Custom motion", Group = "Replacement", File = $"custom-{Guid.NewGuid():N}.bin" };
+            _path = Path.Combine(cache.Directory, second.File);
+            try
+            {
+                using var file = new FileStream(_path, FileMode.CreateNew, FileAccess.Write);
+                file.Write(imported.Preview);
+            }
+            catch { Dispose(); throw; }
+            Offer = new(cache with { Animations = [first, second] }, rest) { InitialFile = second.File };
+        }
+
+        public void Dispose()
+        {
+            try { File.Delete(_path); }
+            catch (IOException) { } // The viewer cache also expires unused directories.
+            catch (UnauthorizedAccessException) { }
+        }
+    }
+
     public static bool Compatible(MotionClip target, MotionClip source)
     {
         var a = target.Sequence;
@@ -13,8 +46,7 @@ public static class MotionPreview
             !a.Name.Equals(b.Name, StringComparison.OrdinalIgnoreCase) &&
             a.Frames > 1 && a.Frames == b.Frames &&
             a.LengthSeconds > 0 && b.LengthSeconds > 0 && Math.Abs(a.LengthSeconds.Value - b.LengthSeconds.Value) < .0001f &&
-            (a.RateScale ?? 1) > 0 && (a.RateScale ?? 1) == (b.RateScale ?? 1) &&
-            a.Notifies.Count == 0 && b.Notifies.Count == 0;
+            (a.RateScale ?? 1) > 0 && (a.RateScale ?? 1) == (b.RateScale ?? 1);
     }
 
     public static ModelViewerAnimationOffer Create(ModelViewerAnimationSet cache, string restPose,
@@ -25,7 +57,7 @@ public static class MotionPreview
             !info.TrackBones.SequenceEqual(cache.Bones, StringComparer.OrdinalIgnoreCase))
             throw new InvalidDataException("The prepared track list does not match this animation set.");
         if (source != null && !Compatible(target, source))
-            throw new InvalidDataException("The two clips must share a set and timing, with no sequence events.");
+            throw new InvalidDataException("The two clips must share a set and timing.");
 
         var original = Find(target) with { Group = "Original" };
         if (source == null)

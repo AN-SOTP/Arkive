@@ -26,7 +26,6 @@ public partial class MainWindow : Window
     private bool _authoringBusy;
     private bool _authoringLoading;
     private bool _authoringCloseApproved;
-    private readonly Dictionary<string, string> _modsNeedingGameUpdate = new(StringComparer.OrdinalIgnoreCase);
 
     private sealed record AuthoringChoice(string Id, string DisplayName, ArkiveModAuthoringDraft? Draft, ArkiveModLibraryEntry? Mod)
     {

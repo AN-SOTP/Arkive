@@ -7,7 +7,8 @@ namespace Arkive.Core.Meshes;
 
 public sealed partial class SkeletalMeshStagedUpkService
 {
-    internal static MotionReplacementTrial.Candidate MotionCandidate(ExportPackage package, AnimationRecipe recipe, CancellationToken token)
+    internal static MotionReplacementTrial.Candidate MotionCandidate(ExportPackage package, AnimationRecipe recipe, CancellationToken token,
+        string? packagesRoot = null)
     {
         var sets = AnimationSetInfo.SetsOf(package).Where(s =>
             s.Name.Equals(recipe.SetName, StringComparison.OrdinalIgnoreCase)).ToArray();
@@ -22,18 +23,18 @@ public sealed partial class SkeletalMeshStagedUpkService
         }
         return recipe.Custom is { } motion
             ? MotionReplacementTrial.Compile(package, Find(recipe.Sequence), null,
-                (frames, hz) => motion.Encode(package, info, frames, hz, token))
+                (frames, hz) => motion.Encode(package, info, frames, hz, token, packagesRoot))
             : MotionReplacementTrial.Compile(package, Find(recipe.Sequence), Find(recipe.Donor!));
     }
 
     public static async Task<ArkiveModFileAsset> DescribeMotionAsync(string packagePath, string setName, string sequence,
-        string? donor, CancellationToken token, AuthoredMotion? custom = null)
+        string? donor, CancellationToken token, AuthoredMotion? custom = null, string? packagesRoot = null)
     {
         string path = Path.GetFullPath(packagePath);
         using var package = ExportGame.Open(Path.GetDirectoryName(path)!).OpenPackageFile(path);
         if ((donor == null) == (custom == null)) throw new ArgumentException("Specify one donor or one custom motion.");
         var recipe = new AnimationRecipe(setName, sequence, donor, null) { Custom = custom };
-        var result = MotionCandidate(package, recipe, token).Report;
+        var result = MotionCandidate(package, recipe, token, packagesRoot).Report;
         var entry = package.Catalog.Assets.Single(a => a.ExportIndex == result.TargetExport);
         var target = new ArkiveModAssetTarget(package.Alias, Path.GetFileName(path), entry.ClassName, entry.ObjectName,
             entry.ExportIndex, await ArkiveModFileService.HashFileAsync(path, token).ConfigureAwait(false),
@@ -46,13 +47,13 @@ public sealed partial class SkeletalMeshStagedUpkService
     }
 
     internal async Task<SkeletalMeshTopologyStagedUpkResult> BuildMotionAsync(string packagePath, string inputHash,
-        ArkiveModFileAsset descriptor, string directory, CancellationToken token)
+        ArkiveModFileAsset descriptor, string directory, CancellationToken token, string? packagesRoot = null)
     {
         var recipe = descriptor.Animation ?? throw new InvalidDataException("Missing animation recipe.");
         var target = descriptor.Target;
         var game = ExportGame.Open(Path.GetDirectoryName(Path.GetFullPath(packagePath))!, _protectionProvider);
         using var package = game.OpenPackageFile(packagePath);
-        var candidate = MotionCandidate(package, recipe, token);
+        var candidate = MotionCandidate(package, recipe, token, packagesRoot);
         var report = candidate.Report;
         var asset = package.Catalog.Assets.Single(a => a.ExportIndex == report.TargetExport);
         if (asset.ExportIndex != target.NativeExportIndex || !asset.ObjectName.Equals(target.ObjectName, StringComparison.OrdinalIgnoreCase) ||

@@ -51,13 +51,15 @@ public partial class MainWindow
         IReadOnlySet<string> authoringPending, int outsideCount, int issueCount, string? selectModId, bool onlyIfChanged = false,
         int unlisted = 0, bool outsideUnverified = false)
     {
+        ReadUpdateReport();
+        var findings = (_updateReport?.Current(library) ?? []).ToLookup(i => i.ModId, StringComparer.OrdinalIgnoreCase);
         // The Tweaks tab installs and removes its own mod; it isn't one to manage here.
         var rows = statuses
             .Where(status => !TweakModService.IsTweakMod(status.Mod))
             .Select(status => new ModLibraryRow(status, _arkiveModLibrary.GetModFilePath(status.Mod))
             {
                 AuthoringPending = authoringPending.Contains(status.Mod.ModId),
-                NeedsGameUpdate = _modsNeedingGameUpdate.GetValueOrDefault(status.Mod.ModId) == status.Mod.FileSha256,
+                CheckedIssues = findings[status.Mod.ModId].ToArray(),
             })
             .OrderByDescending(row => row.Enabled)
             .ThenByDescending(row => row.Priority)
@@ -104,7 +106,8 @@ public partial class MainWindow
         var inGame = rows.Count(row => row.Status.InGame);
         var ties = rows.Count(row => row.Status.TiedCount > 0);
         _showSelectionSummary = unlisted == 0 && rows.Length > 0 && outsideCount == 0 && ties == 0;
-        _selectionUpToDate = _showSelectionSummary && !rows.Any(row => row.HasPendingChanges);
+        UpdateRepairBanner();
+        _selectionUpToDate = _showSelectionSummary && !rows.Any(row => row.HasPendingChanges || row.NeedsAttention) && _reportError == null;
         ModLibraryPendingText.SetResourceReference(System.Windows.Controls.TextBlock.ForegroundProperty,
             outsideCount > 0 || ties > 0 ? "WarningTextBrush" : "InfoTextBrush");
         ModLibraryPendingText.Text = outsideUnverified && outsideCount > 0
@@ -132,7 +135,7 @@ public partial class MainWindow
     /// <summary>Everything a row and its assets show, and the counts the summary lines come from.</summary>
     private static string ModListSignature(IEnumerable<ModLibraryRow> rows, int outsideCount, int issueCount) =>
         $"{outsideCount}|{issueCount}\n" + string.Join("\n", rows.Select(row =>
-            $"{row.Entry.ModId}|{row.Entry.FileSha256}|{row.Enabled}|{row.Priority}|{row.State}|{row.Conflicts}|" +
+            $"{row.Entry.ModId}|{row.Entry.FileSha256}|{row.Enabled}|{row.Priority}|{row.StateDetails}|{row.Conflicts}|" +
             $"{row.AuthoringPending}|{row.NeedsGameUpdate}|{row.HasActiveAssets}|{row.Status.FileMissing}|{row.Status.InGame}|" +
             $"{row.Status.OutsideChange}|{row.Status.ModifiedLocally}|{row.Status.GameData}|{row.Status.Looks}|" +
             string.Join(";", row.Status.Assets.Select(asset =>

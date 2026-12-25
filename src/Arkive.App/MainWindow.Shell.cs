@@ -104,7 +104,7 @@ public partial class MainWindow : Window
         else if (MainTabControl.SelectedItem == AnimationsTab)
         {
             PackageAliasText.Text = "Animations";
-            PathText.Text = "Find player actions and compare motions in the Asset Viewer.";
+            PathText.Text = "Find player actions, preview sequences and create animation mods.";
         }
         else if (MainTabControl.SelectedItem == MusicTab)
         {

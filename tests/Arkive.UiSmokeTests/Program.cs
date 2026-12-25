@@ -45,6 +45,10 @@ internal static class Program
                     await ReleaseScreenshotCapture.RunAsync(shots);
                 else if (args is ["--extraction", ..])
                     await ExtractionWindowChecks.VerifyAsync(root);
+                else if (args is ["--full-action", _, _, _, _, _, _])
+                    await ActionChecks.Run(root, args[1], args[2], args[3], args[4], int.Parse(args[5]), int.Parse(args[6]));
+                else if (args is ["--motion-still", var game, var still, .. var parts])
+                    await AnimationChecks.CaptureAsync(root, game, still, parts);
                 else if (args is ["--animations"])
                     await AnimationChecks.VerifyAsync(root);
                 else if (args is ["--music", ..])
@@ -138,8 +142,8 @@ internal static class Program
             .Select(item => $"{item.Content}={item.Tag}").ToArray();
         Check(kinds.SequenceEqual(["Textures=Texture", "Skeletal meshes=SkeletalMesh", "Static meshes=StaticMesh",
                   "Materials=MaterialInstanceConstant", "Particle effects=ParticleSystem", "Interface movies=InterfaceMovie",
-                  "All moddable assets="]) &&
-              Control<ComboBox>(window, "WorkshopKindComboBox").SelectedIndex == 6,
+                  "Animations=Animation", "All moddable assets="]) &&
+              Control<ComboBox>(window, "WorkshopKindComboBox").SelectedIndex == kinds.Length - 1,
             "Edit mods does not offer the moddable asset types: " + string.Join(", ", kinds));
         Check(Control<Button>(window, "ModLibraryNewButton").IsVisible, "The initial mod library has no visible content.");
         GameUpdateChecks.Verify(window);

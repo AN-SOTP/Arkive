@@ -1,4 +1,4 @@
-// Developer tool: build with Build-MotionCodec.ps1. Never load compressed buffers from shared mods.
+// Build with Build-MotionCodec.ps1. Never load compressed buffers from shared mods.
 // Input is a bounded, little-endian stream of frame-major UE-local TRS samples in AnimSet order.
 #include <acl/core/ansi_allocator.h>
 #include <acl/compression/animation_clip.h>

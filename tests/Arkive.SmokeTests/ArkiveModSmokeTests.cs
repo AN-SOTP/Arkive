@@ -19,6 +19,8 @@ internal static class ArkiveModSmokeTests
         new("migrates package projects to .arkive mods without changing installed game files", TestArkivePackageProjectMigration),
         new("saves package-project drafts into its own .arkive mod without overriding priorities", TestArkivePackageProjectAuthoring),
         new("rebuilds .arkive mods after unchanged and breaking client updates", TestArkiveClientUpdate),
+        new("post-patch component status covers package and archive types", TestModComponentHealth),
+        new("post-patch repair isolates blockers, persists warnings and rejects stale plans", TestModRepairPlan),
         new("updates an installed .arkive mod to a newer version of the same mod", TestArkiveModVersionUpdate),
         new("reinstalls the previous build when an .arkive asset cannot be set up", TestArkiveFailedSetupKeepsPreviousBuild),
         new("keeps same-named package objects apart by their object path", TestArkiveSameNamedObjectPaths),
@@ -149,6 +151,14 @@ internal static class ArkiveModSmokeTests
             NightmareWarnings = new(new string('A', 64), ["unknown"]),
         };
         ExpectManifestRefusal(unsupported, "ARK049", "unrecognised data3.lpk changes");
+        string[] actions = ["MN_BOIM_01", "MN_CNBG_00", "MN_CNBZ_00", "MN_CNGP_00", "MN_CNGT_00", "MN_CNPE_00", "MN_CNPT_00"];
+        foreach (var hash in new[] { "01046372317714FB67AC0C44B85D0756CB17E7E6BAD396BDB2870D9E1369DCD4",
+                     "4043C163D3E0CD89A9ACC5B43BDBA341E2551ED9987B9244ED8C3376C9008070" })
+        {
+            Assert(NightmareWarningArchive.Supports(new(hash, actions)), "known action archive was rejected");
+            Assert(!NightmareWarningArchive.Supports(new(hash, actions[..^1])), "a partial recipe was accepted");
+        }
+        Assert(!NightmareWarningArchive.Supports(new(new string('A', 64), actions)), "an unknown patch was accepted");
         ExpectManifestRefusal(unsupported with { FormatVersion = 1 }, "ARK049", "action changes in a legacy format");
         Assert(ArkiveModFileFormat.VersionFor(written.Manifest) == 1, "a texture-only mod requires a newer reader");
         ExpectManifestRefusal(written.Manifest with
@@ -798,6 +808,102 @@ internal static class ArkiveModSmokeTests
             "the new Arkive could not install the mod after the restore");
     }
 
+    private static void TestModComponentHealth()
+    {
+        foreach (var kind in Enum.GetValues<UnifiedPackageAssetKind>())
+        {
+            var asset = TextureDescriptor("dress", "test") with { Kind = kind };
+            var mod = LibraryEntry("Karami", true, 1, asset);
+            var local = new ArkiveModLocalEdit(kind, NewId(), "working", "test", "dress.upk", "test", true,
+                new ArkiveModIndexedEdit(null, null, false));
+            var installed = new ArkiveModAssetStatus(asset, ArkiveModAssetOutcome.Winning, null,
+                null, local, ArkiveModSetupState.Ready, false, true);
+            var full = new ArkiveModStatus(mod, false, [installed]);
+            var missing = full with { Looks = new(2, 0, 0, false) };
+            Assert(full.InGame && !full.PartiallyApplied && missing.PartiallyApplied && !missing.InGame &&
+                missing.State == "Partially applied" && missing.InstalledCount == 1 && missing.WinningCount == 3 &&
+                missing.MissingComponents.Contains("data4.lpk"), $"{kind}: omitted missing looks");
+            Assert(!(missing with { Mod = mod with { Enabled = false } }).PartiallyApplied &&
+                !(missing with { Assets = [installed with { Outcome = ArkiveModAssetOutcome.Overridden }] }).PartiallyApplied &&
+                !(missing with { Assets = [installed with { Edit = local with { Entry = new ArkiveModIndexedEdit(null, null, true) } }] }).PartiallyApplied,
+                $"{kind}: disabled, overridden or unchanged component counted as installed");
+            var tables = full with { GameData = new(1, 0, 0, false) };
+            Assert(tables.PartiallyApplied && tables.MissingComponents.Contains("data2.lpk"), $"{kind}: missing table ignored");
+            var reversed = full with { Assets = [installed with { InGame = false }], Looks = new(2, 0, 0, true) };
+            Assert(reversed.PartiallyApplied && reversed.MissingComponents.Contains(kind.ToString()), $"{kind}: missing package ignored");
+            Assert((full with { Looks = new(0, 2, 0, false) }).InGame, "overridden item looks demanded repair");
+        }
+        var archive = LibraryEntry("tables", true, 0);
+        var partial = new ArkiveModStatus(archive, false, []) { GameData = new(3, 0, 0, false) { Installed = 2 } };
+        Assert(partial.PartiallyApplied && partial.StillInGame && partial.InstalledCount == 2, "partial table-only install lost");
+        var warning = new ArkiveModStatus(archive with { Manifest = archive.Manifest with
+            { NightmareWarnings = new(new string('A', 64), []) } }, false, []);
+        Assert(warning.MissingComponents.Contains("data3.lpk") && !warning.PartiallyApplied &&
+            (warning with { WarningsInstalled = true }).InGame, "warning-only archive misreported");
+    }
+
+    private static void TestModRepairPlan()
+    {
+        var root = Path.Combine(fixtureDirectory, "repair-update");
+        var first = CreateMaterialClient(root, out var original);
+        var other = Path.Combine(Path.GetDirectoryName(first)!, "other.upk");
+        WriteMaterialInstancePackage(other);
+        var player = CreateEnvironment(Path.Combine(root, "player"));
+        var author = AuthorMaterialMod(root, first, "Pending", 0.8f, null);
+        var pending = player.Library.ImportAsync(author).GetAwaiter().GetResult().Entry;
+        var second = AuthorMaterialMod(root, other, "Nightwear", 0.7f, null);
+        var stopped = player.Library.ImportAsync(second).GetAwaiter().GetResult().Entry;
+        player.Library.SetEnabledAsync(stopped.ModId, true).GetAwaiter().GetResult();
+        var service = new ArkiveModApplyService(Context(player, Path.GetDirectoryName(first)!) with
+            { GameProcessGuard = new SyntheticModDeploymentProcessGuard() }, CreateMaterializer(player), Composer());
+        Assert(service.ApplyAsync().GetAwaiter().GetResult().Succeeded, "fixture failed to install");
+        player.Library.SetEnabledAsync(pending.ModId, true).GetAwaiter().GetResult();
+
+        // Same length and write time as the last check: a cached file stamp cannot prove a payload is intact.
+        service.PlanAsync().GetAwaiter().GetResult();
+        var stamp = File.GetLastWriteTimeUtc(other);
+        var current = ReadMaterial(other);
+        var bytes = File.ReadAllBytes(other);
+        BinaryPrimitives.WriteSingleLittleEndian(bytes.AsSpan(checked((int)(current.SerialOffset +
+            current.ScalarParameters.Single().ValueRelativeOffset)), 4), 0.62f);
+        File.WriteAllBytes(other, bytes);
+        File.SetLastWriteTimeUtc(other, stamp);
+        var changed = Sha(other);
+        var plan = service.CheckUpdateAsync().GetAwaiter().GetResult();
+        var safe = ArkiveModApplyService.CompatibleRepairs(plan);
+        Assert(!plan.CanApply && plan.RebaseTargets.Any(t => t.ModId == stopped.ModId) &&
+            safe.Packages.Count == 1 && safe.Packages[0].PhysicalPackageName == Path.GetFileName(first),
+            "a changed package hid or entered the independent repair");
+        var library = player.Library.LoadAsync().GetAwaiter().GetResult();
+        var path = Path.Combine(root, "warnings.json");
+        ModUpdateReport.From(library, plan).Save(path);
+        var report = ModUpdateReport.Load(path)!;
+        Assert(report.Current(library).Count() == 2 && !report.Current(library with { GamePackagesDirectory = "another" }).Any()
+            && !report.Current(library with { Mods = [stopped with { Enabled = false }, pending with { FileSha256 = "changed" }] }).Any(),
+            "stale report was used for a different installation, selection or mod version");
+        var link = safe.Packages.Single();
+        var blocked = plan.Packages.Single(p => p.Action == ArkiveModPackageAction.Blocked);
+        var shared = link with { PhysicalPackageName = "data4.lpk",
+            Contributors = [..link.Contributors, ..blocked.Contributors] };
+        Assert(!ArkiveModApplyService.CompatibleRepairs(plan with { Packages = [..plan.Packages, shared] }).HasChanges,
+            "a blocked mod's shared archive or linked package was allowed through");
+        player.Library.SetEnabledAsync(pending.ModId, false).GetAwaiter().GetResult();
+        try
+        {
+            service.RepairAsync(safe.Fingerprint).GetAwaiter().GetResult();
+            throw new InvalidOperationException("Stale repair was accepted.");
+        }
+        catch (ArkiveModRefusalException e) when (e.Code == "APL001") { }
+        Assert(Sha(first) == original && Sha(other) == changed, "a stale review wrote game files");
+        player.Library.SetEnabledAsync(pending.ModId, true).GetAwaiter().GetResult();
+        var result = service.RepairAsync(safe.Fingerprint).GetAwaiter().GetResult();
+        Assert(result.Succeeded && result.Packages.Count == 1 && Sha(other) == changed &&
+               ReadMaterial(first).ScalarParameters.Single().Value == 0.8f, "repair changed the blocked package or failed");
+        var after = service.CheckUpdateAsync().GetAwaiter().GetResult();
+        Assert(!after.CanApply && !ArkiveModApplyService.CompatibleRepairs(after).HasChanges &&
+            ModUpdateReport.From(library, after).Issues.Single().ModId == stopped.ModId, "manual issue lost after repair");
+    }
+
     private static void TestArkiveClientUpdate()
     {
         var root = Path.Combine(fixtureDirectory, "arkive-update");
@@ -850,7 +956,14 @@ internal static class ArkiveModSmokeTests
                    problem.Contains("Update for this game version", StringComparison.Ordinal)) &&
                blocked.ModsNeedingClientUpdate.SetEquals([mod.ModId]),
             "a game change to the modded asset was not held for an explicit mod update");
-        var updates = service.UpdateModForCurrentClientAsync(mod.ModId).GetAwaiter().GetResult();
+        try
+        {
+            service.UpdateModForCurrentClientAsync(mod.ModId, null, onlyPackage: "wrong.upk").GetAwaiter().GetResult();
+            throw new InvalidOperationException("A mistyped package name updated the entire mod.");
+        }
+        catch (ArkiveModRefusalException e) when (e.Code == "APL022") { }
+        var updates = service.UpdateModForCurrentClientAsync(mod.ModId, null, onlyPackage: Path.GetFileName(packagePath))
+            .GetAwaiter().GetResult();
         Assert(updates is [{ Succeeded: true, Changed: true }],
             "explicitly updating the mod for the changed client failed: " +
             string.Join(" | ", updates.Select(item => item.Message)));

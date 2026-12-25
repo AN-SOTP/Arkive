@@ -19,7 +19,7 @@ public static class CombatPowerTable
     /// stat, ValueC weight), 19 bracelet stats (same shape), 22 gems (ValueA tier, ValueB level, ValueC value) and 26
     /// combat stats (ValueA stat, ValueB per point) and 31 astrogem options (ValueA option, ValueB total level, ValueC value).
     /// </summary>
-    public static readonly int[] PricedTypes = [2, 4, 5, 6, 7, 15, 19, 22, 26, 31];
+    public static readonly int[] PricedTypes = [2, 4, 5, 6, 7, 15, 16, 19, 22, 26, 31];
 
     /// <summary>The stat a tier 4 gem's bonus effect raises: Basic Attack Power, in hundredths of a percent.</summary>
     private const int BasicAttackStat = 150;
@@ -66,7 +66,7 @@ public static class CombatPowerTable
     /// engraving and role, "Name|key|v0,v1,…,v93": the value at index 20 × stone level + 1 + 4 × (grade − 1) + level, grade
     /// 1 heroic to 3 relic; the penalty Atk. Power Reduction by its level; key "2d" a support's defence engravings, type 11,
     /// which count towards Shield &amp; Heal Power) and "bracelet" (one text per bracelet effect,
-    /// "text|dps|support", the text with whitespace, slashes and commas removed and lower-cased, as <see cref="Plain"/>)
+    /// "text|dps|buff|defence", the text with whitespace, slashes and commas removed and lower-cased, as <see cref="Plain"/>)
     /// "orbs" (one text per paradise orb and role, "Name|key|B|C": type 33 for DPS, 34 for support) and "cores" (Ark Grid
     /// cores, "Name|grade|key|v1,…,v6": the value with 1 to 6 of the core's point steps lit; key "2d" is type 30, a
     /// support core's Shield &amp; Heal value).
@@ -87,10 +87,12 @@ public static class CombatPowerTable
             ["gemBase"] = GemBasicAttack(data2Path, workDirectory),
         };
         WithDatabases(data2Path, workDirectory,
-            ["EFTable_BattlePoint.db", "EFTable_Ability.db", "EFTable_CombatEffect.db", "EFTable_GameMsg.db", "EFTable_Item.db"], connection =>
+            ["EFTable_BattlePoint.db", "EFTable_Ability.db", "EFTable_CombatEffect.db", "EFTable_GameMsg.db", "EFTable_Item.db",
+                "EFTable_ItemGradeOptionRandom.db"], connection =>
             {
                 options["engravings"] = Engravings(connection);
                 options["bracelet"] = Bracelet(connection);
+                options["meter"] = Meter(connection);
                 options["orbs"] = Orbs(connection);
                 options["cores"] = Cores(connection);
                 return 0;
@@ -103,7 +105,7 @@ public static class CombatPowerTable
     }
 
     /// <summary>Bumped when <see cref="Options"/> gains a table, so caches from older builds are read again.</summary>
-    private const int CacheVersion = 5;
+    private const int CacheVersion = 6;
 
     /// <summary>Paradise orbs (types 33 and 34) by their item names: ValueA is the orb, B and C its values.</summary>
     private static string[] Orbs(SqliteConnection connection)
@@ -212,12 +214,32 @@ public static class CombatPowerTable
         return found.ToArray();
     }
 
-    /// <summary>Bracelet effects: type 20 (DPS) and 21 (support); ValueA 4 names a CombatEffect, 3 an Ability.</summary>
+    // Type 17 is priced by option ID, not by a single multiplier on the displayed percent.
+    private static string[] Meter(SqliteConnection connection)
+    {
+        using var command = connection.CreateCommand();
+        command.CommandText = """
+            SELECT DISTINCT o.ReplaceDesc, b.ValueC FROM BattlePoint b
+            JOIN db5.ItemGradeOptionRandom o ON o.Type = b.ValueA AND o.KeyIndex = b.ValueB
+            WHERE b.PrimaryKey = 2 AND b.Type = 17 AND o.ReplaceDesc <> ''
+            ORDER BY o.ReplaceDesc
+            """;
+        using var reader = command.ExecuteReader();
+        var values = new List<string>();
+        while (reader.Read())
+        {
+            var text = Text(connection, reader.GetString(0));
+            if (!string.IsNullOrWhiteSpace(text)) values.Add($"{Plain(text)}|{reader.GetInt32(1)}");
+        }
+        return values.Distinct().ToArray();
+    }
+
+    /// <summary>Type 20 applies to DPS or support buffs; type 21 only to support defence.</summary>
     private static string[] Bracelet(SqliteConnection connection)
     {
         var effects = new Dictionary<string, int[]>();
         using var command = connection.CreateCommand();
-        command.CommandText = "SELECT PrimaryKey, ValueA, ValueB, ValueC FROM BattlePoint WHERE Type IN (20, 21)";
+        command.CommandText = "SELECT PrimaryKey, ValueA, ValueB, ValueC, Type FROM BattlePoint WHERE Type IN (20, 21)";
         using var reader = command.ExecuteReader();
         while (reader.Read())
         {
@@ -230,10 +252,10 @@ public static class CombatPowerTable
             var text = lookup.ExecuteScalar() is string descKey ? Text(connection, descKey) : null;
             if (string.IsNullOrWhiteSpace(text) || key is not (1 or 2)) continue;
             var plain = Plain(text);
-            if (!effects.TryGetValue(plain, out var value)) effects[plain] = value = new int[2];
-            value[key - 1] = reader.GetInt32(3);
+            if (!effects.TryGetValue(plain, out var value)) effects[plain] = value = new int[3];
+            value[reader.GetInt32(4) == 21 ? 2 : key - 1] = reader.GetInt32(3);
         }
-        return effects.Select(effect => $"{effect.Key}|{effect.Value[0]}|{effect.Value[1]}").ToArray();
+        return effects.Select(effect => $"{effect.Key}|{string.Join('|', effect.Value)}").ToArray();
     }
 
     /// <summary>

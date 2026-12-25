@@ -370,7 +370,38 @@ public sealed class ArkiveModEditSnapshot
         return manifest;
     }
 
-    /// <summary>A file's SHA-256, hashed again only when its length or write time changes.</summary>
+    // An explicit post-patch audit must not inherit hash hints from a previous game build.
+    // Share fresh reads within this operation, never a global "checking" flag across viewers.
+    private static readonly AsyncLocal<ConcurrentDictionary<string, byte>?> Verification = new();
+    internal static bool VerifyingFiles => Verification.Value != null;
+
+    internal static IDisposable VerifyFiles()
+    {
+        var previous = Verification.Value;
+        Verification.Value = new(StringComparer.OrdinalIgnoreCase);
+        return new VerificationScope(previous);
+    }
+
+    private sealed class VerificationScope(ConcurrentDictionary<string, byte>? previous) : IDisposable
+    {
+        public void Dispose() => Verification.Value = previous;
+    }
+
+    internal static bool MatchesArchive(string path, string expected, bool sameStamp)
+    {
+        if (Verification.Value != null)
+            return HashFileCachedAsync(path).GetAwaiter().GetResult().Equals(expected, StringComparison.OrdinalIgnoreCase);
+        if (sameStamp)
+        {
+            var info = new FileInfo(path);
+            return !HashCache.TryGetValue(info.FullName, out var hash) ||
+                hash.Length != info.Length || hash.WriteTime != info.LastWriteTimeUtc ||
+                hash.Sha256.Equals(expected, StringComparison.OrdinalIgnoreCase);
+        }
+        return Arkive.Core.GameData.ArchiveCommit.Matches(path, expected);
+    }
+
+    /// <summary>A file's SHA-256, hashed again when its stamp changes or during an explicit audit.</summary>
     public static async Task<string> HashFileCachedAsync(string path, CancellationToken cancellationToken = default)
     {
         var full = Path.GetFullPath(path);
@@ -378,7 +409,8 @@ public sealed class ArkiveModEditSnapshot
         // Read the stamp before opening the file even on a cache miss. FileInfo is lazy.
         var length = info.Length;
         var writeTime = info.LastWriteTimeUtc;
-        if (HashCache.TryGetValue(full, out var cached) &&
+        var verification = Verification.Value;
+        if ((verification == null || verification.ContainsKey(full)) && HashCache.TryGetValue(full, out var cached) &&
             cached.Length == length && cached.WriteTime == writeTime)
             return cached.Sha256;
         string hash;
@@ -396,6 +428,7 @@ public sealed class ArkiveModEditSnapshot
         if (bytesRead != length || RandomAccess.GetLength(check) != length || File.GetLastWriteTimeUtc(check) != writeTime)
             throw new IOException($"The file changed while it was being verified. Try again: {full}");
         HashCache[full] = (length, writeTime, hash);
+        verification?.TryAdd(full, 0);
         Interlocked.Increment(ref _filesHashed);
         Interlocked.Add(ref _bytesHashed, length);
         return hash;

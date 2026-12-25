@@ -25,39 +25,62 @@ public static class MotionReplacementTrial
 
     internal sealed record Candidate(Result Report, byte[] Bytes, int NativeStart);
 
+    // The stored sample rate is authoritative. Dividing by a rounded duration is only
+    // suitable for display, not for re-encoding a fractional frame rate.
+    internal static float SampleRate(ExportPackage package, MotionClip target)
+    {
+        var set = target.Set.Info;
+        if (!package.Alias.Equals(target.Set.Package, StringComparison.OrdinalIgnoreCase) ||
+            !package.NameOf(set.ExportIndex).Equals(set.Name, StringComparison.OrdinalIgnoreCase) ||
+            !package.ClassOf(set.ExportIndex).Equals("animset", StringComparison.OrdinalIgnoreCase) ||
+            AnimationSetInfo.Read(package, set.ExportIndex) is not { } actual ||
+            !actual.TrackBones.SequenceEqual(set.TrackBones, StringComparer.OrdinalIgnoreCase))
+            throw new InvalidDataException("The reference animation set changed. Reload the catalogue.");
+        var index = SequenceIndex(actual, target);
+        int id = SequenceExport(package, set, index);
+        return Read(package.Read(id), package.Catalog.Names, target).Hz;
+    }
+
+    private static int SequenceIndex(AnimationSetInfo actual, MotionClip clip)
+    {
+        var indexes = actual.Sequences.Select((s, i) => (s, i))
+            .Where(item => item.s.Name.Equals(clip.Sequence.Name, StringComparison.OrdinalIgnoreCase)).ToArray();
+        if (indexes.Length != 1 || indexes[0].s.Frames != clip.Sequence.Frames ||
+            indexes[0].s.LengthSeconds != clip.Sequence.LengthSeconds || indexes[0].s.RateScale != clip.Sequence.RateScale ||
+            !indexes[0].s.Notifies.SequenceEqual(clip.Sequence.Notifies))
+            throw new InvalidDataException("Animation metadata changed or the sequence is ambiguous.");
+        return indexes[0].i;
+    }
+
+    private static int SequenceExport(ExportPackage package, AnimationSetInfo set, int index)
+    {
+        var properties = LevelProperties.Read(package.Read(set.ExportIndex), package.Catalog.Names, out _)
+            ?? throw new InvalidDataException("Cannot read the animation set.");
+        var refs = properties.Objects("sequences");
+        var id = refs.ElementAtOrDefault(index);
+        if (id <= 0 || id > package.Catalog.Exports.Count || package.ClassOf(id) != "animsequence")
+            throw new InvalidDataException("Expected a local sequence export.");
+        return id;
+    }
+
     internal static Candidate Compile(ExportPackage package, MotionClip target, MotionClip? source,
         Func<int, float, byte[]>? encode = null)
     {
         if (source != null ? !MotionPreview.Compatible(target, source) :
-            encode == null || target.Sequence.Frames is not > 1 || target.Sequence.Notifies.Count != 0 ||
+            encode == null || target.Sequence.Frames is not > 1 ||
             target.Sequence.RateScale is <= 0)
-            throw new InvalidDataException("Only same-set clips with matching schedules and no sequence events are supported.");
+            throw new InvalidDataException("Expected a custom take or a same-set clip with matching timing.");
         var set = target.Set.Info;
         if (!string.Equals(package.Path, target.Set.Path, StringComparison.OrdinalIgnoreCase) ||
             !package.NameOf(set.ExportIndex).Equals(set.Name, StringComparison.OrdinalIgnoreCase) ||
             package.ClassOf(set.ExportIndex) != "animset")
             throw new InvalidDataException("Animation package changed.");
         var names = package.Catalog.Names;
-        var properties = LevelProperties.Read(package.Read(set.ExportIndex), names, out _)
-            ?? throw new InvalidDataException("Cannot read the animation set.");
-        var refs = properties.Objects("sequences");
         var actual = AnimationSetInfo.Read(package, set.ExportIndex);
         if (actual == null || !actual.TrackBones.SequenceEqual(set.TrackBones, StringComparer.OrdinalIgnoreCase))
             throw new InvalidDataException("Track order changed.");
 
-        int Resolve(MotionClip clip)
-        {
-            var indexes = actual.Sequences.Select((s, i) => (s, i))
-                .Where(item => item.s.Name.Equals(clip.Sequence.Name, StringComparison.OrdinalIgnoreCase)).ToArray();
-            if (indexes.Length != 1 || indexes[0].s.Frames != clip.Sequence.Frames ||
-                indexes[0].s.LengthSeconds != clip.Sequence.LengthSeconds || indexes[0].s.RateScale != clip.Sequence.RateScale ||
-                indexes[0].s.Notifies.Count != 0)
-                throw new InvalidDataException("Animation metadata changed or the sequence is ambiguous.");
-            var id = refs[indexes[0].i];
-            if (id <= 0 || id > package.Catalog.Exports.Count || package.ClassOf(id) != "animsequence")
-                throw new InvalidDataException("Expected a local sequence export.");
-            return id;
-        }
+        int Resolve(MotionClip clip) => SequenceExport(package, set, SequenceIndex(actual, clip));
 
         int to = Resolve(target), from = source == null ? 0 : Resolve(source);
         var original = package.Read(to);
@@ -101,13 +124,26 @@ public static class MotionReplacementTrial
             names[BinaryPrimitives.ReadInt32LittleEndian(bytes)].Value.Equals(expected, StringComparison.OrdinalIgnoreCase) &&
             BinaryPrimitives.ReadInt32LittleEndian(bytes.AsSpan(4)) == 0;
 
-        if (props.Count != 6 || props.Any(p => p.ArrayIndex != 0) ||
+        // Older Mage sets explicitly mark all three legacy channels as identity.
+        // The authoritative stream is still ACL and must pass all block checks below.
+        bool identity = EnumIs("translationcompressionformat", "ACF_Identity") &&
+            EnumIs("scalecompressionformat", "ACF_Identity") && EnumIs("rotationcompressionformat", "ACF_Identity");
+        // Notifies, loop flags and rate belong to the target. Never move these with the donor's keys.
+        if (props.Any(p => p.ArrayIndex != 0 || p.Name is not ("sequencename" or "numframes" or
+                "sequencelength" or "rotationcompressionformat" or "translationcompressionformat" or
+                "scalecompressionformat" or "keyencodingformat" or
+                "compressedtrackoffsets" or "notifies" or "ratescale" or "bnoloopinginterpolation")) ||
+            props.Select(p => p.Name).Distinct().Count() != props.Count ||
             !string.Equals(props.Text("sequencename"), sequence.Name, StringComparison.OrdinalIgnoreCase) ||
             props.Int("numframes") != sequence.Frames || props.Float("sequencelength") != sequence.LengthSeconds ||
-            !EnumIs("keyencodingformat", "AKF_ACLDefault") || !EnumIs("rotationcompressionformat", "ACF_Float96NoW") ||
+            !EnumIs("keyencodingformat", "AKF_ACLDefault") ||
+            !identity && (props.Find("translationcompressionformat") != null || props.Find("scalecompressionformat") != null ||
+                props.Find("rotationcompressionformat") != null && !EnumIs("rotationcompressionformat", "ACF_Float96NoW")) ||
             props.Find("compressedtrackoffsets")?.Value is not { Length: 8 } offsets ||
-            BinaryPrimitives.ReadInt64LittleEndian(offsets) != 1)
-            throw new InvalidDataException("Unsupported sequence properties, events or offset table.");
+            // One legacy entry. Its opaque value is nonzero in some ACL packages;
+            // the actual sample data follows the property terminator.
+            BinaryPrimitives.ReadInt32LittleEndian(offsets) != 1)
+            throw new InvalidDataException("Unsupported sequence properties, compression or offset table.");
         var block = data.AsSpan(start);
         if (block.Length < 48 || BinaryPrimitives.ReadInt32LittleEndian(block) != 0 ||
             BinaryPrimitives.ReadInt32LittleEndian(block[4..]) != block.Length - 8 ||

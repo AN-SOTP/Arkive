@@ -71,6 +71,8 @@ jobs:
               if (Test-Path (Join-Path $directory $stray)) { throw "$stray is still in the install root." }
             }
             foreach ($needed in @('Arkive.App.exe', 'Arkive.Cli.exe', 'Arkive.Updater.exe', 'arkive-installation.json', 'Viewer\index.html',
+                'Arkive.MotionCodec.exe', 'Arkive.FbxSamples.exe', 'Arkive.MotionCodec.ACL-LICENSE.txt',
+                'Arkive.MotionCodec.RTM-LICENSE.txt', 'Arkive.FbxSamples.ufbx-LICENSE.txt',
                 'tools\external', 'runtime\host\fxr', 'runtime\shared\Microsoft.NETCore.App', 'runtime\shared\Microsoft.WindowsDesktop.App')) {
               if (-not (Test-Path (Join-Path $directory $needed))) { throw "$needed is missing from the install." }
             }

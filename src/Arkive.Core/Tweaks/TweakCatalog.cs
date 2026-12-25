@@ -110,7 +110,7 @@ public static class TweakCatalog
         [
             new("tooltips", "Pointing at an item shows its game tooltip", true),
             new("steps", "Build the page one step per click, to find what freezes the game (for testing)", false),
-        ], Note: "Open your own Character Profile once after logging in (and its Gems, Engravings and Ark Grid tabs): Compare reads your side from it. DPS characters get every line; supports get gems for now."),
+        ], Note: "Open your own Character Profile once after logging in (and its Gems, Engravings and Ark Grid tabs): Compare reads your side from it. Both roles are supported. Support estimates use your existing Max HP for shield and healing power."),
         new(TweakModService.SettingsTweak, "In-game Tweak Settings", "An \"Arkive\" button in the escape menu opens a list of your tweaks: switch them on or off and change their options while you play. Keep Arkive running to save those changes; without it they last until you close the game.", TweakRisk.Display,
         [
             H("efui_systemmenu", "exitmenu", "ark.ui.systemMenu_new.MenuWndContent", "configUI", "arkive.tweaks.SettingsPanel.onMenuConfigUI"),
@@ -126,7 +126,7 @@ public static class TweakCatalog
             H(Base, "main", "ark.layout.LayoutSetter", "reposition", "arkive.tweaks.EditUi.onReposition"),
             H("efui_systemmenu", "exitmenu", "ark.ui.systemMenu_new.MenuWndContent", "configUI", "arkive.tweaks.EditUi.onMenuConfigUI"),
         ], Note: "Pieces the game is hiding (party, raid, target) show as \"hidden now\" and can still be placed. Windows such as the inventory keep the game's own drag."),
-        new("cpgems", "Combat Power on Tooltips", "A line on item tooltips (gems, gear, accessories, bracelets, ability stones, engraving books, paradise orbs and Ark Grid cores and astrogems; your own, inspected players', the market's) shows how much your Combat Power would go up or down if you equipped that item instead of yours, priced with the game's own table. The honing window shows what the next level adds. Support characters get gem and Ark Grid lines only for now.", TweakRisk.Display,
+        new("cpgems", "Combat Power on Tooltips", "A line on item tooltips (gems, gear, accessories, bracelets, ability stones, engraving books, paradise orbs and Ark Grid cores and astrogems; your own, inspected players', the market's) shows how much your Combat Power would go up or down if you equipped that item instead of yours, priced with the game's own table. The honing window shows what the next level adds. For supports, estimates combine buff and shield/healing changes using your current Max HP.", TweakRisk.Display,
         [
             H("efui_tooltip", "tooltip", "ark.ui.tooltipDocument.TooltipDocument", "setMainTooltipData", "arkive.tweaks.CombatPower.onMainTooltip", AbcHookKind.Before),
             H("efui_characterinfo", "characterinfo", "ark.ui.charInfo.CharInfoEquipAbilityPage", "configUI", "arkive.tweaks.CombatPower.onAbilityConfigUI"),
@@ -142,7 +142,7 @@ public static class TweakCatalog
         ],
         [
             new("showData", "Show the tooltip data Arkive reads (for testing)", false),
-        ], Note: "Open your Character Profile once after logging in: the tweak reads your Combat Power, DPS or support, and your gems from it."),
+        ], Note: "Open your Character Profile after logging in or switching builds, including Gems, Engravings and Ark Grid. Item text is matched in English."),
         new(TweakModService.StaggerTweak, "Stagger Numbers on Skill Tooltips", "Skill tooltips show the stagger each hit deals beside the game's grade (\"Stagger: Mid · 149 per hit\", or the lowest to highest hit for skills with several, and the head attack for frontal skills), from the game's own skill table: raised by the stagger tripods you picked and the 2% every player adds, as players hit in most raids. Buffs, Expertise and the extra 3% of Kazeros-era raids aren't counted.", TweakRisk.Display,
         [
             H("efui_tooltip", "tooltip", "ark.ui.tooltipDocument.TooltipDocument", "setMainTooltipData", "arkive.tweaks.SkillStagger.onMainTooltip", AbcHookKind.Before),
@@ -172,7 +172,7 @@ public static class TweakCatalog
             H("efui_exchangeshop", "exchangeshop", "ark.ui.exchangeShop.controls.ExchangeShopItemRenderer", "setData", "arkive.tweaks.CpGold.onMarketRow"),
             H("efui_characterinfo", "characterinfo", "ark.ui.charInfo.CharInfoEquipAbilityPage", "configUI", "arkive.tweaks.CombatPower.onAbilityConfigUI"),
             H("efui_characterinfo", "characterinfo", "ark.ui.charInfo.CharInfoEquipAbilityPage", "combatType", "arkive.tweaks.CombatPower.onCombatType"),
-        ], Note: "Open your Character Profile once after logging in, as for Combat Power on Tooltips. Support characters get gems only for now."),
+        ], Note: "Open your Character Profile once after logging in, as for Combat Power on Tooltips. Support estimates use the same Buff and Shield & Heal split."),
         new("marketprice", "Market Price on Tooltips", "Item tooltips show the market price you last saw for that item: the unit price, the bundle's, what your stack is worth, the average, and how long ago you saw it. Prices are remembered as you browse the market (and gems in the auction house), and kept for your next session while Arkive is running; Arkive never searches for you.", TweakRisk.Display,
         [
             H("efui_exchangeshop", "exchangeshop", "ark.ui.exchangeShop.controls.ExchangeShopItemRenderer", "setData", "arkive.tweaks.MarketPrice.onItemRow"),
@@ -207,7 +207,7 @@ public static class TweakCatalog
         ],
         [
             new("showText", "Show the effect text Arkive matches (for testing)", false),
-        ], Note: "Open your Character Profile once after logging in: Crit, Specialization and Swiftness lines are priced from your totals there. DPS characters only for now."),
+        ], Note: "Open your Character Profile first. Support estimates count Specialization and Swiftness, not Crit, and use your current Max HP."),
         new("braceletdismantle", "Bracelet Dismantle by Stat", "Adds stat tick boxes to the bracelet tab of the auto-dismantle settings. Each time you open the Dismantle window with your bag open, every bracelet in the bag with a ticked stat is put in the dismantle list, the same way a right-click puts it there. You check the list and press Dismantle yourself.", TweakRisk.Batch,
         [
             H("efui_inventory", "inventory", "ark.ui.inventory_new.MainBag", "configUI", "arkive.tweaks.BraceletDismantle.onBagConfigUI"),

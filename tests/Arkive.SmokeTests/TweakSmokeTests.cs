@@ -17,6 +17,7 @@ internal static class TweakSmokeTests
         new("skips the intro movies by moving them to a backup and puts them back exactly", TestIntroMovies),
         new("Audio Limits refuses changed game files and a running client without registering a mod", TestAudioLimits),
         new("ships tweak code with no astype and no typed nulls, and with its settings written in", TestShippedTweakCode),
+        new("support combat power splits damage, buffs, care and meter effects from game tables", TestPower, GameData2),
         new("deletes tweak working edits left by replaced tweak mods and keeps everyone else's", TestStaleTweakDrafts),
         new("reads Data Bus messages and saves tweak switches and options changed in game", TestInGameSettings),
         new("keeps the buff stacking tweak's personal pins through live switches, reset and removal", TestBuffPriorities),
@@ -213,6 +214,22 @@ internal static class TweakSmokeTests
         service.SaveBuffPriorities(new(true, []));
         Assert(service.LoadState().Kept["buffstack"]["priorityIds"].GetArrayLength() == 0,
             "Reset must override an existing baked list with an empty array.");
+    }
+
+    private static void TestPower()
+    {
+        var work = Path.Combine(fixtureDirectory, "support");
+        var data = CombatPowerTable.Options(GameData2Path, work);
+        string[] Lines(string key) => data[key].EnumerateArray().Select(v => v.GetString()!).ToArray();
+        var rows = data["rows"].EnumerateArray().Select(v => v.GetInt32()).Chunk(5).ToArray();
+        Assert(rows.Any(r => r is [2, 16, 2, 0, > 0]) && rows.Any(r => r is [2, 16, 3, 0, > 0]), "Missing care options.");
+        var effects = Lines("bracelet").Select(v => v.Split('|')).ToArray();
+        Assert(effects.Any(r => r is [_, not "0", not "0", "0"]) &&
+               effects.Any(r => r is [_, "0", "0", not "0"]), "Bracelet roles were conflated.");
+        Assert(Lines("engravings").Any(v => v.Contains("|2d|")) && Lines("meter").Any(v => v.Contains("metergain+")),
+            "Missing defence or meter options.");
+        Assert(CombatPowerTable.Options(GameData2Path, work)["bracelet"].GetRawText() == data["bracelet"].GetRawText(),
+            "Combat power changed after reading the cached table.");
     }
 
     private static void TestBuffTable()
@@ -622,6 +639,9 @@ internal static class TweakSmokeTests
             }
         }
         Assert(withSettings == 1, "the settings were not written into exactly one block");
+        Assert(blocks.Any(b => b.AbcName.EndsWith("/PowerModel", StringComparison.Ordinal)) &&
+               blocks.All(b => !AbcFile.Read(b.AbcData).Pool.Strings.Any(s => s.Contains("priced for support yet") || s == "Support: no CP yet")),
+            "Rebuild support CP tweaks before shipping.");
         var support = "buffstack\u0002supportIds\u0002n\u0002" + string.Join(',', BuffPriorities.SupportIds);
         Assert(blocks.Any(block => AbcFile.Read(block.AbcData).Pool.Strings.Contains(support)),
             "A default buff stacking build lost its built-in support IDs.");

@@ -260,9 +260,9 @@ public sealed class OutfitLookArchive
     {
         if (!File.Exists(ArchivePath)) return true;
         var (length, written) = Stamp(ArchivePath);
-        return length != state.AppliedLength || written != state.AppliedWriteTimeUtc &&
-            !(current is null ? ArchiveCommit.Matches(ArchivePath, state.AppliedSha256) :
-                current.Equals(state.AppliedSha256, StringComparison.OrdinalIgnoreCase));
+        return length != state.AppliedLength || !(current is null
+            ? ArkiveModEditSnapshot.MatchesArchive(ArchivePath, state.AppliedSha256, written == state.AppliedWriteTimeUtc)
+            : current.Equals(state.AppliedSha256, StringComparison.OrdinalIgnoreCase));
     }
 
     private static (long Length, DateTime WrittenUtc) Stamp(string path)

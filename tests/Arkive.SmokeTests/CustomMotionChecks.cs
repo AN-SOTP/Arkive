@@ -1,6 +1,9 @@
 using System.Numerics;
 using Arkive.Core.Animations;
 using Arkive.Core.Extraction;
+using Arkive.Core.Proportions;
+using Arkive.Core.Skills;
+using Arkive.Core.Viewer;
 
 namespace Arkive.SmokeTests;
 
@@ -34,6 +37,27 @@ internal static class CustomMotionChecks
         var rig = new AnimationSkeleton([new("Root", -1, Quaternion.Identity, Vector3.Zero),
             new("Hinge", 0, Quaternion.Identity, new(0, 0, 100))]);
         var rule = new AnimationTranslationRule(true, [], []);
+        var take = new AnimationSequenceInfo("sample", 3, 1, 1, []);
+        var info = new AnimationSetInfo("sample", 1, null, true, true, ["Root","Hinge"], [], [], [take]);
+        var target = new MotionClip(new MotionSet("sample", "file", info), take);
+        var doc = GlbContainer.Parse(AnimationWorkshop.Template(target, rig, 2));
+        var rotation = doc.Accessor((int)doc.Json["animations"]![0]!["samplers"]![0]!["output"]!);
+        doc.WriteFloat(rotation, 1, 1, -.6f);
+        doc.WriteFloat(rotation, 1, 3, .8f);
+        var imported = AnimationWorkshop.Import(target, rig, 2, doc.ToBytes());
+        var root = SmokeTestEnvironment.fixtureDirectory;
+        var original = Path.Combine(root, "original.bin");
+        var cache = new ModelViewerAnimationSet("sample", root, info.TrackBones, [new("sample", "Emote", 3, 2, "original.bin")]);
+        File.WriteAllBytes(original, imported.Preview);
+        string path;
+        using (var preview = new MotionPreview.Custom(cache, "rest.json", target, imported))
+        {
+            path = Path.Combine(root, preview.Offer.InitialFile!);
+            if (preview.Offer.Set.Animations.Count != 2 || cache.Animations.Count != 1 || path == original ||
+                !File.ReadAllBytes(path).SequenceEqual(imported.Preview) || imported.Curves.Tracks.Single().Bone != "Hinge")
+                throw new InvalidDataException("Wrong replacement in preview.");
+        }
+        if (File.Exists(path) || !File.Exists(original)) throw new InvalidDataException("Preview lifetime error.");
         var clip = BakedMotionReader.Read(Fixture("valid"), rig, rule, 3, 2);
         var packed = Arkive.Core.Viewer.ModelViewerAnimationService.PackCustom(clip, ["Root", "Hinge"]);
         using var reader = new BinaryReader(new MemoryStream(packed));

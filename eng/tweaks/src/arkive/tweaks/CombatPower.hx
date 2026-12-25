@@ -21,7 +21,7 @@ import flash.text.TextFormat;
 	Leap (7) points, combat stats (26) and engravings with the stone's levels (10). Main stat and weapon power are summed
 	over your equipment, which leaves out your character's own stats, so gear lines start with "~" until the profile
 	check confirms them. A support's Combat Power is Buff Power plus Shield & Heal Power (Max HP based), so its gem,
-	astrogem and core lines move each side by its share of your figure; support gear isn't priced yet.
+	gear, books, astrogems and cores move each side by its share of your figure. Max HP is held fixed for gear swaps.
 
 	Your Combat Power, DPS or support, equipment, gems, engravings and Ark Passive points are read from your own
 	Character Profile (an inspected player's window is ignored), so the lines ask you to open it once. When the profile
@@ -121,6 +121,9 @@ class CombatPower {
 	static var engravingRows:Array<String>;
 	static var braceletTexts:Array<String>;
 	static var braceletValues:Array<Float>;
+	static var braceletBuff:Array<Float>;
+	static var braceletCare:Array<Float>;
+	static var meterRows:Array<String>;
 	static var orbRows:Array<String>;
 	/** Your Ark Grid's total level per astrogem option, from the profile's Ark Grid tab; null until it was read. */
 	static var gridLevels:Dynamic;
@@ -214,8 +217,6 @@ class CombatPower {
 			return null;
 		if (table() == null || gear == null || role < 0)
 			return {text: "Combat Power: open your Character Profile once to compare", color: GREY};
-		if (role == 1)
-			return {text: "Combat Power: gear isn't priced for support yet", color: GREY};
 		var label:Dynamic = window.itemName_lb;
 		var shown:String = label == null ? "" : (label.textField != null ? label.textField.text : label.text);
 		var name = Text.trim(Text.stripTags(shown));
@@ -283,8 +284,20 @@ class CombatPower {
 	/** CharInfoEquipAbilityPage.combatType: 0 DPS, 1 support, 2 while the figure loads. */
 	public static function onCombatType(self:Dynamic, args:Array<Dynamic>, result:Dynamic):Void {
 		var type:Int = args[0];
-		if (type < 2 && mine(self))
-			role = type;
+		if ((type != 0 && type != 1) || !mine(self) || type == role)
+			return;
+		// Gear effects are parsed for one role. Never price the previous build as the new role.
+		if (role >= 0) {
+			gear = null;
+			equipped = null;
+			engravings = [];
+			gridLevels = null;
+			gridCores = null;
+			power = maxHp = profileAttack = -1;
+			otherCombat = otherLeap = otherEnlightenment = -1;
+			mainStat = "";
+		}
+		role = type;
 	}
 
 	static function onPowerText(event:Dynamic):Void {
@@ -309,6 +322,17 @@ class CombatPower {
 		var shown = number(Text.stripTags(pendingText));
 		if (shown <= 0)
 			return;
+		// UpdateText can precede the first combatType setter. Do not cache a support's
+		// equipment as damage gear while waiting for the role to become available.
+		if (role < 0) {
+			var page:Dynamic = label.parent;
+			if (!label.visible || page == null || page.combatBgMc == null)
+				return;
+			var frame:Int = page.combatBgMc.currentFrame;
+			if (frame != 1 && frame != 2)
+				return;
+			role = frame - 1;
+		}
 		var window:Dynamic = GameUi.ancestor(label, "ark.ui.charInfo.CharInfoWndContent");
 		var items = readGear(window);
 		var gems = readEquipped();
@@ -383,8 +407,6 @@ class CombatPower {
 			return unpriced("Arkive couldn't read the game's table", false);
 		if (gear == null || role < 0)
 			return unpriced("open your Character Profile once to compare", false);
-		if (role == 1)
-			return unpriced("gear isn't priced for support yet", false);
 		// An item you wear in either slot of a pair (earrings, rings) is yours, not one to compare with the other.
 		var itemText:String = item.text;
 		for (owned in gear) {
@@ -438,8 +460,6 @@ class CombatPower {
 			return unpriced("Arkive couldn't read the game's table", true);
 		if (gear == null || role < 0)
 			return unpriced("open your Character Profile once to compare", true);
-		if (role == 1)
-			return unpriced("books aren't priced for support yet", true);
 		var name:String = book.engraving;
 		var mine:Dynamic = null;
 		for (engraving in engravings)
@@ -460,7 +480,12 @@ class CombatPower {
 		var before = engravingValue(name, now);
 		var after = engravingValue(name, now + 1);
 		var change = (1 + after / 10000) / (1 + before / 10000) - 1;
-		return {change: change, note: null, book: true, rough: false, against: "for the next 5 books"};
+		if (role == 1) {
+			var careBefore = engravingValueFor(name, now, DEFENCE);
+			var careAfter = engravingValueFor(name, now + 1, DEFENCE);
+			change = PowerModel.weighted(buffShare(), 1 + change, (10000 + careAfter) / (10000 + careBefore)) - 1;
+		}
+		return {change: change, note: null, book: true, rough: role == 1, against: "for the next 5 books"};
 	}
 
 	/** "Combat Power +12.34 (+0.53%)" in green or red; "~" in front when it rests on summed main stat and weapon power. */
@@ -509,6 +534,7 @@ class CombatPower {
 		var basic:Array<String> = [];
 		var refine:Array<Float> = [];
 		var effects:Array<Float> = [];
+		var care:Array<Float> = [];
 		var weaponPct:Float = 0;
 		var basicPct:Float = 0;
 		var combat:Float = 0;
@@ -563,6 +589,11 @@ class CombatPower {
 					for (line in body) {
 						if (StringTools.startsWith(line, "Weapon Power +") && line.indexOf("%") >= 0)
 							weaponPct += number(line.substr(14));
+						if (role == 1) {
+							var defence = supportOption(line, false, true);
+							if (defence != 0)
+								care.push(defence);
+						}
 						var factor = refinement(line);
 						if (factor != 0)
 							refine.push(factor);
@@ -582,6 +613,11 @@ class CombatPower {
 						if (points > 0) {
 							combat += points;
 							continue;
+						}
+						if (role == 1) {
+							var defence = braceletEffect(line, true);
+							if (defence != 0)
+								care.push(defence);
 						}
 						var factor = braceletEffect(line);
 						if (factor != 0)
@@ -635,12 +671,14 @@ class CombatPower {
 		if ((slot == "stone" && engraved.length == 0) || (slot == "bracelet" && !braceletPart) || (slot == "orb" && paradise <= 0))
 			slot = "";
 		return {slot: slot, name: name, text: name + "|" + parts.join("|"), stats: stats, weapon: weapon, weaponPct: weaponPct,
-			flat: flat, basicPct: basicPct, quality: slot == "weapon" ? quality : -1, refine: refine, effects: effects,
+			flat: flat, basicPct: basicPct, quality: slot == "weapon" ? quality : -1, refine: refine, effects: effects, care: care,
 			combat: combat, enlightenment: enlightenment, leap: leap, stone: stone, paradise: paradise};
 	}
 
 	/** A refinement line's Combat Power factor (0.02 for +2.00%), or 0 when the tweak doesn't price that line. */
 	static function refinement(line:String):Float {
+		if (role == 1)
+			return supportOption(line, false, false);
 		for (i in 0...REFINE_LABELS.length) {
 			var label = REFINE_LABELS[i] + " +";
 			if (!StringTools.startsWith(line, label))
@@ -660,21 +698,40 @@ class CombatPower {
 		return 0;
 	}
 
+	static function supportOption(line:String, bracelet:Bool, care:Bool):Float {
+		if (!bracelet && !care && line.indexOf("Meter Gain") >= 0) {
+			if (meterRows == null)
+				meterRows = tableOption("meter");
+			var start = plain(line) + "|";
+			if (meterRows != null)
+				for (row in meterRows)
+					if (StringTools.startsWith(row, start))
+						return number(row.substr(start.length)) / 10000;
+		}
+		var plus = line.indexOf("+");
+		if (plus < 1 || !StringTools.endsWith(line, "%"))
+			return 0;
+		var amount = number(line.substr(plus));
+		return amount <= 0 ? 0 : PowerModel.supportLine(table(), Text.trim(line.substring(0, plus)), amount, bracelet, care);
+	}
+
 	/** Crit, Specialization or Swiftness points on a line ("Swiftness +102"), or 0. */
 	static function combatStat(line:String):Float {
 		for (label in COMBAT_LABELS) {
 			var start = label + " +";
-			if (StringTools.startsWith(line, start) && line.indexOf("%") < 0)
+			if (PowerModel.counts(role, label) && StringTools.startsWith(line, start) && line.indexOf("%") < 0)
 				return number(line.substr(start.length));
 		}
 		return 0;
 	}
 
 	/** A bracelet line's factor: an effect from the game's bracelet table, else a stat line (type 19); 0 when unpriced. */
-	static function braceletEffect(line:String):Float {
+	static function braceletEffect(line:String, care:Bool = false):Float {
 		if (braceletTexts == null) {
 			braceletTexts = [];
 			braceletValues = [];
+			braceletBuff = [];
+			braceletCare = [];
 			var listed:Array<Dynamic> = tableOption("bracelet");
 			if (listed != null)
 				for (entry in listed) {
@@ -683,12 +740,16 @@ class CombatPower {
 						continue;
 					braceletTexts.push(fields[0]);
 					braceletValues.push(number(fields[1]));
+					braceletBuff.push(number(fields[2]));
+					braceletCare.push(fields.length > 3 ? number(fields[3]) : 0);
 				}
 		}
 		var shown = plain(line);
 		var at = braceletTexts.indexOf(shown);
 		if (at >= 0)
-			return braceletValues[at] / 10000;
+			return (role != 1 ? braceletValues[at] : care ? braceletCare[at] : braceletBuff[at]) / 10000;
+		if (role == 1)
+			return supportOption(line, true, care);
 		for (i in 0...BRACELET_LABELS.length) {
 			var label = BRACELET_LABELS[i] + " +";
 			if (!StringTools.startsWith(line, label) || line.indexOf("%") < 0)
@@ -709,7 +770,7 @@ class CombatPower {
 			return 0;
 		var at = 0;
 		while (at + 4 < found.length) {
-			if (found[at] == 1 && found[at + 1] == type && found[at + 2] == 1 && found[at + 3] == stat)
+			if (found[at] == (role == 1 ? 2 : 1) && found[at + 1] == type && found[at + 2] == 1 && found[at + 3] == stat)
 				return found[at + 4];
 			at += 5;
 		}
@@ -856,7 +917,7 @@ class CombatPower {
 				continue;
 			var title = Text.trim(Text.stripTags(row.titleStr));
 			var shown:String = untyped __global__["String"](row.valueStr);
-			if (COMBAT_LABELS.indexOf(title) >= 0) {
+			if (PowerModel.counts(role, title)) {
 				var points = number(Text.stripTags(shown));
 				if (points >= 0) {
 					sum += points;
@@ -864,7 +925,7 @@ class CombatPower {
 				}
 			}
 		}
-		return seen == COMBAT_LABELS.length ? sum : -1;
+		return seen == (role == 1 ? 2 : COMBAT_LABELS.length) ? sum : -1;
 	}
 
 	static function combatList(window:Dynamic):Dynamic {
@@ -880,6 +941,32 @@ class CombatPower {
 		stone's levels, and each gem.
 	**/
 	static function value(items:Array<Dynamic>, gems:Array<Dynamic>):Float {
+		if (role != 1)
+			return attackValue(items, gems);
+		// Normalize both components to the SAME equipped baseline. This also works when
+		// the bracelet judge compares two hypothetical builds, neither currently worn.
+		if (items == gear && gems == equipped)
+			return 1;
+		var mine = equipped == null ? [] : equipped;
+		return PowerModel.weighted(buffShare(), attackValue(items, gems) / attackValue(gear, mine),
+			careValue(items) / careValue(gear));
+	}
+
+	static function careValue(items:Array<Dynamic>):Float {
+		var result = engravingFactor(items[STONE_SLOT], true);
+		for (item in items) {
+			if (item == null)
+				continue;
+			var care:Array<Float> = item.care;
+			if (care != null)
+				for (factor in care)
+					result *= 1 + factor;
+			result *= 1 + orbFactor(item);
+		}
+		return result;
+	}
+
+	static function attackValue(items:Array<Dynamic>, gems:Array<Dynamic>):Float {
 		var enlightenment:Float = otherEnlightenment < 0 ? 0 : otherEnlightenment;
 		var leap:Float = otherLeap < 0 ? 0 : otherLeap;
 		var combat:Float = otherCombat < 0 ? 0 : otherCombat;
@@ -902,7 +989,8 @@ class CombatPower {
 			var effects:Array<Float> = item.effects;
 			for (factor in effects)
 				factors *= 1 + factor;
-			factors *= 1 + orbFactor(item);
+			if (role == 0)
+				factors *= 1 + orbFactor(item);
 		}
 		factors *= 1 + enlightenment * perPoint(ENLIGHTENMENT);
 		factors *= 1 + leap * perPoint(LEAP);
@@ -1009,20 +1097,14 @@ class CombatPower {
 	/**
 		A support's Combat Power is Buff Power plus Shield & Heal Power, not one product, so what multiplies Buff Power
 		moves only its share. Shield & Heal Power is Max HP times the table's base health (0.0012) times its own factors:
-		your defence engravings with the stone's levels and your cores' defence values (accessory heal and shield lines
-		aren't read, a few percent of it).
+		defence engravings, bracelet, orb, party recovery and shield options, and the cores' defence values.
 	**/
 	static function buffShare():Float {
 		if (power <= 0 || maxHp <= 0)
 			return BUFF_SHARE;
 		var shield = maxHp * baseHealth() / 10000;
-		var stone:Dynamic = gear == null ? null : gear[STONE_SLOT];
-		for (engraving in engravings) {
-			var name:String = engraving.name;
-			var grade:Int = engraving.grade;
-			var level:Int = engraving.level;
-			shield *= 1 + engravingValueFor(name, 20 * stoneLevel(stone, name) + index(grade, level), DEFENCE) / 10000;
-		}
+		if (gear != null)
+			shield *= careValue(gear);
 		if (gridCores != null)
 			for (core in gridCores) {
 				var name:String = core.name;
@@ -1062,16 +1144,16 @@ class CombatPower {
 	}
 
 	/** Your engravings' factors with this stone's levels, and the stone's Atk. Power Reduction. */
-	static function engravingFactor(stone:Dynamic):Float {
+	static function engravingFactor(stone:Dynamic, defence:Bool = false):Float {
 		var factor:Float = 1;
 		for (engraving in engravings) {
 			var name:String = engraving.name;
 			var grade:Int = engraving.grade;
 			var level:Int = engraving.level;
-			factor *= 1 + engravingValue(name, 20 * stoneLevel(stone, name) + index(grade, level)) / 10000;
+			factor *= 1 + engravingValueFor(name, 20 * stoneLevel(stone, name) + index(grade, level), defence ? DEFENCE : (role == 1 ? "2" : "1")) / 10000;
 		}
 		var penalty = stoneLevel(stone, PENALTY);
-		if (penalty > 0)
+		if (!defence && penalty > 0)
 			factor *= 1 + engravingValue(PENALTY, penalty) / 10000;
 		return factor;
 	}
@@ -1117,11 +1199,11 @@ class CombatPower {
 	/**
 		A paradise orb's factor for a DPS character: type 33's B plus C per hundred million paradise power, uncapped
 		(lostark.bible's breakdown, which loa-sim reproduces). A support's orb (type 34) counts towards Shield & Heal
-		Power, which gear lines don't price, so 0 for supports and for other items.
+		Power only.
 	**/
 	static function orbFactor(item:Dynamic):Float {
 		var slot:String = item.slot;
-		if (slot != "orb" || role == 1)
+		if (slot != "orb")
 			return 0;
 		if (orbRows == null) {
 			orbRows = [];
@@ -1131,7 +1213,7 @@ class CombatPower {
 					orbRows.push(entry);
 		}
 		var name:String = item.name;
-		var start:String = name + "|1|";
+		var start:String = name + (role == 1 ? "|2|" : "|1|");
 		for (entry in orbRows) {
 			if (!StringTools.startsWith(entry, start))
 				continue;
@@ -1151,7 +1233,7 @@ class CombatPower {
 			return 0;
 		var at = 0;
 		while (at + 4 < found.length) {
-			if (found[at] == 1 && found[at + 1] == QUALITY && found[at + 2] == quality)
+			if (found[at] == (role == 1 ? 2 : 1) && found[at + 1] == QUALITY && found[at + 2] == quality)
 				return found[at + 3] / 10000;
 			at += 5;
 		}
@@ -1165,7 +1247,7 @@ class CombatPower {
 			return 0;
 		var at = 0;
 		while (at + 4 < found.length) {
-			if (found[at] == 1 && found[at + 1] == type)
+			if (found[at] == (role == 1 ? 2 : 1) && found[at + 1] == type)
 				return found[at + 2] / 10000;
 			at += 5;
 		}
@@ -1179,7 +1261,7 @@ class CombatPower {
 			return 0;
 		var at = 0;
 		while (at + 4 < found.length) {
-			if (found[at] == 1 && found[at + 1] == COMBAT_STAT)
+			if (found[at] == (role == 1 ? 2 : 1) && found[at + 1] == COMBAT_STAT)
 				return found[at + 3] / 10000;
 			at += 5;
 		}

@@ -25,6 +25,9 @@ jobs:
       - name: Build native Crunch bridge
         shell: pwsh
         run: ./tools/Build-CrunchNative.ps1 -PlatformToolset v143
+      - name: Build native animation tools
+        shell: pwsh
+        run: ./tools/animations/Build-AnimationTools.ps1
       - name: Restore, build, and run smoke tests
         shell: pwsh
         run: ./eng/Verify-Arkive.ps1 -Configuration Release -RequireExternalCrunch

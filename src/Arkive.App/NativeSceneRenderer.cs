@@ -482,6 +482,7 @@ public sealed partial class NativeParticleRenderer
             public float[]? PassConstants { get; set; }
             public uint? GlossSlot { get; init; }
             public Vector4[]? Hair { get; init; }
+            public bool EyeReflection { get; init; }
         }
         private T Keep<T>(T resource) where T : IDisposable
         {
@@ -598,6 +599,7 @@ public sealed partial class NativeParticleRenderer
                 slots, transparent, flag)
             {
                 GlossSlot = GlossSlot(info, slots.Keys),
+                EyeReflection = !LegacyMaterials && HasEyeReflection(info),
                 Hair = directional == null ? HairLighting(info) : null,
                 Directional = directional,
                 // An opaque pixel program without coverage or depth changes cannot affect a shadow map.
@@ -1026,7 +1028,7 @@ public sealed partial class NativeParticleRenderer
                 bool depthOnly = pass == SurfacePass.Shadow && material.DepthOnlyShadow;
                 if (lighting || depthOnly || pass == SurfacePass.Coverage) context.OMSetBlendState(null);
                 else if (pass == SurfacePass.Emissive) context.OMSetBlendState(BlendFor(material.Info!.BlendMode));
-                else context.OMSetBlendState(material.Preview == null && material.Info?.GameShader is
+                else context.OMSetBlendState(material.Preview == null && !material.EyeReflection && material.Info?.GameShader is
                     { AlbedoOutput: 3, Unlit: false, EmitsSceneColour: false } ? _noEmission : null);
                 context.VSSetConstantBuffer(0, Buffer(pose.Transform, BindFlags.ConstantBuffer, 21));
                 var bones = pose.Bones.Length > 0 ? pose.Bones : Identity;
@@ -1081,9 +1083,16 @@ public sealed partial class NativeParticleRenderer
                 !info.RootMaterial.Contains("hair", StringComparison.OrdinalIgnoreCase) ||
                 !info.Scalars.TryGetValue("specular_power", out var power) ||
                 !info.Vectors.TryGetValue("rimlight_color", out var rim) || rim.Length < 3) return null;
+            float gain = info.Scalars.GetValueOrDefault("var_base_hairspecularintensity_ui", 1);
+            // Masked strands lack the directional hair pass. Use the dye parameters rather
+            // than a white highlight which makes the inner layer look like grey ribbons.
+            var dye = Vector3.One;
+            if (info.Vectors.GetValueOrDefault("var_base_haircolor_base_ui") is [var red, var green, var blue, ..])
+                dye = Vector3.SquareRoot(Vector3.Clamp(new(red, green, blue), Vector3.Zero, Vector3.One));
             return [new Vector4(rim[0], rim[1], rim[2], info.Scalars.GetValueOrDefault("rimlight_power", 2)),
-                new Vector4(power, info.Scalars.GetValueOrDefault("specular_intensity", 1),
-                    info.Scalars.GetValueOrDefault("subspecular_power", power), info.Scalars.GetValueOrDefault("subspecular_intensity"))];
+                new Vector4(power, gain * info.Scalars.GetValueOrDefault("specular_intensity", 1),
+                    info.Scalars.GetValueOrDefault("subspecular_power", power), gain * info.Scalars.GetValueOrDefault("subspecular_intensity")),
+                new Vector4(dye, 0)];
         }
 
         private void DrawGloss(Surface material, uint count, bool baking)
@@ -1110,7 +1119,7 @@ public sealed partial class NativeParticleRenderer
             {
                 // Reconstruct the two strand highlights separately from the engine's unavailable lighting buffers.
                 _hairShader ??= Keep(device.CreatePixelShader(NativeShaders.Compile(SceneShader + PreviewInput + """
-                    cbuffer Hair : register(b2) { float4 rim, spec; };
+                    cbuffer Hair : register(b2) { float4 rim, spec, dye; };
                     float4 Strands(Input i) : SV_Target {
                         float2 ndc = i.pos.xy * viewport.xy * float2(2,-2) + float2(-1,1);
                         float4 world = mul(float4(ndc,i.pos.z,1),inverseVP);
@@ -1123,7 +1132,7 @@ public sealed partial class NativeParticleRenderer
                         float2 lobes = pow(saturate(1-d*d),max(1,spec.xz)*.5);
                         float3 light = sunColour.rgb * saturate(dot(n,l)) * dot(lobes,spec.yw) * .12;
                         light += rim.rgb * pow(saturate(1-abs(dot(n,v))),max(.1,rim.a));
-                        return float4(viewport.w == 2 || eye.w > 1 ? 0 : light,0);
+                        return float4(viewport.w == 2 || eye.w > 1 ? 0 : light*dye.rgb,0);
                     }
                     """, "Strands", "ps_5_0")));
                 shader = _hairShader;
@@ -1149,6 +1158,20 @@ public sealed partial class NativeParticleRenderer
             context.DrawIndexed(count, 0, 0);
             context.OMSetDepthStencilState(baking ? _always : null);
             context.OMSetBlendState(null);
+        }
+
+        private static bool HasEyeReflection(ModelViewerMaterial info)
+        {
+            // Only this permutation mixes signed tangent-space reflection with unsigned
+            // eye UVs. Do not reinterpret arbitrary material registers on other shaders.
+            return info.RootMaterial.Equals("pc_eye_opa", StringComparison.OrdinalIgnoreCase) &&
+                info.TextureUrls.TryGetValue("texture_tdspecular", out var texture) &&
+                info.GameShader is { WritesSurface: true, Unlit: false, AlbedoOutput: 3 } plan &&
+                plan.Samplers.Values.Contains(texture) && plan.ConstantBuffers.TryGetValue("ark_cb0", out var c) &&
+                c.Length == 64 && c[12] == 0 && c[13] == 0 &&
+                info.Scalars.TryGetValue("tdspecular_size_x", out var x) && x == c[8] &&
+                info.Scalars.TryGetValue("tdspecular_size_y", out var y) && y == c[9] &&
+                info.Scalars.TryGetValue("tdspecular_uv_offset", out var mix) && mix == c[44];
         }
 
         private static uint? GlossSlot(ModelViewerMaterial info, IEnumerable<uint> textures)
@@ -1189,12 +1212,21 @@ public sealed partial class NativeParticleRenderer
                 // Masked two-sided hair multiplies its face sign by the engine's handedness before normalising.
                 var handedness = slot == 0 && material.Hair is not null && material.Info.Masked && material.Info.TwoSided &&
                     plan.FirstParameterRegister > 0 && cb.Length > 0 && cb[0] == 0;
-                if (slot == 0 && (handedness || material.PassFlag >= 0 || plan.RoughnessFloorSlot != null))
+                if (slot == 0 && (handedness || material.PassFlag >= 0 || material.EyeReflection || plan.RoughnessFloorSlot != null))
                 {
                     // The shadow, opaque and translucent passes share the same incoming pose.
                     var values = material.PassConstants ??= new float[cb.Length];
                     cb.CopyTo(values, 0);
                     if (handedness) values[0] = 1;
+                    if (material.EyeReflection)
+                    {
+                        // The viewer lacks the eye-specific reflection basis. Use
+                        // the shader's iris UV input and scale about its centre to
+                        // avoid stretching the catchlight across the pupil.
+                        values[44] = 0;
+                        values[12] = (1 - values[8]) * .5f;
+                        values[13] = (1 - values[9]) * .5f;
+                    }
                     if ((uint)material.PassFlag < values.Length) values[material.PassFlag] = translucent ? 0 : 1;
                     if (plan.RoughnessFloorSlot is int floor && (uint)floor < values.Length)
                         values[floor] = LegacyMaterials ? 1 : 0;

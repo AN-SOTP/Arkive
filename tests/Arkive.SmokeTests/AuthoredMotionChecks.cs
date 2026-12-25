@@ -10,7 +10,7 @@ namespace Arkive.SmokeTests;
 internal static class AuthoredMotionChecks
 {
     // Original analytical bow and double nod. Only the reference pose, hierarchy and target timing are inputs.
-    private static byte[] Bow(AnimationSkeleton rig, int frames, float rate)
+    internal static byte[] Bow(AnimationSkeleton rig, int frames, float rate)
     {
         using var glb = new GltfBuilder();
         var samplers = new JsonArray();

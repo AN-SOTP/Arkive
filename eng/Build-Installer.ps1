@@ -3,6 +3,7 @@ param(
     [string]$Version,
     [string]$IsccPath,
     [string]$ToolsDirectory,
+    [string]$Acl,
     [switch]$SkipVerification
 )
 
@@ -31,6 +32,8 @@ if (-not $IsccPath) { throw 'Install Inno Setup 6.7+ or 7, or specify -IsccPath.
 if (-not (Test-Path (Join-Path $root 'src\Arkive.Core\runtimes\win-x64\native\Arkive.Crunch.Native.dll'))) {
     & (Join-Path $root 'tools\Build-CrunchNative.ps1')
 }
+$animationTools = Join-Path $root 'tools/animations/Build-AnimationTools.ps1'
+if ($Acl) { & $animationTools -Acl $Acl } else { & $animationTools }
 if (-not $SkipVerification) { & (Join-Path $PSScriptRoot 'Verify-Arkive.ps1') -RequireExternalCrunch }
 $build = Join-Path $root ('dist\installer-build-' + [guid]::NewGuid().ToString('N'))
 $payload = Join-Path $build 'payload'
@@ -65,6 +68,10 @@ try {
     Copy-Item -LiteralPath (Join-Path $root 'COPYRIGHT.txt') -Destination $payload
     Copy-Item -LiteralPath (Join-Path $root 'README.md') -Destination $payload
     Copy-Item -LiteralPath (Join-Path $root 'installer\arkive-installation.json') -Destination $payload
+    foreach ($required in @('Arkive.MotionCodec.exe', 'Arkive.FbxSamples.exe', 'Arkive.MotionCodec.ACL-LICENSE.txt',
+        'Arkive.MotionCodec.RTM-LICENSE.txt', 'Arkive.FbxSamples.ufbx-LICENSE.txt')) {
+        if (-not (Test-Path (Join-Path $payload $required) -PathType Leaf)) { throw "Missing animation component: $required" }
+    }
     foreach ($required in @('BouncyCastle.Cryptography.dll', 'Microsoft.Data.Sqlite.dll',
         'SQLitePCLRaw.core.dll', 'SQLitePCLRaw.batteries_v2.dll', 'SQLitePCLRaw.provider.e_sqlite3.dll', 'e_sqlite3.dll')) {
         if (-not (Test-Path -LiteralPath (Join-Path $payload $required))) { throw "Database runtime missing from installer payload: $required" }

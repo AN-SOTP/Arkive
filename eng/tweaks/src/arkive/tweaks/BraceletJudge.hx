@@ -105,8 +105,8 @@ class BraceletJudge {
 			note(before, after, "No CP data");
 			return;
 		}
-		if (CombatPower.role == 1) {
-			note(before, after, "Support: no CP yet");
+		if (CombatPower.role < 0 || CombatPower.gear == null) {
+			note(before, after, "Open your profile");
 			return;
 		}
 		var old = price(current);
@@ -138,6 +138,7 @@ class BraceletJudge {
 	static function price(lines:Array<String>):Dynamic {
 		var parts:Array<Dynamic> = [];
 		var all:Array<Float> = [];
+		var care:Array<Float> = [];
 		var combat:Float = 0;
 		var main:Float = 0;
 		for (line in lines) {
@@ -146,20 +147,24 @@ class BraceletJudge {
 			var factors:Array<Float> = part.all;
 			for (factor in factors)
 				all.push(factor);
+			var defence:Array<Float> = part.care;
+			for (factor in defence)
+				care.push(factor);
 			var points:Float = part.combat;
 			var own:Float = part.main;
 			combat += points;
 			main += own;
 		}
-		return {lines: parts, total: {all: all, combat: combat, main: main}};
+		return {lines: parts, total: {all: all, care: care, combat: combat, main: main}};
 	}
 
 	static function partOf(line:String):Dynamic {
 		var text = Text.trim(Text.stripTags(line));
 		var factor = CombatPower.braceletEffect(text);
+		var defence = CombatPower.role == 1 ? CombatPower.braceletEffect(text, true) : 0;
 		var stat:Float = 0;
 		var own:Float = 0;
-		if (factor == 0) {
+		if (factor == 0 && defence == 0) {
 			// An effect the game wrote over several lines is in the table as one text; a stat is on a line of its own.
 			for (piece in CombatPower.splitLines(line)) {
 				var found = CombatPower.combatStat(piece);
@@ -168,14 +173,20 @@ class BraceletJudge {
 					stat += found;
 				else if (points > 0)
 					own += points;
-				else
+				else {
 					factor += CombatPower.braceletEffect(piece);
+					if (CombatPower.role == 1)
+						defence += CombatPower.braceletEffect(piece, true);
+				}
 			}
 		}
 		var factors:Array<Float> = [];
 		if (factor != 0)
 			factors.push(factor);
-		return {all: factors, combat: stat, main: own};
+		var care:Array<Float> = [];
+		if (defence != 0)
+			care.push(defence);
+		return {all: factors, care: care, combat: stat, main: own};
 	}
 
 	/**
@@ -219,6 +230,9 @@ class BraceletJudge {
 			if (Text.has(stats, mainKey()))
 				main = untyped stats[mainKey()];
 		}
+		var care:Array<Float> = worn == null ? [] : worn.care;
+		var leftCare = care.copy();
+		var oldCare:Array<Float> = old.care;
 		var oldEffects:Array<Float> = old.all;
 		var oldCombat:Float = old.combat;
 		var oldMain:Float = old.main;
@@ -234,9 +248,12 @@ class BraceletJudge {
 			}
 			left.splice(at, 1);
 		}
+		for (factor in oldCare)
+			if (!leftCare.remove(factor))
+				wearing = false;
 		if (wearing)
-			return {worn: worn, effects: left, combat: combat - oldCombat, main: main - oldMain};
-		return {worn: worn, effects: effects, combat: combat, main: main};
+			return {worn: worn, care: leftCare, effects: left, combat: combat - oldCombat, main: main - oldMain};
+		return {worn: worn, care: care, effects: effects, combat: combat, main: main};
 	}
 
 	/** CombatPower.value of your gear with the base bracelet plus these parts. */
@@ -244,6 +261,8 @@ class BraceletJudge {
 		var items = CombatPower.copyOf(CombatPower.gear);
 		var worn:Dynamic = base.worn;
 		var effects:Array<Float> = [];
+		var baseCare:Array<Float> = base.care;
+		var care = baseCare.copy();
 		var baseEffects:Array<Float> = base.effects;
 		for (factor in baseEffects)
 			effects.push(factor);
@@ -253,6 +272,9 @@ class BraceletJudge {
 			var factors:Array<Float> = part.all;
 			for (factor in factors)
 				effects.push(factor);
+			var defence:Array<Float> = part.care;
+			for (factor in defence)
+				care.push(factor);
 			var points:Float = part.combat;
 			var own:Float = part.main;
 			combat += points;
@@ -271,6 +293,7 @@ class BraceletJudge {
 			quality: -1,
 			refine: [],
 			effects: effects,
+			care: care,
 			combat: combat,
 			enlightenment: worn == null ? 0 : worn.enlightenment,
 			leap: worn == null ? 0 : worn.leap,

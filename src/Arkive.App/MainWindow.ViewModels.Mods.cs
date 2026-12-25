@@ -99,10 +99,20 @@ public partial class MainWindow : Window
             .Concat(Entry.Manifest.Looks is null ? [] : ["Item looks (data4.lpk)"]));
 
         public bool AuthoringPending { get; init; }
-        public bool NeedsGameUpdate { get; init; }
+        public IReadOnlyList<ModUpdateIssue> CheckedIssues { get; init; } = [];
+        private IEnumerable<ModUpdateIssue> Findings => CheckedIssues.Where(i => i.Affects(Status));
+        public bool NeedsGameUpdate => Enabled && Findings.Any(i => i.NeedsRebase);
+        public bool NeedsAttention => Enabled && (Status.PartiallyApplied || Status.FileMissing || Findings.Any());
+        public string StateDetails => string.Join("\n", new[] { State,
+                NeedsGameUpdate ? "Rebase required for changed assets." : null,
+                Status.PartiallyApplied ? $"{Status.InstalledCount:N0} of {Status.WinningCount:N0} active components installed. Missing: {Status.MissingComponents}" : null }
+            .Where(line => line != null).Concat(Findings.Select(i => $"{i.Component}: {i.Reason}").Distinct().Take(6)));
 
-        public string State => _pendingSetting is not null ? "Saving…" : NeedsGameUpdate ? "Needs game update" :
-            AuthoringPending || Status.ModifiedLocally ? "Unsaved edits" : Status.State;
+        public string State => _pendingSetting is not null ? "Saving…" : !Enabled || Status.FileMissing ? Status.State :
+            AuthoringPending || Status.ModifiedLocally ? "Unsaved edits" :
+            Status.PartiallyApplied ? "Partially applied" : NeedsGameUpdate ? "Needs game update" :
+            Status.TiedCount > 0 ? Status.State : Findings.Any(i => i.Blocked) ? "Needs review" :
+            Findings.Any() && !Status.InGame ? "Needs reapplying" : Status.State;
 
         public bool PartiallyOverriddenPending => Status.OverriddenCount > 0 && State == "Ready to apply";
 

@@ -1215,7 +1215,7 @@ public sealed class UnifiedPackageComposerService
             Report("Animation", "Replacing motion", edit.Asset.DisplayName);
             var inputHash = await HashFileAsync(currentPackagePath, cancellationToken).ConfigureAwait(false);
             var staged = await _meshStaging.BuildMotionAsync(currentPackagePath, inputHash, edit.Asset,
-                Path.Combine(root, $"animation-{motionAssets.Count + 1:00}"), cancellationToken).ConfigureAwait(false);
+                Path.Combine(root, $"animation-{motionAssets.Count + 1:00}"), cancellationToken, Path.GetDirectoryName(sourcePath)).ConfigureAwait(false);
             currentPackagePath = staged.OutputUpkPath;
             stages.Add(new UnifiedPackageCompositionStage(
                 stages.Count + 1, UnifiedPackageAssetKind.Animation, target.ObjectName, target.NativeExportIndex!.Value,

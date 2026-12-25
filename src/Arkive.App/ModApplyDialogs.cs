@@ -57,11 +57,11 @@ internal static class ModApplyDialogs
         return string.Join(" · ", parts);
     }
 
-    public static bool Review(Window owner, ArkiveModApplyPlan plan, OverlapComparison[] overlaps)
+    public static bool Review(Window owner, ArkiveModApplyPlan plan, OverlapComparison[] overlaps, bool repair = false)
     {
         if (!plan.CanApply || !plan.HasChanges) return false;
         var changes = plan.Packages.Where(p => p.Action != ArkiveModPackageAction.None).ToArray();
-        var dialog = new DialogWindow(owner, "Apply mod changes?", width: 674);
+        var dialog = new DialogWindow(owner, repair ? "Repair compatible changes?" : "Apply mod changes?", width: 674);
         dialog.Add(Text(Summary(changes), 17, bold: true));
         dialog.Rows(changes.Select(Change).ToArray());
         if (overlaps.Length != 0)
@@ -95,9 +95,9 @@ internal static class ModApplyDialogs
         }
         if (plan.Warnings.Count > 0) dialog.Note("Warning", "Review before applying", string.Join("\n", plan.Warnings));
         dialog.Note("Warning", "Before applying", "Close Lost Ark, its launcher and Easy Anti-Cheat.");
-        dialog.Hint("Arkive verifies package installs together. Tables and item looks are separate steps. If one step fails, earlier changes may remain in the game.");
+        dialog.Hint("Arkive verifies package installs together. Each archive is a separate step. If one step fails, earlier changes may remain in the game.");
         dialog.Links.Children.Add(dialog.Link("Plan details", "file", () => ShowDetails(dialog, changes)));
-        return dialog.Confirm("Apply changes", "arrow");
+        return dialog.Confirm(repair ? "Repair all" : "Apply changes", "arrow");
     }
 
     private static T Right<T>(T element) where T : FrameworkElement

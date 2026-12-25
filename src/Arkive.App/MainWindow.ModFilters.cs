@@ -33,6 +33,8 @@ public partial class MainWindow
                 "In game" => !row.HasActiveAssets,
                 "Missing file" => !row.Status.FileMissing,
                 "Needs game update" => !row.NeedsGameUpdate,
+                "Partially applied" => !row.Status.PartiallyApplied,
+                "Needs attention" => !row.NeedsAttention,
                 _ => false
             }) return false;
         return ModSearchText.Length == 0 || query.Matches(manifest.Name, manifest.Author, row.Group?.Pack?.Name,
@@ -62,7 +64,7 @@ public partial class MainWindow
             menu.Items.Add(section);
         }
         Options("Contents", _modLibraryRows.SelectMany(r => ModContents(r.Entry.Manifest)), _modContent, v => _modContent = v);
-        Options("Status", ["In game", "Pending changes", "Missing file", "Needs game update"], _modStatus, v => _modStatus = v);
+        Options("Status", ["In game", "Pending changes", "Partially applied", "Needs attention", "Missing file", "Needs game update"], _modStatus, v => _modStatus = v);
         if (_modNames != null && ReferenceEquals(_modNameIndex, _gameMetadataIndex) &&
             _modLibraryRows.All(row => _modNames.ContainsKey(row.Entry.FileSha256)))
         {

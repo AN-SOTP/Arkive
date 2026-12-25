@@ -69,12 +69,15 @@ public sealed class GameDataResolution
                 if (installedValues.TryGetValue(cell.CellKey, out var value) && GameDataValues.Same(value, cell.Winner.Edit.Value)) inGame++;
             }
         }
-        return new ArkiveModGameDataStatus(winning, overridden, tied, winning > 0 && inGame == winning);
+        return new ArkiveModGameDataStatus(winning, overridden, tied, winning > 0 && inGame == winning) { Installed = inGame };
     }
 }
 
 /// <summary>How a mod's table changes stand: cells it wins, loses or ties, and whether every winning cell is in the game.</summary>
-public sealed record ArkiveModGameDataStatus(int Winning, int Overridden, int Tied, bool InGame);
+public sealed record ArkiveModGameDataStatus(int Winning, int Overridden, int Tied, bool InGame)
+{
+    public int Installed { get; init; } = InGame ? Winning : 0;
+}
 
 public enum GameDataEditState
 {

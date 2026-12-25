@@ -475,7 +475,9 @@ function focus() {
   camera.updateProjectionMatrix();
   const view = new THREE.Vector3(1, portrait ? 0 : 0.15, state.studioAngle === undefined ? 0.35 : 0).normalize();
   if (state.studioAngle) view.applyAxisAngle(new THREE.Vector3(0, 1, 0), state.studioAngle);
-  camera.position.copy(center).add(view.multiplyScalar(distance * 1.05));
+  // Leave room for weapon swings and forward motion in stitched actions.
+  if (state.fullAction) view.set(.55, .48, .9).normalize();
+  camera.position.copy(center).add(view.multiplyScalar(distance * (state.fullAction ? 2.1 : 1.05)));
   controls.target.copy(center);
   controls.update();
   // Boss attacks and arena geometry share the spawn origin. The rest-pose bounds may
@@ -1066,6 +1068,7 @@ async function load(message) {
   if (!preferences.restored) restorePreferences();
   state.modStill = !!message.modStill;
   state.savedMod = state.modStill || !!message.savedMod;
+  state.fullAction = !!message.fullAction;
   if (state.savedMod) $('umodelButton').hidden = true; // UModel would open the package, not this archive.
   if (message.modStill) {
     state.toggles.grid = false;
@@ -1513,7 +1516,7 @@ const identityMatrix = new THREE.Matrix4();
 function poseAt(time, playback = false) {
   if (!playback || motion?.clip !== animation.clip || motion?.root !== state.model) resetMotion();
   else motion?.solver.restore();
-  if (!window.arkiveSkills?.player.playing) state.poseRevision = (state.poseRevision ?? 0) + 1;
+  if (!window.arkiveSkills?.player.playing || animation.inspector) state.poseRevision = (state.poseRevision ?? 0) + 1;
   poseClip(animation.clip, time);
   if (playback && state.model && animation.clip && $('secondaryMotion').checked) {
     motion ??= { clip: animation.clip, root: state.model, solver: secondaryMotion(state.model, animation.clip) };
@@ -1521,12 +1524,13 @@ function poseAt(time, playback = false) {
   }
 }
 
-function poseClip(clip, time) {
+function poseClip(clip, time, historical = false) {
   if (!clip) return;
-  const position = animation.inspector && !animation.playing && animation.scrub != null
+  const inspecting = !historical && animation.inspector && clip === animation.clip;
+  const position = inspecting && !animation.playing && animation.scrub != null
     ? animation.scrub : (time * clip.rate) % Math.max(1, clip.frames - 1);
   const frame = Math.floor(position), next = Math.min(frame + 1, clip.frames - 1), blend = position - frame;
-  if (animation.inspector && animation.lastFrame !== frame) {
+  if (inspecting && animation.lastFrame !== frame) {
     animation.lastFrame = frame;
     $('motionFrame').value = frame;
     $('motionFrameLabel').textContent = `${frame + 1} / ${clip.frames}`;
@@ -1557,7 +1561,7 @@ function animationTick(now) {
   if (animation.clip && animation.playing) {
     const delta = animation.last ? Math.min(0.1, (now - animation.last) / 1000) : 0;
     animation.time += delta * animation.speed;
-    poseAt(animation.time, true);
+    if (!window.arkiveSkills?.player.data?.fullAction || !window.arkiveSkills.player.playing) poseAt(animation.time, true);
   }
   animation.last = now;
   requestAnimationFrame(animationTick);
@@ -1735,6 +1739,17 @@ const skillPreview = createSkillPreview({
   model: () => state.model,
   scene: () => state.scene,
   animation: {
+    actionTime() {
+      const clip = animation.clip;
+      if (!animation.inspector || !clip) return null;
+      return animation.scrub != null && !animation.playing ? animation.scrub / clip.rate :
+        animation.time % ((clip.frames - 1) / clip.rate);
+    },
+    actionPose(time, final) {
+      if (!animation.clip) return;
+      if (final) poseAt(time, animation.playing);
+      else poseClip(animation.clip, time, true);
+    },
     load: loadSkillClip,
     loadPart: loadPartClip,
     posePart: poseClip,

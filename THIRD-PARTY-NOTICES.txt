@@ -1,5 +1,14 @@
 Arkive dependency and application-artwork notices
 
+Native animation tools
+Arkive.MotionCodec.exe uses Animation Compression Library v1.3.5 and its
+RTM submodule. See Arkive.MotionCodec.ACL-LICENSE.txt and
+Arkive.MotionCodec.RTM-LICENSE.txt in the installation directory.
+Sources: https://github.com/nfrechette/acl and https://github.com/nfrechette/rtm
+Arkive.FbxSamples.exe uses ufbx (MIT option). See
+Arkive.FbxSamples.ufbx-LICENSE.txt in the installation directory.
+Source: https://github.com/ufbx/ufbx
+
 Database builder
 Archive layout/key-derivation research: spiritovod and Brouznouf, credited
 in lpk_extract_v5.bms. The installed builder is implemented in C# and does

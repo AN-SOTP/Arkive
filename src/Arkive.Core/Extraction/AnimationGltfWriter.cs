@@ -176,7 +176,7 @@ public static class AnimationGltfWriter
         return rest;
     }
 
-    private static void AddSkeleton(GltfBuilder builder, AnimationSkeleton skeleton, (Vector3 Position, Quaternion Rotation)[] rest,
+    internal static void AddSkeleton(GltfBuilder builder, AnimationSkeleton skeleton, (Vector3 Position, Quaternion Rotation)[] rest,
         AnimationGltfSettings settings)
     {
         builder.AssetExtras["about"] = "Animations of a game animation set on its skeleton. The keys were written by the external tool as an ActorX .psa file and converted by Arkive; the skeleton is the tool's .psk of the mesh named here.";

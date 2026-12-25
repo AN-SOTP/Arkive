@@ -396,7 +396,7 @@ static int Run(string[] arguments)
                 arguments.Contains("--warnings", StringComparer.OrdinalIgnoreCase), arguments.Contains("--difficulties", StringComparer.OrdinalIgnoreCase)),
             "arkive-apply" => ArkiveApply(
                 target, arguments.Contains("--confirm", StringComparer.OrdinalIgnoreCase), json),
-            "arkive-update" => ArkiveUpdate(target, ReadTextOption(arguments, "--mod"), json),
+            "arkive-update" => ArkiveUpdate(target, ReadTextOption(arguments, "--mod"), ReadTextOption(arguments, "--package"), json),
             "arkive-release" => ReleaseCommand.Run(target, CreateModEnvironment(target).Context,
                 ReadTextOption(arguments, "--mod"), ResolveModReference,
                 arguments.Contains("--dry-run", StringComparer.OrdinalIgnoreCase), json),
@@ -3174,6 +3174,8 @@ static int ArkiveList(string projectRoot, bool json, string? dumpPath)
     }
     var statuses = ArkiveModApplyService.DescribeAsync(
         environment.Context.Library, scan.Library, snapshot, active,
+        installedGameData: environment.Context.GameDataFor(scan.Library)?.Archive.Current(),
+        installedLooks: environment.Context.LooksFor(scan.Library)?.Archive.Current(),
         warningsInstalled: environment.Context.WarningsFor(scan.Library)?.Installed() == true).GetAwaiter().GetResult();
     if (json)
     {
@@ -3181,6 +3183,7 @@ static int ArkiveList(string projectRoot, bool json, string? dumpPath)
         {
             status.Mod.ModId, status.Mod.Manifest.Name, status.Mod.Manifest.Version, status.Mod.Enabled,
             status.Mod.Priority, status.Mod.FileName, status.State, status.ConflictSummary, status.ModifiedLocally,
+            status.InstalledCount, status.WinningCount, status.PartiallyApplied, status.MissingComponents,
             Assets = status.Assets.Select(asset => new
             {
                 asset.Asset.Kind, asset.Asset.Target.PackageAlias, asset.Asset.Target.ObjectName,
@@ -3197,6 +3200,7 @@ static int ArkiveList(string projectRoot, bool json, string? dumpPath)
         Console.WriteLine(
             $"  [{(status.Mod.Enabled ? 'x' : ' ')}] {status.Mod.Priority,6:N0}  {status.Mod.Manifest.Name} " +
             $"{status.Mod.Manifest.Version} — {status.State}; conflicts: {status.ConflictSummary}" +
+            (status.PartiallyApplied ? $"; {status.InstalledCount}/{status.WinningCount} installed; missing: {status.MissingComponents}" : "") +
             (status.ModifiedLocally ? "; unsaved local changes" : string.Empty) +
             $" ({status.Mod.ModId[..8]}, {status.Mod.FileName})");
     if (statuses.Count == 0) Console.WriteLine("  No mods. Use arkive-import or arkive-migrate.");
@@ -3495,11 +3499,11 @@ static int ArkiveApply(string projectRoot, bool confirmed, bool json)
     return result.Succeeded ? 0 : 1;
 }
 
-static int ArkiveUpdate(string projectRoot, string? modReference, bool json)
+static int ArkiveUpdate(string projectRoot, string? modReference, string? package, bool json)
 {
     var environment = CreateModEnvironment(projectRoot);
     var mod = ResolveModReference(environment.Context.Library.LoadAsync().GetAwaiter().GetResult(), modReference);
-    var outcomes = environment.Apply.UpdateModForCurrentClientAsync(mod.ModId).GetAwaiter().GetResult();
+    var outcomes = environment.Apply.UpdateModForCurrentClientAsync(mod.ModId, null, onlyPackage: package).GetAwaiter().GetResult();
     if (json) WriteJson(outcomes);
     else
     {
@@ -4856,7 +4860,7 @@ static void PrintUsage()
     Console.WriteLine("  arkive working-files-cleanup <Arkive-project-root> [--dry-run] [--report FILE] [--min-age-hours N] [--json]");
     Console.WriteLine("  arkive arkive-release <Arkive-project-root> --mod ID|NAME [--dry-run] [--json]   (delete a disabled mod's working files)");
     Console.WriteLine("  arkive arkive-apply <Arkive-project-root> --confirm [--json]");
-    Console.WriteLine("  arkive arkive-update <Arkive-project-root> --mod ID|NAME [--json]");
+    Console.WriteLine("  arkive arkive-update <Arkive-project-root> --mod ID|NAME [--package NAME.upk] [--json]");
     Console.WriteLine("  arkive client-update-check-all <Arkive-project-root> [--out DIR] [--state-root DIR] [--json]");
     Console.WriteLine("  arkive catalog <package.upk> [--filter TEXT] [--json]");
     Console.WriteLine("  arkive interface-names <PACKAGES_DIR> --metadata arkive-asset-metadata.json [--filter TEXT] [--json]");

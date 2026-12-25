@@ -19,6 +19,8 @@ public sealed record SkillPreviewClass(string File, string Name, IReadOnlyList<S
 
 public sealed record SkillPreviewSkill(int Id, string Name, IReadOnlyList<string> Branches);
 
+public sealed record FullActionLook(MotionAction Action, MotionPath Path, ClassLook Look, IReadOnlyList<ModelViewerSceneResult> Body);
+
 /// <summary>A prepared skill: the scene to show it on (the character with its weapon and any missing outfit half;
 /// null to keep the shown scene) and the playback message for the page.</summary>
 public sealed record SkillPlayback(string? SceneJson, object Message)
@@ -221,7 +223,7 @@ public sealed partial class SkillPreviewService(
     /// at its move); without it, each plays up to its move.</param>
     public async Task<SkillPlayback> PrepareAsync(ModelViewerRequest request, string classFile, int skillId, int branchIndex,
         ModelViewerEdits? edits, Action<string, double?> progress, CancellationToken cancellationToken, IReadOnlyList<int>? stagePath = null,
-        IReadOnlyList<float>? stageSeconds = null, string? modelLook = null, RelatedAction? overlay = null)
+        IReadOnlyList<float>? stageSeconds = null, string? modelLook = null, RelatedAction? overlay = null, FullActionLook? fullAction = null)
     {
         var watch = System.Diagnostics.Stopwatch.StartNew();
         var timings = new List<string>();
@@ -229,14 +231,15 @@ public sealed partial class SkillPreviewService(
         progress("Reading the skill…", 0.02);
         // A boss attack shown along a path needs its boss's action file alone: the whole catalogue is read only when
         // a skill list has already asked for it.
-        var catalog = (stagePath is not null && _catalog is not { IsCompletedSuccessfully: true }
+        var catalog = fullAction != null ? null : (stagePath is not null && _catalog is not { IsCompletedSuccessfully: true }
                           ? await FileCatalogAsync(classFile, cancellationToken)
                           : await CatalogAsync()) ?? throw new InvalidDataException("The game's skill data could not be read.");
-        var skill = catalog.Find(classFile, skillId) ?? throw new InvalidDataException("That skill is not in the game's data.");
-        var branches = SkillCatalog.Branches(skill.Action);
+        var skill = fullAction != null ? new SkillCatalogEntry(classFile, skillId, fullAction.Action.Title, 0, fullAction.Action.Data) :
+            catalog!.Find(classFile, skillId) ?? throw new InvalidDataException("That skill is not in the game's data.");
+        var branches = fullAction == null ? SkillCatalog.Branches(skill.Action) : [fullAction.Path.Playback(skill.Action)];
         var branch = branches[Math.Clamp(branchIndex, 0, branches.Count - 1)];
         var root = libraryRoot() ?? throw new InvalidOperationException("Choose the game's Packages folder first.");
-        var npc = !IsPlayer(request);
+        var npc = fullAction == null && !IsPlayer(request);
         // A boss attack plays the stages of the path it was shown with, each up to where it moves on, with its hits'
         // areas on the ground.
         var attack = npc && BossAttacks is not null ? await BossAttacks(classFile, skillId, cancellationToken) : null;
@@ -248,7 +251,7 @@ public sealed partial class SkillPreviewService(
             : attack?.Stages is { } all ? branch.Stages.Select(stage => all.ElementAtOrDefault(IndexOf(skill.Action.Stages, stage))).ToArray()
             : null;
         var look = npc ? await NpcLookAsync(root, request, cancellationToken, modelLook ?? $"EFDLChar_{classFile}.{classFile}")
-            : await LookAsync(root, classFile, cancellationToken);
+            : fullAction?.Look ?? await LookAsync(root, classFile, cancellationToken);
         if (npc && branch.Stages.Count > 0)
         {
             var stages = branch.Stages.ToArray();
@@ -261,14 +264,14 @@ public sealed partial class SkillPreviewService(
         progress("Preparing the character and its parts…", 0.04);
         var summons = path is { Length: > 0 } && bossStages != null
             ? await PrepareSummonsAsync(root, bossStages, Duration, overlay, cancellationToken) : [];
-        var (sceneJson, weapons, bones) = await PrepareLookAsync(request, root, classFile, look, edits, summons, cancellationToken);
+        var (sceneJson, weapons, bones) = await PrepareLookAsync(request, root, classFile, look, edits, summons, cancellationToken, fullAction?.Body);
         Mark("model");
 
         progress("Preparing the skill's animations…", 0.08);
         var animNames = branch.Stages.SelectMany(stage => stage.Notifies)
             .Where(notify => notify.Kind == "Anim" && notify.Asset is not null).Select(notify => notify.Asset!).ToArray();
-        var equipment = npc && look?.Weapons.Count > 1 ? catalog.EquipmentStates(classFile) : null;
-        var stances = (npc && look?.Weapons.Count > 0 ? catalog.Stances(classFile) : [])
+        var equipment = npc && look?.Weapons.Count > 1 ? catalog!.EquipmentStates(classFile) : null;
+        var stances = (npc && look?.Weapons.Count > 0 ? catalog!.Stances(classFile) : [])
             .Select(s => new
             {
                 anim = s.Notifies.FirstOrDefault(n => n.Kind == "Anim")?.Asset,
@@ -278,7 +281,7 @@ public sealed partial class SkillPreviewService(
         if (npc)
             sets = await NpcAnimationsAsync(request, look, classFile, bones,
                 [.. animNames, .. stances.Select(s => s.anim!)], cancellationToken);
-        else if (animNames.Length > 0)
+        else if (fullAction == null && animNames.Length > 0)
         {
             var animSet = await FindPlayerAnimSetAsync(root, animNames[0], look, cancellationToken) ??
                           throw new InvalidDataException($"The animation {animNames[0]} was not found in the indexed packages.");
@@ -410,6 +413,7 @@ public sealed partial class SkillPreviewService(
         return new SkillPlayback(sceneJson, new
         {
             type = "skill",
+            fullAction = fullAction != null,
             weapons,
             summons = summons.Select(s => new
             {
@@ -451,7 +455,7 @@ public sealed partial class SkillPreviewService(
                 duration = Duration(index),
                 missingSystems = path is { Length: > 0 } ? MissingSystems(stage.Notifies, bossStages?[index], Duration(index)) : null,
                 projectiles = launches[(bossStages?[index], Duration(index))].Where(fx => systems.ContainsKey(fx.system)),
-                timed = path is { Length: > 0 },
+                timed = fullAction != null || path is { Length: > 0 },
                 ground = bossStages?[index] is { } boss ? Ground(boss) : null,
                 rate = stage.Rate,
                 anim = stage.Notifies.FirstOrDefault(notify => notify.Kind == "Anim")?.Asset,
@@ -736,7 +740,7 @@ public sealed partial class SkillPreviewService(
 
     private async Task<(string? SceneJson, object[] Weapons, IReadOnlyList<ModelViewerBone> Bones)> PrepareLookAsync(
         ModelViewerRequest request, string root, string classFile, ClassLook? look, ModelViewerEdits? edits,
-        List<SummonInstance> summons, CancellationToken cancellationToken)
+        List<SummonInstance> summons, CancellationToken cancellationToken, IReadOnlyList<ModelViewerSceneResult>? body = null)
     {
         if (look is null && summons.Count == 0) return (null, [], []);
         look ??= new ClassLook(classFile, null, new Dictionary<string, LookMesh>(), []);
@@ -744,14 +748,14 @@ public sealed partial class SkillPreviewService(
         var partEdits = edits is null ? null : edits with { MeshGlbPath = null };
         var name = request.ObjectName.ToLowerInvariant();
         var halves = new List<LookMesh>();
-        if (IsPlayer(request))
+        if (body == null && IsPlayer(request))
         {
             if (name.Contains("upper", StringComparison.Ordinal) && look.Parts.TryGetValue("Lower", out var lower)) halves.Add(lower);
             if (name.Contains("lower", StringComparison.Ordinal) && look.Parts.TryGetValue("Upper", out var upper)) halves.Add(upper);
         }
         // A monster's extra parts (armour, a cape) share its skeleton and are drawn with it.
-        else halves.AddRange(look.Parts.Values.Where(part => !part.Object.Equals(request.ObjectName, StringComparison.OrdinalIgnoreCase)));
-        var pieces = new List<ModelViewerSceneResult> { await Task.Run(() => scenes.PrepareAsync(request, edits, null, cancellationToken), cancellationToken) };
+        else if (body == null) halves.AddRange(look.Parts.Values.Where(part => !part.Object.Equals(request.ObjectName, StringComparison.OrdinalIgnoreCase)));
+        var pieces = body?.ToList() ?? [await Task.Run(() => scenes.PrepareAsync(request, edits, null, cancellationToken), cancellationToken)];
         foreach (var half in halves)
             if (await FindMeshAsync(root, half, cancellationToken) is { } halfRequest)
                 pieces.Add(await Task.Run(() => scenes.PrepareAsync(halfRequest, partEdits, null, cancellationToken), cancellationToken));
@@ -779,12 +783,12 @@ public sealed partial class SkillPreviewService(
         {
             if (await FindMeshAsync(root, group.First().Mesh, cancellationToken) is not { } weaponRequest) continue;
             var scene = await Task.Run(() => scenes.PrepareAsync(weaponRequest, partEdits, null, cancellationToken), cancellationToken);
-            foreach (var weapon in player ? group.Take(1) : group.DistinctBy(weapon => weapon.BattleSocket, StringComparer.OrdinalIgnoreCase))
+            foreach (var weapon in player && body == null ? group.Take(1) : group.DistinctBy(weapon => weapon.BattleSocket, StringComparer.OrdinalIgnoreCase))
             {
                 // Once in the scene for each socket it goes in.
                 pieces.Add(scene);
                 object? own = null;
-                if (!player && weapon is { AnimSetPackage: { } setPackage, AnimSetName: { } setName })
+                if ((!player || body != null) && weapon is { AnimSetPackage: { } setPackage, AnimSetName: { } setName })
                 {
                     try
                     {

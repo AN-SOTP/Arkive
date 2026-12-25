@@ -51,6 +51,8 @@ public sealed record ArkiveModPackagePlan(
     public int? TargetEntryCount { get; init; }
 
     public string ContentFingerprint { get; init; } = string.Empty;
+    // A verified repair also binds the review to the current file, not only the intended edits.
+    internal string? VerifiedSource { get; init; }
 
     public string Describe => Action switch
     {
@@ -77,6 +79,10 @@ public sealed record ArkiveModApplyPlan(
     /// <summary>Enabled mods with an asset the game has changed since the mod was made: they need an update for this game version.</summary>
     public IReadOnlySet<string> ModsNeedingClientUpdate { get; init; } = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
+    public IReadOnlyList<ModRebaseTarget> RebaseTargets { get; init; } = [];
+    public IReadOnlySet<string> UnavailableMods { get; init; } = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+    public bool RebuildUnavailable { get; init; }
+
     public bool HasChanges => Packages.Any(package => package.Action is not ArkiveModPackageAction.None);
 
     public bool CanApply => BlockingProblems.Count == 0;
@@ -84,7 +90,7 @@ public sealed record ArkiveModApplyPlan(
     public string Fingerprint => string.Join("|", Packages
         .OrderBy(package => package.PhysicalPackageName, StringComparer.OrdinalIgnoreCase)
         .Select(package =>
-            $"{package.PhysicalPackageName.ToUpperInvariant()}:{package.Action}:{package.RestoreFirst}:{package.ContentFingerprint}:" +
+            $"{package.PhysicalPackageName.ToUpperInvariant()}:{package.Action}:{package.RestoreFirst}:{package.VerifiedSource}{package.ContentFingerprint}:" +
             string.Join(",", package.Contributors.Select(item => $"{item.ModId}/{item.ObjectName}".ToUpperInvariant())
                 .Order(StringComparer.Ordinal)) + ":" +
             string.Join(",", package.Setups.Select(item => item.Asset.AssetId.ToUpperInvariant()).Order(StringComparer.Ordinal))));
@@ -199,6 +205,29 @@ public sealed record ArkiveModStatus(
     private IEnumerable<ArkiveModAssetStatus> Winners =>
         Assets.Where(asset => asset.Outcome == ArkiveModAssetOutcome.Winning);
 
+    // Count only the winning components. A losing priority or a no-op is not a missing install.
+    public int InstalledCount => Winners.Count(asset => asset.Setup == ArkiveModSetupState.Ready && asset.InGame == true)
+        + (GameData?.Installed ?? 0) + (Looks?.Installed ?? 0) + (Mod.Enabled && WarningsInstalled ? 1 : 0);
+
+    public bool PartiallyApplied => Mod.Enabled && InstalledCount < WinningCount &&
+        (GameData?.Installed > 0 || Looks?.Installed > 0 || WarningsInstalled ||
+         Winners.Any(asset => asset.InGame == true && asset.Edit is { } edit && !ArkiveModApplyService.ChangesNothing(edit)));
+
+    public string MissingComponents
+    {
+        get
+        {
+            var missing = Winners.Where(a => a.Setup != ArkiveModSetupState.Ready || a.InGame != true)
+                .GroupBy(a => a.Asset.Kind).Select(g => $"{g.Count():N0} × {g.Key}").ToList();
+            if (GameData is { } data && data.Winning > data.Installed)
+                missing.Add($"game tables (data2.lpk): {data.Winning - data.Installed:N0}");
+            if (Mod.Manifest.NightmareWarnings != null && !WarningsInstalled) missing.Add("actions (data3.lpk)");
+            if (Looks is { } looks && looks.Winning > looks.Installed)
+                missing.Add($"item looks (data4.lpk): {looks.Winning - looks.Installed:N0}");
+            return string.Join(", ", missing);
+        }
+    }
+
     public bool InGame => !FileMissing && Mod.Enabled && TiedCount == 0 && WinningCount > 0 &&
                           Winners.All(asset => asset.Setup == ArkiveModSetupState.Ready && asset.InGame == true) &&
                           (GameData is not { Winning: > 0 } data || data.InGame) &&
@@ -211,7 +240,7 @@ public sealed record ArkiveModStatus(
     /// </summary>
     public bool StillInGame => Assets.Any(asset => asset.InGame == true && asset.Edit is { } edit &&
                                                    !ArkiveModApplyService.ChangesNothing(edit)) ||
-                               GameData?.InGame == true || Looks?.InGame == true || WarningsInstalled;
+                               GameData?.Installed > 0 || Looks?.Installed > 0 || WarningsInstalled;
 
     public string State
     {
@@ -223,6 +252,7 @@ public sealed record ArkiveModStatus(
             if (WinningCount == 0) return "Fully overridden";
             if (ModifiedLocally) return "Unsaved edits";
             if (OutsideChange && !InGame) return "Game file changed outside Arkive";
+            if (PartiallyApplied) return "Partially applied";
             if (Winners.Any(asset => asset.Setup != ArkiveModSetupState.Ready)) return "Ready to apply";
             return InGame ? OverriddenCount > 0 ? "Applied · partially overridden" : "Applied" : "Ready to apply";
         }
@@ -336,7 +366,7 @@ public sealed record ArkiveModApplyContext(
     }
 }
 
-public sealed class ArkiveModApplyService
+public sealed partial class ArkiveModApplyService
 {
     // Package rebuilds with textures that run at once in Apply. Crunch already uses every core, so a few at a time is
     // enough; each build holds a few copies of its package in memory.
@@ -477,6 +507,12 @@ public sealed class ArkiveModApplyService
         }
     }
 
+    public async Task<ArkiveModApplyPlan> CheckUpdateAsync(CancellationToken cancellationToken = default)
+    {
+        using var verification = ArkiveModEditSnapshot.VerifyFiles();
+        return await PlanAsync(null, null, cancellationToken, verify: true).ConfigureAwait(false);
+    }
+
     public Task<ArkiveModApplyPlan> PlanAsync(CancellationToken cancellationToken = default) =>
         PlanAsync(null, null, cancellationToken);
 
@@ -497,7 +533,7 @@ public sealed class ArkiveModApplyService
 
     private async Task<ArkiveModApplyPlan> PlanAsync(
         string? previewModId, ArkiveModEditSnapshot? knownSnapshot, CancellationToken cancellationToken,
-        IReadOnlyCollection<string>? alsoPackages = null)
+        IReadOnlyCollection<string>? alsoPackages = null, bool verify = false)
     {
         var library = await _context.Library.LoadAsync(cancellationToken).ConfigureAwait(false);
         if (previewModId is not null)
@@ -515,13 +551,31 @@ public sealed class ArkiveModApplyService
         var problems = new List<string>();
         var warnings = new List<string>();
         var needClientUpdate = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var targets = new List<ModRebaseTarget>();
+        var unavailable = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach (var tie in resolution.BlockingTies)
             problems.Add(
                 $"{tie.ObjectName} ({tie.PackageAlias}) is replaced by {string.Join(" and ", tie.Tied.Select(item => item.ModName))} " +
                 $"at the same priority {tie.Tied[0].Priority}. Give one of them a higher priority.");
-        foreach (var mod in library.Mods.Where(mod => mod.Enabled &&
-                     !File.Exists(_context.Library.GetModFilePath(mod))))
-            problems.Add($"{mod.Manifest.Name} is enabled but its .arkive file is missing from the mods folder.");
+        foreach (var mod in library.Mods.Where(mod => mod.Enabled))
+        {
+            var path = _context.Library.GetModFilePath(mod);
+            try
+            {
+                if (!File.Exists(path))
+                    problems.Add($"{mod.Manifest.Name} is enabled but its .arkive file is missing from the mods folder.");
+                else if (verify && !mod.FileSha256.Equals(
+                             await ArkiveModEditSnapshot.HashFileCachedAsync(path, cancellationToken).ConfigureAwait(false),
+                             StringComparison.OrdinalIgnoreCase))
+                    problems.Add($"{mod.Manifest.Name}: the .arkive file changed. Refresh the library before applying.");
+                else continue;
+            }
+            catch (Exception e) when (verify && IsOperational(e))
+            {
+                problems.Add($"{mod.Manifest.Name}: the .arkive file could not be verified. {e.Message}");
+            }
+            unavailable.Add(mod.ModId);
+        }
 
         var gameDirectory = library.GamePackagesDirectory;
         var physicalNames = library.Mods
@@ -576,214 +630,260 @@ public sealed class ArkiveModApplyService
                 continue;
             }
 
-            // Planning only reads which package is installed, so it reuses hashes of files whose length and write time
-            // are unchanged; the restores and installs Apply then runs inspect every file again with full hashes.
-            var active = project is null
-                ? null
-                : await _context.FindActiveDeploymentAsync(project, cancellationToken, reuseKnownHashes: true)
-                    .ConfigureAwait(false);
-            var cleanPath = active is null ? packagePath : active.Value.Inspection.BackupPath;
-            var cleanHash = active is null
-                ? await ArkiveModEditSnapshot.HashFileCachedAsync(packagePath, cancellationToken).ConfigureAwait(false)
-                : active.Value.Inspection.Bundle.RequiredSourcePackageSha256.ToUpperInvariant();
-
-            var packageProblems = new List<string>();
-            var setups = new List<ArkiveModPendingSetup>();
-            var desired = new HashSet<string>(StringComparer.Ordinal);
-            var contentKnown = true;
-            var unchanged = 0;
-            foreach (var (mod, asset) in winners)
+            try
             {
-                var binding = mod.BindingFor(asset.AssetId);
-                var local = binding is null ? null : snapshot.Find(binding.EditId);
-                if (binding is null || local is null)
+                // Routine previews reuse unchanged stamps. Explicit audits force a fresh read per file.
+                var active = project is null
+                    ? null
+                    : await _context.FindActiveDeploymentAsync(project, cancellationToken, reuseKnownHashes: true)
+                        .ConfigureAwait(false);
+                var cleanPath = active is null ? packagePath : active.Value.Inspection.BackupPath;
+                if (verify && active is { Inspection.BackupVerified: false })
+                    throw new InvalidDataException("Original backup missing or changed. Review before repairing.");
+                var cleanHash = active is null
+                    ? await ArkiveModEditSnapshot.HashFileCachedAsync(packagePath, cancellationToken).ConfigureAwait(false)
+                    : active.Value.Inspection.Bundle.RequiredSourcePackageSha256.ToUpperInvariant();
+
+                var packageProblems = new List<string>();
+                var setups = new List<ArkiveModPendingSetup>();
+                var desired = new HashSet<string>(StringComparer.Ordinal);
+                var contentKnown = true;
+                var unchanged = 0;
+                foreach (var (mod, asset) in winners)
                 {
-                    setups.Add(new ArkiveModPendingSetup(mod.ModId, mod.Manifest.Name, asset, binding,
-                        binding is null ? "Not set up on this computer yet." : "Its local working copy is missing."));
-                    continue;
-                }
-                if (await ArkiveModAuthoringService.IsModifiedAsync(local, binding, cancellationToken)
-                        .ConfigureAwait(false))
-                {
-                    packageProblems.Add($"{mod.Manifest.Name}: {asset.DisplayName} has unsaved edits. Save the mod before applying.");
-                    continue;
-                }
-                if (!ArkiveModEditSnapshot.SamePath(local.SourcePackagePath, packagePath))
-                {
-                    setups.Add(new ArkiveModPendingSetup(mod.ModId, mod.Manifest.Name, asset, binding,
-                        "The editing workspace used a clean backup; it will be prepared against the restored game package."));
-                    continue;
-                }
-                var localSource = await ArkiveModEditSnapshot.GetSourcePackageSha256Async(local, cancellationToken)
-                    .ConfigureAwait(false);
-                if (localSource is null || !localSource.Equals(cleanHash, StringComparison.OrdinalIgnoreCase))
-                {
+                    var binding = mod.BindingFor(asset.AssetId);
+                    var local = binding is null ? null : snapshot.Find(binding.EditId);
+                    if (binding is null || local is null)
+                    {
+                        setups.Add(new ArkiveModPendingSetup(mod.ModId, mod.Manifest.Name, asset, binding,
+                            binding is null ? "Not set up on this computer yet." : "Its local working copy is missing."));
+                        continue;
+                    }
                     if (await ArkiveModAuthoringService.IsModifiedAsync(local, binding, cancellationToken)
                             .ConfigureAwait(false))
                     {
-                        packageProblems.Add(
-                            $"{mod.Manifest.Name}: {asset.DisplayName} has local changes made for an older client. " +
-                            "Save them to the .arkive file first, then apply again.");
+                        packageProblems.Add($"{mod.Manifest.Name}: {asset.DisplayName} has unsaved edits. Save the mod before applying.");
                         continue;
                     }
-                    var check = await _materializer.CheckTargetAsync(asset, cleanPath, cleanHash, cancellationToken)
-                        .ConfigureAwait(false);
-                    if (check.State == ArkiveModTargetState.Exact)
-                        setups.Add(new ArkiveModPendingSetup(mod.ModId, mod.Manifest.Name, asset, binding,
-                            "The client was updated but this asset is unchanged; it will be set up again automatically."));
-                    else
+                    if (!ArkiveModEditSnapshot.SamePath(local.SourcePackagePath, packagePath))
                     {
-                        if (check.State == ArkiveModTargetState.Changed) needClientUpdate.Add(mod.ModId);
-                        packageProblems.Add(
-                            $"{mod.Manifest.Name}: {asset.DisplayName} — {check.Message}" +
-                            (check.State == ArkiveModTargetState.Changed
-                                ? " Select the mod and choose 'Update for this game version'."
-                                : string.Empty));
+                        setups.Add(new ArkiveModPendingSetup(mod.ModId, mod.Manifest.Name, asset, binding,
+                            "The editing workspace used a clean backup; it will be prepared against the restored game package."));
+                        continue;
                     }
-                    continue;
-                }
-                if (ChangesNothing(local))
-                {
-                    unchanged++;
-                    continue;
-                }
-                var content = await ArkiveModEditSnapshot.GetBuildContentSha256Async(local, cancellationToken)
-                    .ConfigureAwait(false);
-                if (content is null) contentKnown = false;
-                else desired.Add(ContentKey(local.EditId, content));
-            }
-
-            var winnerKeys = winners.Select(item => ArkiveModTargetKey.From(item.Asset)).ToHashSet();
-            var drafts = snapshot.DraftsFor(packagePath, library);
-            foreach (var draft in drafts)
-            {
-                if (winnerKeys.Contains(draft.TargetKey))
-                {
-                    var winner = winners.First(item => ArkiveModTargetKey.From(item.Asset) == draft.TargetKey);
-                    packageProblems.Add(
-                        $"The checked draft '{draft.DisplayName}' and mod '{winner.Mod.Manifest.Name}' both replace " +
-                        $"{draft.ObjectName}. Uncheck the draft or add it to a mod.");
-                    continue;
-                }
-                if (ChangesNothing(draft))
-                {
-                    unchanged++;
-                    continue;
-                }
-                var content = await ArkiveModEditSnapshot.GetBuildContentSha256Async(draft, cancellationToken)
-                    .ConfigureAwait(false);
-                if (content is null) contentKnown = false;
-                else desired.Add(ContentKey(draft.EditId, content));
-            }
-            foreach (var duplicate in drafts.GroupBy(draft => draft.TargetKey).Where(group => group.Count() > 1))
-                packageProblems.Add(
-                    $"More than one checked draft replaces {duplicate.First().ObjectName} in {physical}. Keep one.");
-            if (drafts.Count > 0)
-                warnings.Add($"{physical} also includes {drafts.Count:N0} checked draft edit(s) that belong to no mod.");
-
-            // Mods set up from their .arkive files must start from the clean package they were made for. A package
-            // this Arkive never changed but whose target objects differ was changed elsewhere; building on it would
-            // keep those changes and later back them up as the "original".
-            if (active is null)
-            {
-                foreach (var setup in setups.Where(setup =>
-                             !setup.Asset.Target.SourcePackageSha256.Equals(cleanHash, StringComparison.OrdinalIgnoreCase)))
-                {
-                    var check = await _materializer.CheckTargetAsync(setup.Asset, cleanPath, cleanHash, cancellationToken)
+                    var localSource = await ArkiveModEditSnapshot.GetSourcePackageSha256Async(local, cancellationToken)
                         .ConfigureAwait(false);
-                    if (check.State == ArkiveModTargetState.Exact) continue;
-                    packageProblems.Add(OutsideChangeMessage(physical, alias, setup.ModName, setup.Asset.Target.ObjectName));
+                    if (localSource is null || !localSource.Equals(cleanHash, StringComparison.OrdinalIgnoreCase))
+                    {
+                        if (await ArkiveModAuthoringService.IsModifiedAsync(local, binding, cancellationToken)
+                                .ConfigureAwait(false))
+                        {
+                            packageProblems.Add(
+                                $"{mod.Manifest.Name}: {asset.DisplayName} has local changes made for an older client. " +
+                                "Save them to the .arkive file first, then apply again.");
+                            continue;
+                        }
+                        var check = await _materializer.CheckTargetAsync(asset, cleanPath, cleanHash, cancellationToken)
+                            .ConfigureAwait(false);
+                        if (check.State == ArkiveModTargetState.Exact)
+                            setups.Add(new ArkiveModPendingSetup(mod.ModId, mod.Manifest.Name, asset, binding,
+                                "The client was updated but this asset is unchanged; it will be set up again automatically."));
+                        else
+                        {
+                            if (check.State == ArkiveModTargetState.Changed)
+                            {
+                                needClientUpdate.Add(mod.ModId);
+                                targets.Add(new(mod.ModId, physical));
+                            }
+                            packageProblems.Add(
+                                $"{mod.Manifest.Name}: {asset.DisplayName} — {check.Message}" +
+                                (check.State == ArkiveModTargetState.Changed
+                                    ? " Select the mod and choose 'Update for this game version'."
+                                    : string.Empty));
+                        }
+                        continue;
+                    }
+                    if (ChangesNothing(local))
+                    {
+                        unchanged++;
+                        continue;
+                    }
+                    var content = await ArkiveModEditSnapshot.GetBuildContentSha256Async(local, cancellationToken)
+                        .ConfigureAwait(false);
+                    if (content is null) contentKnown = false;
+                    else desired.Add(ContentKey(local.EditId, content));
                 }
-            }
 
-            var contributors = Contributors(winners, drafts);
-            if (packageProblems.Count > 0)
-            {
-                problems.AddRange(packageProblems);
+                var winnerKeys = winners.Select(item => ArkiveModTargetKey.From(item.Asset)).ToHashSet();
+                var drafts = snapshot.DraftsFor(packagePath, library);
+                foreach (var draft in drafts)
+                {
+                    if (winnerKeys.Contains(draft.TargetKey))
+                    {
+                        var winner = winners.First(item => ArkiveModTargetKey.From(item.Asset) == draft.TargetKey);
+                        packageProblems.Add(
+                            $"The checked draft '{draft.DisplayName}' and mod '{winner.Mod.Manifest.Name}' both replace " +
+                            $"{draft.ObjectName}. Uncheck the draft or add it to a mod.");
+                        continue;
+                    }
+                    if (ChangesNothing(draft))
+                    {
+                        unchanged++;
+                        continue;
+                    }
+                    var content = await ArkiveModEditSnapshot.GetBuildContentSha256Async(draft, cancellationToken)
+                        .ConfigureAwait(false);
+                    if (content is null) contentKnown = false;
+                    else desired.Add(ContentKey(draft.EditId, content));
+                }
+                foreach (var duplicate in drafts.GroupBy(draft => draft.TargetKey).Where(group => group.Count() > 1))
+                    packageProblems.Add(
+                        $"More than one checked draft replaces {duplicate.First().ObjectName} in {physical}. Keep one.");
+                if (drafts.Count > 0)
+                    warnings.Add($"{physical} also includes {drafts.Count:N0} checked draft edit(s) that belong to no mod.");
+
+                // Mods set up from their .arkive files must start from the clean package they were made for. A package
+                // this Arkive never changed but whose target objects differ was changed elsewhere; building on it would
+                // keep those changes and later back them up as the "original".
+                if (active is null || verify)
+                {
+                    foreach (var setup in setups.Where(setup =>
+                                 verify || !setup.Asset.Target.SourcePackageSha256.Equals(cleanHash, StringComparison.OrdinalIgnoreCase)))
+                    {
+                        var check = await _materializer.CheckTargetAsync(setup.Asset, cleanPath, cleanHash, cancellationToken)
+                            .ConfigureAwait(false);
+                        if (check.State == ArkiveModTargetState.Exact) continue;
+                        packageProblems.Add(OutsideChangeMessage(physical, alias, setup.ModName, setup.Asset.Target.ObjectName));
+                    }
+                }
+
+                var contributors = Contributors(winners, drafts);
+                if (packageProblems.Count > 0)
+                {
+                    problems.AddRange(packageProblems);
+                    plans.Add(new ArkiveModPackagePlan(physical, alias, packagePath, project?.Manifest.PackageProjectId,
+                        ArkiveModPackageAction.Blocked, false, active?.Revision.ModBundleManifestPath, contributors, setups,
+                        packageProblems[0]));
+                    continue;
+                }
+
+                ArkiveModPackageAction action;
+                string reason;
+                var restoreFirst = false;
+                if (winners.Length + drafts.Count == unchanged && setups.Count == 0)
+                {
+                    action = active is null ? ArkiveModPackageAction.None : ArkiveModPackageAction.Restore;
+                    reason = unchanged > 0
+                        ? active is null
+                            ? "The enabled mods leave every asset in this package as the game has it."
+                            : "The enabled mods leave every asset here as the game has it; the original package will be restored."
+                        : active is null
+                            ? "No enabled mod replaces assets in this package."
+                            : "No enabled mod replaces assets here any more; the original package will be restored.";
+                }
+                else if (setups.Count > 0 || !contentKnown)
+                {
+                    action = ArkiveModPackageAction.Rebuild;
+                    restoreFirst = active is not null;
+                    reason = setups.Count > 0
+                        ? $"{setups.Count:N0} mod asset(s) must be set up from their .arkive file."
+                        : "A checked asset has no verified build content yet.";
+                }
+                else if (active is not null)
+                {
+                    var activeMatches = RevisionContent(active.Value.Revision).SetEquals(desired) &&
+                                        active.Value.Revision.SourcePackageSha256.Equals(
+                                            cleanHash, StringComparison.OrdinalIgnoreCase);
+                    action = activeMatches ? ArkiveModPackageAction.None : ArkiveModPackageAction.Rebuild;
+                    restoreFirst = !activeMatches;
+                    reason = activeMatches
+                        ? "The installed package already contains exactly these mod assets."
+                        : "The installed package differs from the enabled mods and priorities.";
+                }
+                else
+                {
+                    var latest = Latest(project);
+                    var reusable = latest is not null && File.Exists(latest.ModBundleManifestPath) &&
+                                   File.Exists(latest.PayloadPath) &&
+                                   !latest.PreviewOnly &&
+                                   (!latest.ContainsVariableSizeMeshReplacements || latest.VariableSizeDeploymentApproved) &&
+                                   latest.SourcePackageSha256.Equals(cleanHash, StringComparison.OrdinalIgnoreCase) &&
+                                   RevisionContent(latest).SetEquals(desired);
+                    action = reusable ? ArkiveModPackageAction.Install : ArkiveModPackageAction.Rebuild;
+                    reason = reusable
+                        ? "The latest verified build already matches; it only needs to be installed."
+                        : "The package must be rebuilt from the clean client with the winning mod assets.";
+                }
                 plans.Add(new ArkiveModPackagePlan(physical, alias, packagePath, project?.Manifest.PackageProjectId,
-                    ArkiveModPackageAction.Blocked, false, active?.Revision.ModBundleManifestPath, contributors, setups,
-                    packageProblems[0]));
-                continue;
+                    action, restoreFirst, active?.Revision.ModBundleManifestPath, contributors, setups, reason)
+                {
+                    VerifiedSource = verify ? await ArkiveModEditSnapshot.HashFileCachedAsync(packagePath, cancellationToken).ConfigureAwait(false) : null,
+                    ContentFingerprint = cleanHash + ":" + string.Join(",", desired.Order(StringComparer.Ordinal)) + ":" +
+                        string.Join(",", setups.Select(setup => ArkiveModFileService.ComputeContentSha256(setup.Asset))
+                            .Order(StringComparer.Ordinal)),
+                });
             }
-
-            ArkiveModPackageAction action;
-            string reason;
-            var restoreFirst = false;
-            if (winners.Length + drafts.Count == unchanged && setups.Count == 0)
+            catch (Exception e) when (verify && IsOperational(e))
             {
-                action = active is null ? ArkiveModPackageAction.None : ArkiveModPackageAction.Restore;
-                reason = unchanged > 0
-                    ? active is null
-                        ? "The enabled mods leave every asset in this package as the game has it."
-                        : "The enabled mods leave every asset here as the game has it; the original package will be restored."
-                    : active is null
-                        ? "No enabled mod replaces assets in this package."
-                        : "No enabled mod replaces assets here any more; the original package will be restored.";
+                var reason = $"{alias}: verification failed. {e.Message}";
+                problems.Add(reason);
+                plans.Add(new(physical, alias, packagePath, project?.Manifest.PackageProjectId,
+                    ArkiveModPackageAction.Blocked, false, null, Contributors(winners, []), [], reason));
             }
-            else if (setups.Count > 0 || !contentKnown)
-            {
-                action = ArkiveModPackageAction.Rebuild;
-                restoreFirst = active is not null;
-                reason = setups.Count > 0
-                    ? $"{setups.Count:N0} mod asset(s) must be set up from their .arkive file."
-                    : "A checked asset has no verified build content yet.";
-            }
-            else if (active is not null)
-            {
-                var activeMatches = RevisionContent(active.Value.Revision).SetEquals(desired) &&
-                                    active.Value.Revision.SourcePackageSha256.Equals(
-                                        cleanHash, StringComparison.OrdinalIgnoreCase);
-                action = activeMatches ? ArkiveModPackageAction.None : ArkiveModPackageAction.Rebuild;
-                restoreFirst = !activeMatches;
-                reason = activeMatches
-                    ? "The installed package already contains exactly these mod assets."
-                    : "The installed package differs from the enabled mods and priorities.";
-            }
-            else
-            {
-                var latest = Latest(project);
-                var reusable = latest is not null && File.Exists(latest.ModBundleManifestPath) &&
-                               File.Exists(latest.PayloadPath) &&
-                               !latest.PreviewOnly &&
-                               (!latest.ContainsVariableSizeMeshReplacements || latest.VariableSizeDeploymentApproved) &&
-                               latest.SourcePackageSha256.Equals(cleanHash, StringComparison.OrdinalIgnoreCase) &&
-                               RevisionContent(latest).SetEquals(desired);
-                action = reusable ? ArkiveModPackageAction.Install : ArkiveModPackageAction.Rebuild;
-                reason = reusable
-                    ? "The latest verified build already matches; it only needs to be installed."
-                    : "The package must be rebuilt from the clean client with the winning mod assets.";
-            }
-            plans.Add(new ArkiveModPackagePlan(physical, alias, packagePath, project?.Manifest.PackageProjectId,
-                action, restoreFirst, active?.Revision.ModBundleManifestPath, contributors, setups, reason)
-            {
-                ContentFingerprint = cleanHash + ":" + string.Join(",", desired.Order(StringComparer.Ordinal)) + ":" +
-                    string.Join(",", setups.Select(setup => ArkiveModFileService.ComputeContentSha256(setup.Asset))
-                        .Order(StringComparer.Ordinal)),
-            });
         }
 
         if (plans.Any(plan => plan.Action == ArkiveModPackageAction.Rebuild) && _composer is null)
             problems.Add(_rebuildUnavailable);
-        if (await PlanGameDataAsync(library, problems, needClientUpdate, cancellationToken).ConfigureAwait(false) is { } tables)
-            plans.Add(tables);
-        if (PlanLooks(library, problems, needClientUpdate, cancellationToken) is { } looks)
-            plans.Add(looks);
-        var warningMods = library.Mods.Where(m => m.Enabled && m.Manifest.NightmareWarnings != null).ToArray();
-        if (warningMods.Length > 1) problems.Add("Enable only one mod that changes data3.lpk at a time.");
-        if (warningMods.Any(m => !NightmareWarningArchive.Supports(m.Manifest.NightmareWarnings!)))
-            problems.Add("Unsupported data3.lpk changes.");
-        if (_context.WarningsFor(library) is { } archive)
+        async Task Archive(string name, Func<ArkiveModLibraryEntry, bool> uses, Func<HashSet<string>, Task<ArkiveModPackagePlan?>> inspect)
         {
-            if (archive.Plan(warningMods.FirstOrDefault()) is { } warningPlan)
+            var changed = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            ArkiveModPackagePlan? package;
+            try
             {
-                plans.Add(warningPlan);
-                if (warningPlan.Action == ArkiveModPackageAction.Blocked) problems.Add(warningPlan.Reason);
+                package = await inspect(changed).ConfigureAwait(false);
+                if (verify && package is { Action: ArkiveModPackageAction.Rebuild, SourcePackagePath: { } path })
+                    package = package with
+                    {
+                        VerifiedSource = await ArkiveModEditSnapshot.HashFileCachedAsync(path, cancellationToken).ConfigureAwait(false)
+                    };
             }
+            catch (Exception e) when (verify && IsOperational(e))
+            {
+                var reason = $"{name}: verification failed. {e.Message}";
+                problems.Add(reason);
+                package = new(name, name, null, null, ArkiveModPackageAction.Blocked, false, null, [], [], reason);
+            }
+            if (package == null) return;
+            // When validation failed before resolution there are no winner IDs to attribute.
+            if (package.Action == ArkiveModPackageAction.Blocked && package.Contributors.Count == 0)
+                package = package with { Contributors = library.Mods.Where(m => m.Enabled && uses(m))
+                    .Select(m => new ArkiveModPackageContributor(m.ModId, m.Manifest.Name, m.Priority, name, null, name, false)).ToArray() };
+            plans.Add(package);
+            needClientUpdate.UnionWith(changed);
+            targets.AddRange(changed.Select(id => new ModRebaseTarget(id, name)));
         }
-        else if (warningMods.Length > 0) problems.Add("Choose the game's Packages folder before modifying data3.lpk.");
+        await Archive(GameDataPackageName, m => m.Manifest.GameData != null,
+            changed => PlanGameDataAsync(library, problems, changed, cancellationToken)).ConfigureAwait(false);
+        await Archive(LooksPackageName, m => m.Manifest.Looks != null,
+            changed => Task.FromResult(PlanLooks(library, problems, changed, cancellationToken))).ConfigureAwait(false);
+        var warningMods = library.Mods.Where(m => m.Enabled && m.Manifest.NightmareWarnings != null).ToArray();
+        await Archive(WarningPackageName, m => m.Manifest.NightmareWarnings != null, _ =>
+        {
+            var archive = _context.WarningsFor(library);
+            var problem = warningMods.Length > 1 ? "Enable only one mod that changes data3.lpk at a time."
+                : warningMods.Any(m => !NightmareWarningArchive.Supports(m.Manifest.NightmareWarnings!)) ? "Unsupported data3.lpk changes."
+                : archive == null && warningMods.Length > 0 ? "Choose the game's Packages folder before modifying data3.lpk." : null;
+            var warningPlan = problem == null ? archive?.Plan(warningMods.FirstOrDefault()) :
+                new ArkiveModPackagePlan(WarningPackageName, "Action archive", null, null, ArkiveModPackageAction.Blocked, false, null, [], [], problem);
+            if (warningPlan?.Action == ArkiveModPackageAction.Blocked) problems.Add(warningPlan.Reason);
+            return Task.FromResult(warningPlan);
+        }).ConfigureAwait(false);
         return new ArkiveModApplyPlan(resolution, plans, problems.Distinct().ToArray(), warnings)
         {
             ModsNeedingClientUpdate = needClientUpdate,
+            RebaseTargets = targets.Distinct().ToArray(),
+            UnavailableMods = unavailable,
+            RebuildUnavailable = _composer is null,
         };
     }
 
@@ -804,14 +904,18 @@ public sealed class ArkiveModApplyService
             return new ArkiveModPackagePlan(GameDataPackageName, "Game tables", null, null, ArkiveModPackageAction.Blocked, false, null, [], [], message);
         }
         if (!wanted && service.Archive.Current().Edits.Count == 0) return null;
+        if (ArkiveModEditSnapshot.VerifyingFiles && service.Archive.LoadState() is { } state &&
+            state.Entries.Any(entry => !File.Exists(entry.BackupPath)))
+            throw new InvalidDataException("An original database backup is missing. Review the game files before repairing.");
         var plan = await service.PlanAsync(library.Mods, cancellationToken).ConfigureAwait(false);
         problems.AddRange(plan.Problems);
         needClientUpdate.UnionWith(plan.ModsNeedingUpdate);
         var contributors = plan.Resolution.Cells
-            .GroupBy(cell => cell.Winner.Mod.ModId, StringComparer.OrdinalIgnoreCase)
-            .Select(group => new ArkiveModPackageContributor(group.First().Winner.Mod.ModId, group.First().Winner.Mod.Manifest.Name,
-                group.First().Winner.Mod.Priority, "Game tables", null,
-                group.Count() == 1 ? $"{group.First().Winner.Edit.Table}.{group.First().Winner.Edit.Column}" : $"{group.Count():N0} table cells",
+            .SelectMany(cell => cell.Tied ? new[] { cell.Winner }.Concat(cell.Others.Where(o => o.Mod.Priority == cell.Winner.Mod.Priority)) : [cell.Winner])
+            .GroupBy(cell => cell.Mod.ModId, StringComparer.OrdinalIgnoreCase)
+            .Select(group => new ArkiveModPackageContributor(group.First().Mod.ModId, group.First().Mod.Manifest.Name,
+                group.First().Mod.Priority, "Game tables", null,
+                group.Count() == 1 ? $"{group.First().Edit.Table}.{group.First().Edit.Column}" : $"{group.Count():N0} table cells",
                 false))
             .ToArray();
         var action = plan.Problems.Count > 0 ? ArkiveModPackageAction.Blocked
@@ -851,13 +955,18 @@ public sealed class ArkiveModApplyService
             return new ArkiveModPackagePlan(LooksPackageName, "Item looks", null, null, ArkiveModPackageAction.Blocked, false, null, [], [], message);
         }
         if (!wanted && service.Archive.Current().Count == 0) return null;
+        if (ArkiveModEditSnapshot.VerifyingFiles && service.Archive.LoadState() is { } state &&
+            (!File.Exists(state.BackupPath) || !ArkiveModEditSnapshot.HashFileCachedAsync(state.BackupPath, cancellationToken)
+                .GetAwaiter().GetResult().Equals(state.OriginalSha256, StringComparison.OrdinalIgnoreCase)))
+            throw new InvalidDataException("The original item look backup is missing or changed. Review the game files before repairing.");
         var plan = service.Plan(library.Mods, cancellationToken);
         problems.AddRange(plan.Problems);
         needClientUpdate.UnionWith(plan.ModsNeedingUpdate);
         var contributors = plan.Resolution.Looks
-            .GroupBy(look => look.Winner.Mod.ModId, StringComparer.OrdinalIgnoreCase)
-            .Select(group => new ArkiveModPackageContributor(group.First().Winner.Mod.ModId, group.First().Winner.Mod.Manifest.Name,
-                group.First().Winner.Mod.Priority, "Item looks", null, $"{group.Count():N0} item look(s)", false))
+            .SelectMany(look => look.Tied ? new[] { look.Winner }.Concat(look.Others.Where(o => o.Mod.Priority == look.Winner.Mod.Priority)) : [look.Winner])
+            .GroupBy(look => look.Mod.ModId, StringComparer.OrdinalIgnoreCase)
+            .Select(group => new ArkiveModPackageContributor(group.First().Mod.ModId, group.First().Mod.Manifest.Name,
+                group.First().Mod.Priority, "Item looks", null, $"{group.Count():N0} item look(s)", false))
             .ToArray();
         var action = plan.Problems.Count > 0 ? ArkiveModPackageAction.Blocked
             : !plan.Changes ? ArkiveModPackageAction.None
@@ -881,11 +990,16 @@ public sealed class ArkiveModApplyService
         };
     }
 
-    public async Task<ArkiveModApplyResult> ApplyAsync(
+    public Task<ArkiveModApplyResult> ApplyAsync(
         string? expectedPlanFingerprint = null,
         IProgress<ArkiveModApplyProgress>? progress = null,
         CancellationToken cancellationToken = default,
-        IReadOnlyCollection<string>? alsoPackages = null)
+        IReadOnlyCollection<string>? alsoPackages = null) =>
+        ApplyCoreAsync(expectedPlanFingerprint, progress, cancellationToken, alsoPackages, repair: false);
+
+    private async Task<ArkiveModApplyResult> ApplyCoreAsync(string? expectedPlanFingerprint,
+        IProgress<ArkiveModApplyProgress>? progress, CancellationToken cancellationToken,
+        IReadOnlyCollection<string>? alsoPackages, bool repair)
     {
         var watch = Stopwatch.StartNew();
         var timings = new ArkiveModApplyTimings();
@@ -895,11 +1009,13 @@ public sealed class ArkiveModApplyService
         using var glbReads = SkeletalMeshGlbReadCache.Begin(RebuildParallelism * 4);
         ArkiveModApplyPlan plan;
         using (timings.Start("plan"))
-            plan = await PlanAsync(null, null, cancellationToken, alsoPackages).ConfigureAwait(false);
+            plan = repair ? CompatibleRepairs(await CheckUpdateAsync(cancellationToken).ConfigureAwait(false))
+                : await PlanAsync(null, null, cancellationToken, alsoPackages).ConfigureAwait(false);
         if (expectedPlanFingerprint is not null &&
             !expectedPlanFingerprint.Equals(plan.Fingerprint, StringComparison.Ordinal))
             Refuse("APL001", "The mod library or game files changed since the plan was reviewed. Review it again.");
         if (!plan.CanApply) Refuse("APL002", plan.Summary);
+        if (repair && !plan.HasChanges) Refuse("APL002", "No compatible repairs remain. Check again.");
         var outcomes = new Dictionary<string, ArkiveModPackageOutcome>(StringComparer.OrdinalIgnoreCase);
         var tables = plan.Packages.FirstOrDefault(package => package.PhysicalPackageName == GameDataPackageName &&
                                                              package.Action != ArkiveModPackageAction.None);
@@ -1275,13 +1391,33 @@ public sealed class ArkiveModApplyService
         UpdateModForCurrentClientAsync(modId, null, cancellationToken);
 
     /// <param name="progress">Receives how many of the mod's assets are done, out of how many.</param>
-    public async Task<IReadOnlyList<ArkiveModAssetUpdateOutcome>> UpdateModForCurrentClientAsync(
+    public Task<IReadOnlyList<ArkiveModAssetUpdateOutcome>> UpdateModForCurrentClientAsync(
         string modId,
         IProgress<(int Done, int Total)>? progress,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        string? onlyPackage = null) =>
+        UpdateTargetsAsync(modId, progress, cancellationToken, onlyPackage == null ? null :
+            new HashSet<string>(StringComparer.OrdinalIgnoreCase) { ArkiveModFileService.NormalizePhysicalPackageName(onlyPackage) });
+
+    public Task<IReadOnlyList<ArkiveModAssetUpdateOutcome>> RebaseChangedAsync(string modId, ArkiveModApplyPlan checkedPlan,
+        IProgress<(int Done, int Total)>? progress = null, CancellationToken cancellationToken = default) =>
+        UpdateTargetsAsync(modId, progress, cancellationToken,
+            checkedPlan.RebaseTargets.Where(t => t.ModId == modId).Select(t => t.Package).ToHashSet(StringComparer.OrdinalIgnoreCase));
+
+    private async Task<IReadOnlyList<ArkiveModAssetUpdateOutcome>> UpdateTargetsAsync(string modId,
+        IProgress<(int Done, int Total)>? progress, CancellationToken cancellationToken, IReadOnlySet<string>? targets)
     {
         var library = await _context.Library.LoadAsync(cancellationToken).ConfigureAwait(false);
         var mod = library.Find(modId) ?? throw new ArkiveModRefusalException("APL021", $"Mod {modId} is not in the library.");
+        var assets = mod.Manifest.Assets;
+        if (targets is not null)
+        {
+            assets = assets.Where(asset => targets.Contains(ArkiveModFileService.NormalizePhysicalPackageName(
+                asset.Target.PhysicalPackageName))).ToArray();
+            if (assets.Count == 0 && !(targets.Contains(GameDataPackageName) && mod.Manifest.GameData != null)
+                && !(targets.Contains(LooksPackageName) && mod.Manifest.Looks != null))
+                throw new ArkiveModRefusalException("APL022", "No matching targets to rebase. Check after game update again.");
+        }
         var snapshot = await ArkiveModEditSnapshot.LoadAsync(_context.Edits, cancellationToken).ConfigureAwait(false);
         var packages = await _context.Packages.LoadAsync(cancellationToken).ConfigureAwait(false);
         var installed = new Dictionary<string, bool>(StringComparer.OrdinalIgnoreCase);
@@ -1289,10 +1425,10 @@ public sealed class ArkiveModApplyService
         var setUps = new SetUpBatch();
         try
         {
-            foreach (var asset in mod.Manifest.Assets)
+            foreach (var asset in assets)
             {
                 cancellationToken.ThrowIfCancellationRequested();
-                progress?.Report((outcomes.Count, mod.Manifest.Assets.Count));
+                progress?.Report((outcomes.Count, assets.Count));
                 outcomes.Add(await UpdateAssetForCurrentClientAsync(
                     library, mod, asset, snapshot, packages, installed, setUps, cancellationToken).ConfigureAwait(false));
             }
@@ -1301,10 +1437,10 @@ public sealed class ArkiveModApplyService
         {
             await SaveSetUpsAsync(setUps).ConfigureAwait(false);
         }
-        progress?.Report((outcomes.Count, mod.Manifest.Assets.Count));
-        if (mod.Manifest.GameData is not null)
+        progress?.Report((outcomes.Count, assets.Count));
+        if ((targets == null || targets.Contains(GameDataPackageName)) && mod.Manifest.GameData is not null)
             outcomes.Add(await UpdateGameDataForCurrentClientAsync(modId, cancellationToken).ConfigureAwait(false));
-        if (mod.Manifest.Looks is not null)
+        if ((targets == null || targets.Contains(LooksPackageName)) && mod.Manifest.Looks is not null)
             outcomes.Add(await UpdateLooksForCurrentClientAsync(modId, cancellationToken).ConfigureAwait(false));
         await ArkiveModSelectionService.SynchronizeAsync(_context.Library, _context.Edits, cancellationToken)
             .ConfigureAwait(false);

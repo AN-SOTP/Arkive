@@ -118,6 +118,47 @@ internal static class ModProfileChecks
         viewer.Close();
         Check((await ArkiveModFileService.ReadAsync(saved.Path, true)).Sha256 == saved.Sha256, "Preview changed the mod.");
         Console.WriteLine("PASS: saved mod viewer menu, disabled mod, selected texture, archive integrity and cleanup");
+        CheckUpdateBanner(window, root, library, status);
+    }
+
+    private static void CheckUpdateBanner(MainWindow window, string root, ArkiveModLibraryManifest library, ArkiveModStatus original)
+    {
+        var mod = original.Mod with { Enabled = true };
+        var status = original with
+        {
+            Mod = mod,
+            Assets = original.Assets.Select(a => a with
+            {
+                Setup = ArkiveModSetupState.Ready, InGame = true, Outcome = ArkiveModAssetOutcome.Winning,
+                Edit = new(a.Asset.Kind, a.Asset.AssetId, "work", "dress", "fixture-package.upk",
+                    a.Asset.Target.ObjectName, true, new ArkiveModIndexedEdit(null, null, false))
+            }).ToArray(),
+            Looks = new(2, 0, 0, false)
+        };
+        var flags = System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic;
+        var banner = Control<Border>(window, "ModRepairBanner");
+        void Show(ArkiveModStatus current, params ModUpdateIssue[] issues)
+        {
+            new ModUpdateReport(library.GamePackagesDirectory, issues).Save(Path.Combine(root, "cache", "mod-update-findings.json"));
+            typeof(MainWindow).GetField("_reportLoaded", flags)!.SetValue(window, false);
+            Invoke<object>(window, "ShowModList", library with { Mods = [current.Mod] }, new[] { current },
+                new HashSet<string>(), 0, 0, mod.ModId, false, 0, false);
+            Invoke<object?>(window, "UpdateGameUpdateActions");
+        }
+        var missing = new ModUpdateIssue(mod.ModId, mod.FileSha256, "data4.lpk", "Item looks", "Missing", false, false);
+        Show(status, missing);
+        var details = Invoke<string>(window, "UpdateDetails");
+        Check(banner.Visibility == Visibility.Visible && details.Contains("Partially applied") &&
+            details.Contains("2 of 4") && details.Contains("data4.lpk") &&
+            Control<Button>(window, "ModRepairAllButton").IsEnabled, "Partial mod missing from repair banner.");
+        Show(status, missing, new(mod.ModId, mod.FileSha256, "fixture-package.upk", "Outfit", "Changed", true, true));
+        Check(Control<Button>(window, "ModLibraryRebaseButton").Visibility == Visibility.Visible &&
+            Invoke<string>(window, "UpdateDetails").Contains("Rebase required"), "Partial state masked a required rebase.");
+        Show(status with { Looks = new(2, 0, 0, true) }, missing);
+        Check(banner.Visibility == Visibility.Collapsed, "An installed contributor inherited a shared file warning.");
+        Show(original, missing);
+        Check(banner.Visibility == Visibility.Collapsed, "Disabled mod still requested repair.");
+        Console.WriteLine("PASS: post-update warning, persisted findings, joint rebase/repair and clearing");
     }
 
     public static async Task VerifyAsync(MainWindow window, string root, string? shots)

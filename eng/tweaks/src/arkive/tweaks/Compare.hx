@@ -766,7 +766,6 @@ class Compare {
 			return;
 		var ready = level >= 3 && CombatPower.gear != null && CombatPower.equipped != null && CombatPower.role >= 0
 			&& CombatPower.table() != null;
-		var dps = ready && CombatPower.role == 0;
 		var theirName = labelText(nameLabel(window));
 		var you = myName.length > 0 ? myName : "You";
 		var sameClass = myClass.length > 0 && myClass == labelText(classLabel(window));
@@ -786,11 +785,11 @@ class Compare {
 
 		header(you, theirName);
 		var model:Dynamic = slotModel();
-		gearColumn(COLUMNS[0], "Equipment", LEFT_SLOTS, you, theirName, mine, theirs, [], [], model, dps);
-		gearColumn(COLUMNS[1], "Accessories", RIGHT_SLOTS, you, theirName, mine, theirs, mineRefines, theirRefines, model, dps);
+		gearColumn(COLUMNS[0], "Equipment", LEFT_SLOTS, you, theirName, mine, theirs, [], [], model, ready);
+		gearColumn(COLUMNS[1], "Accessories", RIGHT_SLOTS, you, theirName, mine, theirs, mineRefines, theirRefines, model, ready);
 		gemStrip(model, you, theirName, mineGems, theirGems, ready);
 		var y = engravingRows(you, theirName, mine, theirs, level >= 3 ? readEngravings(window) : [], ready, sameClass);
-		y = statRows(y, readPassive(window), readCombat(window), dps);
+		y = statRows(y, readPassive(window), readCombat(window), ready);
 		gridSection(y, mineGrid, theirGrid, ready);
 	}
 
@@ -848,7 +847,7 @@ class Compare {
 	// ---- Equipment columns ----
 
 	static function gearColumn(x:Int, heading:String, slots:Array<Int>, you:String, theirName:String, mine:Array<Dynamic>,
-			theirs:Array<Dynamic>, mineRefines:Array<Dynamic>, theirRefines:Array<Dynamic>, model:Dynamic, dps:Bool):Void {
+			theirs:Array<Dynamic>, mineRefines:Array<Dynamic>, theirRefines:Array<Dynamic>, model:Dynamic, ready:Bool):Void {
 		var y = sectionTitle(x, TOP, COLUMN_WIDTH, heading, you, theirName);
 		var shade = false;
 		for (index in slots) {
@@ -867,7 +866,7 @@ class Compare {
 			}
 			itemLabel(mineItem, x + SLOT + inset, y, "left");
 			itemLabel(theirItem, x + COLUMN_WIDTH - SLOT - inset - LABEL_WIDTH, y, "right");
-			var change:Float = dps && (theirItem != null || CombatPower.gear[index] != null) ? versus(index, theirItem) : nothing();
+			var change:Float = ready && (theirItem != null || CombatPower.gear[index] != null) ? versus(index, theirItem) : nothing();
 			var same = theirItem != null && mineItem != null && sameItem(theirItem, mineItem);
 			delta(x + SLOT + LABEL_WIDTH + 6, y, COLUMN_WIDTH - 2 * (SLOT + LABEL_WIDTH + 6), same ? 0 : change, same ? "same" : null);
 			y += ROW;
@@ -1085,8 +1084,14 @@ class Compare {
 			word = mineList.length == 0 ? "open your Engravings tab" : "open their Engravings tab";
 		else if (!sameClass)
 			word = "other class";
-		else if (ready)
-			change = engravingFactor(mineList, mineStone) / engravingFactor(theirEngravings, theirStone) - 1;
+		else if (ready) {
+			var ratio = engravingFactor(mineList, mineStone, false) / engravingFactor(theirEngravings, theirStone, false);
+			if (CombatPower.role == 1) {
+				var care = engravingFactor(mineList, mineStone, true) / engravingFactor(theirEngravings, theirStone, true);
+				ratio = PowerModel.weighted(CombatPower.buffShare(), ratio, care);
+			}
+			change = ratio - 1;
+		}
 		content.addChild(text(x + 4, y + 1, NAME_WIDTH, 13, DIM, "Total", "left"));
 		inlineDelta(x + CELL_THEIRS, y, change, word);
 		return y + TEXT_ROW + 6;
@@ -1115,7 +1120,8 @@ class Compare {
 	}
 
 	/** A side's engravings in the model, with its stone's levels: the product of (1 + value). */
-	static function engravingFactor(list:Array<Dynamic>, stone:Dynamic):Float {
+	static function engravingFactor(list:Array<Dynamic>, stone:Dynamic, care:Bool):Float {
+		var key = care ? CombatPower.DEFENCE : CombatPower.role == 1 ? "2" : "1";
 		var factor:Float = 1;
 		for (engraving in list) {
 			var name:String = engraving.name;
@@ -1124,24 +1130,25 @@ class Compare {
 			if (grade > 3)
 				grade = 3;
 			var level:Int = engraving.level;
-			factor *= 1 + CombatPower.engravingValue(name, 20 * CombatPower.stoneLevel(stone, name) + CombatPower.index(grade, level)) / 10000;
+			factor *= 1 + CombatPower.engravingValueFor(name, 20 * CombatPower.stoneLevel(stone, name) + CombatPower.index(grade, level), key) / 10000;
 		}
 		return factor;
 	}
 
 	/** Ark Passive points and combat stats, yours and theirs, each priced yours against theirs. */
-	static function statRows(top:Float, theirPassive:Array<Float>, theirCombat:Dynamic, dps:Bool):Float {
+	static function statRows(top:Float, theirPassive:Array<Float>, theirCombat:Dynamic, ready:Bool):Float {
 		var x = COLUMNS[2];
 		var y = sectionTitle(x, top, COLUMN_WIDTH, "Ark Passive and Stats", "", "");
 		var shade = false;
+		var share = ready && CombatPower.role == 1 ? CombatPower.buffShare() : 1;
 		for (i in 0...PASSIVES.length) {
 			var mine:Float = myPassive == null ? -1 : myPassive[i];
 			var their:Float = theirPassive == null ? -1 : theirPassive[i];
 			var type = i == 1 ? CombatPower.ENLIGHTENMENT : (i == 2 ? CombatPower.LEAP : -1);
 			var change:Float = nothing();
-			if (dps && type > 0 && their >= 0 && mine >= 0) {
+			if (ready && type > 0 && their >= 0 && mine >= 0) {
 				var each = CombatPower.perPoint(type);
-				change = (1 + mine * each) / (1 + their * each) - 1;
+				change = share * ((1 + mine * each) / (1 + their * each) - 1);
 			}
 			numberRow(x, y, PASSIVES[i], mine, their, change, shade);
 			shade = !shade;
@@ -1149,13 +1156,13 @@ class Compare {
 		}
 		// The game prices combat stats together, one factor on their sum: each row swaps just that stat into your sum.
 		var each = CombatPower.combatPerPoint();
-		var priced = dps && CombatPower.otherCombat >= 0;
+		var priced = ready && CombatPower.otherCombat >= 0;
 		var mineTotal = combatSum(myCombat);
 		for (label in CombatPower.COMBAT_LABELS) {
 			var mine:Float = myCombat != null && Text.has(myCombat, label) ? untyped myCombat[label] : -1;
 			var their:Float = theirCombat != null && Text.has(theirCombat, label) ? untyped theirCombat[label] : -1;
-			var change:Float = priced && their >= 0 && mine >= 0
-				? (1 + mineTotal * each) / (1 + (mineTotal - mine + their) * each) - 1
+			var change:Float = priced && PowerModel.counts(CombatPower.role, label) && their >= 0 && mine >= 0
+				? share * ((1 + mineTotal * each) / (1 + (mineTotal - mine + their) * each) - 1)
 				: nothing();
 			numberRow(x, y, label, mine, their, change, shade);
 			shade = !shade;
@@ -1293,7 +1300,7 @@ class Compare {
 			return sum;
 		for (label in CombatPower.COMBAT_LABELS) {
 			var points:Float = Text.has(combat, label) ? untyped combat[label] : 0;
-			if (points > 0)
+			if (points > 0 && PowerModel.counts(CombatPower.role, label))
 				sum += points;
 		}
 		return sum;

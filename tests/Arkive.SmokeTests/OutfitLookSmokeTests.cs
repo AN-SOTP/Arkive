@@ -10,6 +10,7 @@ internal static class OutfitLookSmokeTests
         new("reads an item look and changes, adds and checks its material slots", TestLookPatch),
         new("writes item looks into data4.lpk and puts the game's file back byte for byte", TestLookArchive),
         new("resolves item looks between mods, notices a game update and rebases the mod", TestLookMods),
+        new("post-patch repair restores only the missing outfit archive and rejects a stale review", TestLookRepair),
         new("points a swapped piece's look at the donor's materials and their dyed versions", TestSwapLooks),
         new("outfit swap previews missing colour variants and lost dye references without writing", TestSwapLookPreview),
         new("gives a swapped piece's colour variant look the donor's matching variant", TestSwapLookVariants),
@@ -214,6 +215,49 @@ internal static class OutfitLookSmokeTests
         Assert(service.Plan([other with { Manifest = other.Manifest with { Looks = rebased.Looks } }]).Problems.Count == 0,
             "the updated mod plans cleanly");
         Assert(service.RestoreAsync().GetAwaiter().GetResult() == false, "nothing is restored when the game wrote its own file");
+    });
+
+    private static void TestLookRepair() => InWorkspace((efGame, data) =>
+    {
+        var path = Path.Combine(efGame, "data4.lpk");
+        CreateArchive(path, TargetUpper());
+        var packages = Path.Combine(efGame, "ReleasePC", "Packages");
+        Directory.CreateDirectory(packages);
+        var package = Path.Combine(packages, "material-instance.upk");
+        WriteMaterialInstancePackage(package);
+        var file = ArkiveModTestFixture.AuthorMaterialMod(data, package, "Mixed outfit", 0.8f, null);
+        var manifest = ArkiveModFileService.ReadAsync(file).GetAwaiter().GetResult().Manifest;
+        var edit = new OutfitLookEdit(UpperEntry, 0, Mat("PC_D_Upper_MI"), Mat("PC_D_Upper_MI_DYE"),
+            Mat("PC_T_Upper_MI"), Mat("PC_T_Upper_MI_DYE"));
+        ArkiveModFileService.RewriteManifestAsync(file, manifest with { Looks = new([edit]) }).GetAwaiter().GetResult();
+        var env = ArkiveModTestFixture.CreateEnvironment(data);
+        var mod = env.Library.ImportAsync(file).GetAwaiter().GetResult().Entry;
+        env.Library.SetEnabledAsync(mod.ModId, true).GetAwaiter().GetResult();
+        var service = new ArkiveModApplyService(
+            ArkiveModTestFixture.Context(env, packages) with { GameDataRoot = data, GameProcessGuard = new NoGame() },
+            ArkiveModTestFixture.CreateMaterializer(env), ArkiveModTestFixture.Composer());
+        Assert(service.ApplyAsync().GetAwaiter().GetResult().Succeeded, "mixed outfit did not install");
+        var installed = File.ReadAllBytes(package);
+        CreateArchive(path, TargetUpper());
+        var plan = service.CheckUpdateAsync().GetAwaiter().GetResult();
+        var safe = ArkiveModApplyService.CompatibleRepairs(plan);
+        Assert(safe.Packages.Single().PhysicalPackageName == "data4.lpk", "installed package was included in repair");
+        // A second update changes only an unrelated slot. The edits still fit, but the review is stale.
+        CreateArchive(path, TargetUpper("X"));
+        var updated = File.ReadAllBytes(path);
+        try
+        {
+            service.RepairAsync(safe.Fingerprint).GetAwaiter().GetResult();
+            throw new InvalidOperationException("a changed archive was repaired without another review");
+        }
+        catch (ArkiveModRefusalException e) when (e.Code == "APL001") { }
+        Assert(File.ReadAllBytes(path).SequenceEqual(updated), "stale review changed item looks");
+        safe = ArkiveModApplyService.CompatibleRepairs(service.CheckUpdateAsync().GetAwaiter().GetResult());
+        Assert(service.RepairAsync(safe.Fingerprint).GetAwaiter().GetResult().Succeeded &&
+               File.ReadAllBytes(package).SequenceEqual(installed) && LiveLook(path).Materials[0] == edit.Material &&
+               LiveLook(path).DyeMaterials[0] == edit.DyeMaterial && LiveLook(path).Materials[1] == Mat("PC_T_Upper1_MIX") &&
+               service.CheckUpdateAsync().GetAwaiter().GetResult() is { CanApply: true, HasChanges: false },
+            "archive repair failed to preserve the installed outfit or the new game slot");
     });
 
     private static void TestSwapLooks() => InWorkspace((efGame, data) =>

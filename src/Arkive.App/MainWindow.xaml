@@ -103,7 +103,7 @@
         </Style>
         <Style x:Key="ModState" TargetType="TextBlock">
             <Setter Property="Text" Value="{Binding State}"/>
-            <Setter Property="ToolTip" Value="{Binding State}"/>
+            <Setter Property="ToolTip" Value="{Binding StateDetails}"/>
             <Setter Property="TextTrimming" Value="CharacterEllipsis"/>
             <Setter Property="VerticalAlignment" Value="Center"/>
             <Setter Property="Foreground" Value="{DynamicResource WarningTextBrush}"/>
@@ -2085,9 +2085,9 @@
                 </TabItem>
                 <TabItem x:Name="AnimationsTab" Header="Animations">
                     <DockPanel Margin="8">
-                        <DockPanel DockPanel.Dock="Top" Margin="0,0,0,6">
+                        <DockPanel x:Name="MotionToolbar" DockPanel.Dock="Top" Margin="0,0,0,6">
                             <TextBlock Text="Animations" Style="{StaticResource PageTitle}" />
-                            <ComboBox x:Name="MotionClass" Width="192" DisplayMemberPath="Value" SelectedValuePath="Key"
+                            <ComboBox x:Name="MotionClass" Width="192" SelectedValuePath="Key"
                                       SelectionChanged="MotionClass_Changed" ToolTip="Player class or base body" />
                             <ComboBox x:Name="MotionCategory" Width="140" SelectionChanged="MotionFilter_Changed" />
                             <ComboBox x:Name="MotionLink" Width="124" SelectionChanged="MotionFilter_Changed" ToolTip="How the client selects the sequence" />
@@ -2096,8 +2096,11 @@
                                      Style="{StaticResource SearchField}" Tag="Search actions, commands, IDs or sequences" AutomationProperties.Name="Search animations"
                                      ToolTip="Search actions, commands, clip names, sets and IDs" />
                         </DockPanel>
-                        <TextBlock x:Name="MotionStatus" DockPanel.Dock="Top" Foreground="{DynamicResource TextSecondaryBrush}"
-                                   TextWrapping="Wrap" Margin="0,0,0,8" />
+                        <DockPanel DockPanel.Dock="Top" Margin="0,0,0,6">
+                            <Button x:Name="MotionCancel" DockPanel.Dock="Right" Content="Cancel" Click="MotionCancel_Click" Visibility="Collapsed" />
+                            <TextBlock x:Name="MotionStatus" Foreground="{DynamicResource TextSecondaryBrush}"
+                                       VerticalAlignment="Center" TextWrapping="Wrap" />
+                        </DockPanel>
                         <Grid>
                             <Grid.ColumnDefinitions>
                                 <ColumnDefinition Width="2*" MinWidth="340" />
@@ -2105,10 +2108,15 @@
                                 <ColumnDefinition Width="*" MinWidth="300" />
                             </Grid.ColumnDefinitions>
                             <DataGrid x:Name="MotionTable" AutoGenerateColumns="False" IsReadOnly="True" SelectionMode="Single"
-                                      SelectionUnit="FullRow" EnableRowVirtualization="True" SelectionChanged="MotionTable_Changed">
+                                      SelectionUnit="FullRow" EnableRowVirtualization="True" SelectionChanged="MotionTable_Changed"
+                                      MouseDoubleClick="MotionDoubleClick" PreviewMouseRightButtonDown="MotionRightClick"
+                                      ContextMenuOpening="MotionMenuOpening" PreviewKeyDown="MotionKeyDown">
+                                <DataGrid.ContextMenu>
+                                    <ContextMenu />
+                                </DataGrid.ContextMenu>
                                 <DataGrid.Columns>
                                     <DataGridTextColumn Header="Action" Binding="{Binding Action.Title}" Width="1.2*" MinWidth="134" />
-                                    <DataGridTextColumn Header="ID" Binding="{Binding Action.Data.Id}" Width="78" />
+                                    <DataGridTextColumn Header="ID" Binding="{Binding Action.Data.Id, StringFormat={}{0:#}}" Width="78" />
                                     <DataGridTextColumn Header="Type" Binding="{Binding Kind}" Width="96" />
                                     <DataGridTextColumn Header="Sequence" Binding="{Binding Name}" Width="1.3*" MinWidth="148" />
                                     <DataGridTextColumn Header="Set" Binding="{Binding SetName}" Width="*" MinWidth="112" />
@@ -2122,18 +2130,54 @@
                                     <TextBlock x:Name="MotionTitle" FontSize="17" FontWeight="SemiBold" TextWrapping="Wrap" />
                                     <TextBlock x:Name="MotionSummary" TextWrapping="Wrap" Margin="0,6,0,10"
                                                Foreground="{DynamicResource TextSecondaryBrush}" />
-                                    <Button x:Name="MotionOriginal" Content="Preview original" Click="MotionPreview_Click" IsEnabled="False" />
+                                    <ComboBox x:Name="MotionSetPicker" Visibility="Collapsed" Margin="0,0,0,6"
+                                              AutomationProperties.Name="Animation set" SelectionChanged="MotionSetChanged"/>
+                                    <Button x:Name="MotionOriginal" Content="Open in Asset Viewer" Click="MotionPreview_Click" IsEnabled="False" />
+                                    <StackPanel x:Name="MotionPathPanel" Visibility="Collapsed" Margin="0,8,0,0">
+                                        <TextBlock Text="Full action" FontWeight="SemiBold" Margin="0,0,0,4"/>
+                                        <ComboBox x:Name="MotionVariant" AutomationProperties.Name="Playback path"
+                                                  SelectionChanged="MotionVariantChanged" />
+                                        <TextBlock x:Name="MotionOrder" Foreground="{DynamicResource TextSecondaryBrush}" TextWrapping="Wrap" Margin="0,4,0,6"/>
+                                        <CheckBox x:Name="MotionEquipment" Content="Load weapons and VFX" IsChecked="True" Margin="0,0,0,6"
+                                                  ToolTip="Show the class weapons and skill effects. Toggle each separately in the viewer. Turn off to load just the animation."/>
+                                        <Button x:Name="MotionFull" Content="Preview full action" Click="MotionPreview_Click"/>
+                                    </StackPanel>
                                     <Separator Margin="0,12" />
-                                    <TextBlock Text="Compare a replacement" FontWeight="SemiBold" />
+                                    <TextBlock Text="Replacement" FontWeight="SemiBold" />
                                     <TextBlock x:Name="MotionMatchHint" TextWrapping="Wrap" Margin="0,4,0,6"
                                                Foreground="{DynamicResource TextSecondaryBrush}" />
-                                    <ComboBox x:Name="MotionDonor" DisplayMemberPath="Display" IsTextSearchEnabled="True"
-                                              SelectionChanged="MotionDonor_Changed" />
-                                    <Button x:Name="MotionCompare" Content="Compare in 3D" Click="MotionPreview_Click" Margin="0,6,0,6"
-                                            IsEnabled="False" Style="{StaticResource PrimaryButtonStyle}" />
-                                    <Button x:Name="MotionSave" Content="Save swap as .arkive…" IsEnabled="False" Click="MotionSave_Click" />
-                                    <Button x:Name="MotionCustom" Content="Create mod from baked GLB…" IsEnabled="False" Click="MotionSave_Click" Margin="0,6,0,6" />
-                                    <TextBlock x:Name="MotionSaveHint" Text="Select a direct emote to create a test mod."
+                                    <DockPanel>
+                                        <Button x:Name="MotionClear" Content="Clear" DockPanel.Dock="Right" Visibility="Collapsed" Click="MotionClear_Click" />
+                                        <TextBlock x:Name="MotionFile" Visibility="Collapsed" TextWrapping="Wrap" VerticalAlignment="Center" />
+                                        <ComboBox x:Name="MotionDonor" IsTextSearchEnabled="True"
+                                                  AutomationProperties.Name="Compatible animation" SelectionChanged="MotionDonor_Changed" />
+                                    </DockPanel>
+                                    <WrapPanel Margin="0,5,0,0">
+                                        <Button x:Name="MotionTemplate" Content="Export rig…" Click="MotionTemplate_Click" IsEnabled="False"
+                                                ToolTip="Save the neutral reference rig with the original frame count and sample times." />
+                                        <Button x:Name="MotionCustom" Content="Load GLB…" IsEnabled="False" Click="MotionCustom_Click" />
+                                    </WrapPanel>
+                                    <WrapPanel Margin="0,4,0,0">
+                                        <Button x:Name="MotionFbx" Content="Retarget FBX…" IsEnabled="False" Click="MotionCustom_Click"
+                                                ToolTip="Map one humanoid take onto this character and fit it to the selected action." />
+                                        <TextBlock Text="Plays" VerticalAlignment="Center" Margin="8,0,4,0" />
+                                        <ComboBox x:Name="MotionPlays" Width="64" SelectedIndex="0" IsEnabled="False"
+                                                  AutomationProperties.Name="FBX plays per action"
+                                                  ToolTip="Set before importing. Repeat a looping take to fill a longer action. Clear the import to change this.">
+                                            <ComboBoxItem Content="1×"/><ComboBoxItem Content="2×"/>
+                                            <ComboBoxItem Content="3×"/><ComboBoxItem Content="4×"/>
+                                        </ComboBox>
+                                    </WrapPanel>
+                                    <TextBlock x:Name="MotionRigHint" TextWrapping="Wrap" Foreground="{DynamicResource TextSecondaryBrush}" Margin="0,4,0,0"/>
+                                    <Button x:Name="MotionCompare" Content="Compare in 3D" Click="MotionPreview_Click" Margin="0,6"
+                                            IsEnabled="False" />
+                                    <TextBox x:Name="MotionName" AutomationProperties.Name="Animation mod name" MaxLength="100" TextChanged="MotionName_Changed" />
+                                    <WrapPanel Margin="0,6">
+                                        <Button x:Name="MotionLibrary" Content="Add to Mods" IsEnabled="False" Click="MotionSave_Click"
+                                                ToolTip="Create a new disabled mod. No changes are applied to the game." Style="{StaticResource PrimaryButtonStyle}" />
+                                        <Button x:Name="MotionSave" Content="Save .arkive…" IsEnabled="False" Click="MotionSave_Click" />
+                                    </WrapPanel>
+                                    <TextBlock x:Name="MotionSaveHint" Text="Select an animation to create a mod."
                                                Foreground="{DynamicResource TextSecondaryBrush}" TextWrapping="Wrap" />
                                     <Separator Margin="0,12" />
                                     <TextBlock Text="References in this class and common actions" FontWeight="SemiBold" TextWrapping="Wrap" />
@@ -4315,6 +4359,20 @@
                                             </StackPanel>
                                         </DockPanel>
                                     </Border>
+                                    <Border x:Name="ModRepairBanner" Visibility="Collapsed" Padding="10,6" Margin="0,0,0,7"
+                                            Background="{DynamicResource SurfaceBrush}" BorderBrush="{DynamicResource WarningTextBrush}" BorderThickness="2,0,0,0">
+                                        <DockPanel>
+                                            <Button x:Name="ModRepairAllButton" DockPanel.Dock="Right" Content="Repair all" Margin="8,0,0,0"
+                                                    Click="ModRepairAll_Click" VerticalAlignment="Center"
+                                                    ToolTip="Check again and review compatible repairs. Blocked changes, removals and drafts are left for review."/>
+                                            <Button x:Name="ModRepairReviewButton" DockPanel.Dock="Right" Content="Review" Margin="8,0,0,0"
+                                                    Click="ModRepairReview_Click" VerticalAlignment="Center"/>
+                                            <StackPanel VerticalAlignment="Center">
+                                                <TextBlock x:Name="ModRepairTitle" FontWeight="SemiBold" Foreground="{DynamicResource WarningTextBrush}" TextWrapping="Wrap"/>
+                                                <TextBlock x:Name="ModRepairDetail" TextTrimming="CharacterEllipsis" Foreground="{DynamicResource TextSecondaryBrush}"/>
+                                            </StackPanel>
+                                        </DockPanel>
+                                    </Border>
                                     <Border x:Name="ModOverlapBanner" Visibility="Collapsed" Padding="9,4" Margin="0,0,0,7"
                                             Background="{DynamicResource SurfaceBrush}" BorderBrush="{DynamicResource AccentBrush}"
                                             BorderThickness="2,0,0,0">
@@ -4648,7 +4706,7 @@
                                                                 <Setter TargetName="StateLabel" Property="Text" Value="Partly overridden"/>
                                                             </DataTrigger>
                                                             <DataTrigger Binding="{Binding State}" Value="Applied · partially overridden">
-                                                                <Setter TargetName="StateLabel" Property="Text" Value="Applied · partial"/>
+                                                                <Setter TargetName="StateLabel" Property="Text" Value="Applied · shared"/>
                                                             </DataTrigger>
                                                         </DataTemplate.Triggers>
                                                     </DataTemplate>

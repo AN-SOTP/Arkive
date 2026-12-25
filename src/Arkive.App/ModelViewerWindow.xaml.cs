@@ -47,7 +47,7 @@ public partial class ModelViewerWindow : Window
     // A dedicated window keeps the saved snapshot separate from a live Workshop session. Skills
     // rebuild a character from game files, so offer animations without swapping out this scene.
     internal async Task ShowSavedModAsync(string name, ModelViewerRequest request, string scene, CancellationToken token,
-        bool motionPreview = false)
+        bool motionPreview = false, SkillPlayback? action = null)
     {
         if (_request != null || _browserClosed) throw new InvalidOperationException("The preview window is unavailable.");
         _request = request;
@@ -55,12 +55,14 @@ public partial class ModelViewerWindow : Window
         var loading = _loading = new CancellationTokenSource();
         using var startup = CancellationTokenSource.CreateLinkedTokenSource(token, loading.Token);
         await _nativeEffects.PrepareModelAsync(_service, request, scene, SceneCacheRoot, startup.Token, ParticleAssetRoot);
+        if (action != null) _nativeEffects.SetEffects(action.Assets);
         await _pageReadyTask.Task.WaitAsync(startup.Token);
         var message = new { type = "load", theme = _theme, remember = RememberViewSettings, nativeHandshake = true,
-            savedMod = true, motionPreview, baseUrl = $"https://{SceneHost}/" };
+            savedMod = true, motionPreview, fullAction = action != null, baseUrl = $"https://{SceneHost}/" };
         PageBrowser?.PostWebMessageAsJson(JsonSerializer.Serialize(message)[..^1] + ",\"scene\":" + scene + "}");
         await _sceneLoaded.Task.WaitAsync(TimeSpan.FromMinutes(2), startup.Token);
         startup.Token.ThrowIfCancellationRequested();
+        if (action != null) PostSkill(action.Message);
         _ = OfferAnimationsAsync(request, loading.Token);
     }
 

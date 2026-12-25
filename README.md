@@ -145,6 +145,7 @@ https://github.com/user-attachments/assets/81b639c8-ce7a-41b1-869f-009deb6645c7
 - [GUI workflow](#user-content-gui-workflow)
   - [Visual Asset Library](#user-content-asset-library-1)
   - [Outfit Swap](#user-content-outfit-swap)
+  - [Animation mods](#user-content-animation-mods)
   - [Character Studio and presets](#user-content-character-studio)
   - [Simple Upscale](#user-content-simple-upscale)
   - [Tweaks, Audio Limits and buff priorities](#user-content-tweaks)
@@ -347,6 +348,29 @@ For a skirt stored on a separate top, include the matching lower piece in the se
 - **Body shape** reshapes the swapped outfit with your Simple Upscale mod or preset for that body. Where both mods change the same pieces, give the swap the higher priority.
 - The preview shows the new body's face and hair and plays its animations. **Save as mod** saves the swap through the usual mesh, skeleton and animation checks.
 - Outfit Swap is not 100% accurate, and there will be issues: see [Limitations and known issues](#user-content-limitations-and-known-issues).
+
+</details>
+
+<details>
+<summary><strong>Animation mods</strong></summary>
+
+<a name="animation-mods" id="user-content-animation-mods"></a>
+
+Open **Explore → Animations** to search a class's actions by name, command, ID or sequence. Double-click a row or press **Enter** to open its clip in the Asset Viewer. Right-click for preview and modding options. If a name occurs in multiple animation sets, pick the intended set in the inspector.
+
+For linked multi-stage actions such as **Brutal Impact**, choose a variant and **Preview full action** to watch its sections together. The displayed order follows the recorded stage links, including repeated clips. **Load weapons and VFX** adds the class’s default weapons and recorded skill effects. Toggle **Weapons** and **VFX** separately in the viewer, even while paused. For a faster animation-only preview, uncheck **Load weapons and VFX** before opening it. This does not simulate live inputs, hit checks or server-triggered effects. Replacements still target individual clips.
+
+1. Pick a target, for example **Slayer · Female Warrior → Surprised** (`/surprised`). Check for other classes and world interactions using the same animation. Replacing a clip affects all of them.
+2. Choose a compatible animation, such as **Encourage** (`SC_CheerUp_1`), or import a custom take:
+   - **Retarget FBX…** fits one humanoid take to the selected character and action. Export an upright skeleton with a bind pose, named bones and baked motion. Mixamo, common Unreal mannequin and Bip001 names are recognised. For looping clips set **Plays** (1–4) before importing. One play keeps the original ending; repeats return to the start on the last frame. Check the mapped joint count and playback speed. A longer action slows down a short clip unless you increase Plays.
+   - **Export rig…** creates a neutral GLB on the target skeleton without the original keys. Keep the full hierarchy, local rest pose, root and timing unchanged. Bake one clip with linear keys at every frame at the displayed rate. Use rotations and permitted translations only; omit meshes, extra nodes and scale tracks. **Load GLB…** validates the file.
+3. Use **Compare in 3D** to switch between the original and replacement. Check hands, feet and loop seams. **Clear** returns to the compatible animation list. Name your mod and choose **Add to Mods** (initially disabled) or **Save .arkive…** to export it. In **Mods**, enable only one replacement for the target, then **Apply changes** with the game closed.
+
+FBX retargeting scales pelvis displacement to the target’s leg length where allowed, keeps the game root fixed and leaves unmapped joints in their local rest poses. It doesn't import meshes, audio or effects. It handles single-take files up to 128 MiB and 10 minutes. Missing core joints, ambiguous skeletons and incompatible hierarchies are rejected. Joint placement and foot contact can differ between body types. For precise edits, use the GLB route.
+
+Replacement is available across categories, including skills, movement, stances, emotes and interactions. Check the callers before editing a shared clip. Swaps require the same animation set and timing; custom clips require a matching reference rig. Arkive preserves the target's timing and events. Unresolved references and clips without usable timing or tracks cannot be replaced.
+
+The Windows installer includes the FBX reader and animation encoder. No Blender installation is required. For a source build, run `./tools/animations/Build-AnimationTools.ps1` from the repository root before building Arkive. The script retrieves pinned versions of ufbx, ACL and RTM. Same-set swaps don’t need either helper.
 
 </details>
 
@@ -674,6 +698,8 @@ If you installed tweaks before the picker was added, close Lost Ark and use **In
 - **Interface:** Audio Limits extends seven playback sliders to 140%. Edit UI moves and resizes the HUD's pieces, with the skill bar split into parts, and Spotify Player adds a small player for the Spotify app under the minimap.
 - **Automation:** Auto Pull Up (work in progress) presses a hosted lobby's Pull up again while its box is ticked, also with the Find Party window closed, and Ready Check Tweaks can accept the ready check (off by default).
 
+**Support Combat Power:** After logging in or changing builds, open your own profile and let the gear, engravings, gems and Ark Grid details load. Combat Power on Tooltips, Combat Power per Gold, Compare With Me and Bracelet Reroll Judge use your active role. Support estimates weigh Buff Power and Shield & Heal separately. They hold your current Max HP constant when comparing gear, so swaps that change HP may differ from the game. Some item effects require English tooltips.
+
 Tweaks are newer and less tested than other mods: some read English text and only work on an English client, and a game update can stop one working until Arkive is updated. See [Limitations and known issues](#user-content-limitations-and-known-issues).
 
 </details>
@@ -927,6 +953,8 @@ Use IDs from `arkive-list` when names collide. Import supports `--enable`, `--pr
 ```powershell
 & $cli client-update-check-all $data --json
 & $cli arkive-update $data --mod 'Example' --json
+# Alternatively, rebase just one of the mod's packages:
+& $cli arkive-update $data --mod 'Example' --package 'NAME.upk' --json
 & $cli arkive-plan $data
 ```
 
@@ -1089,8 +1117,9 @@ Enabled winners targeting one UPK are composed from a verified clean package, va
 
 1. **Before updating/reinstalling Lost Ark**, follow [Restoring the original game files](#user-content-restoring-the-original-game-files) while backups and receipts match. Remove Audio Limits in **Customise → Tweaks** and restore changes made in the other tabs separately.
 2. Update the client, close its processes and choose **Check after game update** in the Mods tab. When Arkive starts after Steam has updated Lost Ark it offers this check itself, and names any fonts, language or login screen the update put back. The check changes no game file: it shows in the Apply Plan which mods are ready, and checks that Arkive can still read and change the updated game files.
-3. If the check finds mods whose assets the update changed, **Rebase mods** appears next to it. Rebasing sets those mods up against the updated game files, keeping each change only if it passes every native check, and moves working files the check proved unchanged onto the new files. Changed skeleton/layout/material contracts that fail need reauthoring. **Tools → Game update safety** keeps the per-package evidence.
-4. Choose **Apply changes**. The in-game names and the Asset Library index bring themselves up to date with the updated game the next time the Asset Library is opened. A newer Arkive is offered when Arkive starts, before anything loads; install it first if the game update needs it.
+3. Check the **Mods** banner and choose **Review**. **Partially applied** means some winning components are installed but others are missing. For example, a patch can reset an outfit's material assignments in `data4.lpk` while leaving its meshes and textures installed. The check covers packages, game tables (`data2.lpk`), actions (`data3.lpk`) and item looks (`data4.lpk`). Use the **Needs attention** or **Partially applied** filters to find affected mods after restarting Arkive.
+4. Choose **Repair all** to recheck the files and review compatible changes to the enabled selection before confirming. Arkive leaves blocked changes, dependent files, drafts and restores for review. It checks again afterwards. Repair verifies installation, not how a mod looks or behaves in game.
+5. If the update changed the assets a mod replaces, choose **Rebase mods**, then review **Apply changes**. An incompatible skeleton, layout or material may need reauthoring. **Tools → Game update safety** keeps the per-package evidence. The in-game names and Asset Library index refresh the next time you open the Asset Library.
 
 Steam reinstall changes game bytes but does not clear Arkive's library. If a mod remains marked installed/outdated, inspect current hashes and receipts; do not delete recovery evidence to silence a warning. Unknown bytes require verified restore or client repair. Keep backups until clean state is confirmed. Steam repair restores stock files, not edit contracts.
 
@@ -1143,6 +1172,7 @@ winget install --id JRSoftware.InnoSetup.7 -e -s winget -i
 .\eng\Get-ExternalTools.ps1 -Archive 'E:\Downloads\Arkive-Tools-win-x64.zip'
 .\tools\Build-CrunchNative.ps1
 # VS2022: .\tools\Build-CrunchNative.ps1 -PlatformToolset v143
+.\tools\animations\Build-AnimationTools.ps1
 .\eng\Verify-Arkive.ps1 -RequireExternalCrunch
 dotnet run --project src/Arkive.App -c Release
 ```

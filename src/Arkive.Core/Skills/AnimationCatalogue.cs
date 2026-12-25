@@ -18,14 +18,15 @@ public sealed record MotionRow(MotionAction Action, string Name, IReadOnlyList<M
 {
     public MotionClip? Clip => Matches.Count == 1 ? Matches[0] : null;
     public string SetName => Clip?.Set.Info.Name ?? (Matches.Count > 1 ? "Multiple sets" : "—");
-    public string Status => Name.Length == 0 ? "No clip" : Matches.Count == 0 ? "Unresolved" :
+    public string Status => Name.Length == 0 ? "No clip" : Matches.Count == 0 ? "Unresolved" : Uses.Count == 0 ? "Set only" :
         Matches.Count > 1 ? "Ambiguous" : Uses.All(u => u.Disabled) ? "Disabled" :
         Uses.All(u => u.Selector) ? "Stance" : "Direct";
     public string Kind => Action.Label.Command.Length > 0 ? "Emote" : Action.Label.Props > 0 ? "Interaction" :
         Name.StartsWith("Idle", StringComparison.OrdinalIgnoreCase) ? "Idle" :
         Name.StartsWith("Walk", StringComparison.OrdinalIgnoreCase) || Name.StartsWith("Run", StringComparison.OrdinalIgnoreCase)
-            ? "Movement" : Action.File == AnimationCatalogue.Common ? "Common" : "Class";
-    public bool CanCompare => Status == "Direct" && Uses.Any(u => !u.Disabled && !u.Selector);
+            ? "Movement" : Uses.Count == 0 ? "Other" : Action.File == AnimationCatalogue.Common ? "Common" : "Class";
+    public bool CanCompare => Clip is { } clip &&
+        clip.Set.Info.Sequences.Count(s => s.Name.Equals(clip.Sequence.Name, StringComparison.OrdinalIgnoreCase)) == 1;
 }
 
 public sealed record AnimationCatalogue(ClassLook Look, IReadOnlyList<MotionRow> Rows, IReadOnlyList<MotionClip> Clips)
@@ -104,6 +105,14 @@ public sealed record AnimationCatalogue(ClassLook Look, IReadOnlyList<MotionRow>
             }
         }
         token.ThrowIfCancellationRequested();
-        return new(look, Resolve(actions, clips), clips);
+        var rows = Resolve(actions, clips).ToList();
+        // Locomotion, poses and other engine-driven clips need not have an action record.
+        var linked = rows.SelectMany(row => row.Matches).ToHashSet(ReferenceEqualityComparer.Instance);
+        foreach (var clip in clips.Where(c => !linked.Contains(c)))
+        {
+            var name = clip.Sequence.Name;
+            rows.Add(new(new(clip.Set.Info.Name, new(0, name, []), new(name)), name, [], [clip], []));
+        }
+        return new(look, rows, clips);
     }
 }

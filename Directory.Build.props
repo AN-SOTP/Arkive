@@ -6,7 +6,7 @@
     <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
     <Deterministic>true</Deterministic>
     <DeterministicSourcePaths>true</DeterministicSourcePaths>
-    <Version>0.9.8</Version>
+    <Version>0.9.9</Version>
     <Authors>Arkive contributors</Authors>
     <Copyright>Copyright (c) 2026 Arkive contributors</Copyright>
     <PackageLicenseExpression>AGPL-3.0-only</PackageLicenseExpression>
@@ -14,4 +14,17 @@
     <DebugType Condition="'$(Configuration)' == 'Release'">none</DebugType>
     <DebugSymbols Condition="'$(Configuration)' == 'Release'">false</DebugSymbols>
   </PropertyGroup>
+  <!-- Build-AnimationTools.ps1 generates both helpers and their notices.
+       Optional for source-only builds; required by the installer. -->
+  <PropertyGroup>
+    <MotionCodecDir Condition="'$(MotionCodecDir)' == ''">$(MSBuildThisFileDirectory)tools/animations/bin</MotionCodecDir>
+  </PropertyGroup>
+  <ItemGroup Condition="Exists('$(MotionCodecDir)/Arkive.MotionCodec.exe') and ('$(MSBuildProjectName)' == 'Arkive.App' or '$(MSBuildProjectName)' == 'Arkive.Cli' or '$(MSBuildProjectName)' == 'Arkive.SmokeTests')">
+    <Content Include="$(MotionCodecDir)/Arkive.MotionCodec.exe;$(MotionCodecDir)/Arkive.MotionCodec.ACL-LICENSE.txt;$(MotionCodecDir)/Arkive.MotionCodec.RTM-LICENSE.txt"
+             Link="%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+  </ItemGroup>
+  <ItemGroup Condition="Exists('$(MotionCodecDir)/Arkive.FbxSamples.exe') and ('$(MSBuildProjectName)' == 'Arkive.App' or '$(MSBuildProjectName)' == 'Arkive.Cli' or '$(MSBuildProjectName)' == 'Arkive.SmokeTests')">
+    <Content Include="$(MotionCodecDir)/Arkive.FbxSamples.exe;$(MotionCodecDir)/Arkive.FbxSamples.ufbx-LICENSE.txt"
+             Link="%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+  </ItemGroup>
 </Project>

@@ -61,7 +61,7 @@ public sealed class OutfitLookResolution
                     inGame++;
             }
         }
-        return new ArkiveModGameDataStatus(winning, overridden, tied, winning > 0 && inGame == winning);
+        return new ArkiveModGameDataStatus(winning, overridden, tied, winning > 0 && inGame == winning) { Installed = inGame };
     }
 
     public static bool Same(IReadOnlyList<OutfitLookEdit> left, IReadOnlyList<OutfitLookEdit> right) =>

@@ -1,4 +1,4 @@
-# Developer-only encoder and readback tool. Use upstream ACL v1.3.5 with its pinned RTM submodule.
+# Animation encoder and readback tool. Use upstream ACL v1.3.5 with its pinned RTM submodule.
 param([Parameter(Mandatory)][string]$Acl, [Parameter(Mandatory)][string]$Output, [switch]$ReferenceCheck)
 $ErrorActionPreference = 'Stop'
 $Acl = (Resolve-Path $Acl).Path

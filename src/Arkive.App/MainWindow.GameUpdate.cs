@@ -19,15 +19,15 @@ public partial class MainWindow
 
     private string KnownGameBuildPath => Path.Combine(_projectRoot, "cache", "game-build.txt");
 
-    private ArkiveModLibraryEntry[] ModsNeedingRebase() => _arkiveModLibraryManifest.Mods
-        .Where(mod => mod.Enabled && _modsNeedingGameUpdate.GetValueOrDefault(mod.ModId) == mod.FileSha256)
-        .ToArray();
+    private ArkiveModLibraryEntry[] ModsNeedingRebase() =>
+        _modLibraryRows.Where(row => row.NeedsGameUpdate).Select(row => row.Entry).ToArray();
 
     private void UpdateGameUpdateActions()
     {
         if (ModLibraryRebaseButton is null) return;
         var idle = ModLibraryIdle && !_clientUpdateAuditBusy;
         ModLibraryCheckUpdateButton.IsEnabled = idle;
+        ModRepairAllButton.IsEnabled = ModRepairReviewButton.IsEnabled = idle;
         var mods = ModsNeedingRebase().Length;
         ModLibraryRebaseButton.Visibility = mods > 0 || (_safeRebaseOffered && CanRebaseSafeClientProjects)
             ? Visibility.Visible : Visibility.Collapsed;
@@ -45,7 +45,7 @@ public partial class MainWindow
     private async Task CheckAfterGameUpdateAsync()
     {
         if (!ModLibraryIdle || _clientUpdateAuditBusy) return;
-        await RunModApplyAsync(previewOnly: true);
+        await RunModApplyAsync(previewOnly: true, checkUpdate: true);
         // Without a plan the check stopped, and the status line says why.
         if (_lastModApplyPlan is not { } plan) return;
 
@@ -85,34 +85,29 @@ public partial class MainWindow
         }
         else if (audit?.Report.RequiresRestoreBeforeUpdateCheck == true)
         {
-            lines.Add("Some game files still hold Arkive mods from before the update. Choose Restore mod changes, then check again.");
+            lines.Add("Some packages are still modded. Restore mod changes is only needed for a full check of the original packages. Installed components are checked separately below.");
             warn = true;
         }
         else if (audit is not null)
             lines.Add("The updated game files are ones Arkive can read and change.");
 
-        if (enabled == 0)
-            lines.Add("No mods are enabled, so no mod needs anything.");
-        else if (rebase.Length > 0)
+        if (_modLibraryRows.Any(row => row.NeedsAttention))
         {
-            lines.Add((rebase.Length == 1 ? "1 mod needs" : $"{rebase.Length:N0} mods need") +
-                      " rebasing because the update changed what they replace:\n" +
-                      string.Join("\n", rebase.Take(10).Select(mod => $"  • {mod.Manifest.Name}")) +
-                      (rebase.Length > 10 ? $"\n  • and {rebase.Length - 10:N0} more" : string.Empty) +
-                      "\nChoose " + ModLibraryRebaseButton.Content + ", then Apply changes.");
+            lines.Add(UpdateDetails());
             warn = true;
         }
-        else if (!plan.CanApply)
+        else if (enabled == 0 && !plan.HasChanges)
+            lines.Add("No mods are enabled.");
+        else if (plan.CanApply)
+            lines.Add(plan.HasChanges ? "Review the remaining changes in Apply Plan." :
+                "Every enabled mod's winning components are installed.");
+        if (!plan.CanApply)
         {
-            lines.Add("Some mods can't be applied yet. The Apply Plan below says why.");
+            lines.Add("Full apply is blocked:\n" + string.Join("\n", plan.BlockingProblems.Distinct().Select(p => "  • " + p)));
             warn = true;
         }
-        else if (_safeRebaseOffered)
-            lines.Add("Your mods are ready. Choose Rebase mods to move their working files onto the updated game files, then Apply changes.");
-        else
-            lines.Add(plan.HasChanges
-                ? "Your mods are ready. Choose Apply changes to put them in the game."
-                : "Your mods are ready and already in the game. Nothing needs doing.");
+        if (_safeRebaseOffered)
+            lines.Add("Rebase mods can also move unchanged working files onto the new client.");
 
         var summary = string.Join("\n\n", lines);
         ModLibraryStatusText.Text = summary.Replace("\n", " ");
@@ -169,6 +164,9 @@ public partial class MainWindow
         {
             try
             {
+                var scoped = ModsNeedingRebase().Select(m => m.ModId).ToHashSet(StringComparer.OrdinalIgnoreCase);
+                var verified = mods.Any(m => scoped.Contains(m.ModId))
+                    ? await Task.Run(() => _arkiveModApply.CheckUpdateAsync()) : null;
                 if (projects > 0)
                 {
                     UpdateBusy("Rebasing working files…");
@@ -186,14 +184,15 @@ public partial class MainWindow
                         $"Mod {number + 1:N0} of {mods.Count:N0}, asset {Math.Min(update.Done + 1, update.Total):N0} of {update.Total:N0}. No game file is changed."));
                     try
                     {
-                        var outcomes = await _arkiveModApply.UpdateModForCurrentClientAsync(mod.ModId, assets);
+                        var outcomes = verified != null && scoped.Contains(mod.ModId)
+                            ? await _arkiveModApply.RebaseChangedAsync(mod.ModId, verified, assets)
+                            : await _arkiveModApply.UpdateModForCurrentClientAsync(mod.ModId, assets);
                         foreach (var outcome in outcomes)
                             Log($"Mod asset update: mod={mod.ModId}, asset={outcome.DisplayName}, " +
                                 $"succeeded={outcome.Succeeded}, changed={outcome.Changed}, message={outcome.Message}");
                         var failed = outcomes.Where(outcome => !outcome.Succeeded).ToArray();
                         if (failed.Length == 0)
                         {
-                            _modsNeedingGameUpdate.Remove(mod.ModId);
                             rebasedIds.Add(mod.ModId);
                         }
                         else
@@ -212,6 +211,11 @@ public partial class MainWindow
                     unsaved.AddRange(await SaveRebasedModsAsync(rebasedIds));
                 }
             }
+            catch (Exception exception) when (ArkiveModApplyService.IsOperational(exception))
+            {
+                problems.Add(exception.Message);
+                Log($"Rebase check failed: {exception}");
+            }
             finally
             {
                 _modLibraryBusy = false;
@@ -229,12 +233,12 @@ public partial class MainWindow
                        string.Join("\n", problems.Take(12).Select(problem => $"  • {problem}"));
         message += unsaved.Count + problems.Count == 0
             ? " Choose Apply changes to put your mods in the game."
-            : "\n\nApply changes still puts every other enabled mod in the game.";
+            : "\n\nUse Repair all to review independent changes.";
         ArkiveDialog.Show(this, message.Trim(), title, MessageBoxButton.OK,
             unsaved.Count + problems.Count == 0 ? MessageBoxImage.Information : MessageBoxImage.Warning,
             showArtwork: problems.Count > 0);
         // The Apply Plan shows what Apply changes will now do.
-        await RunModApplyAsync(previewOnly: true);
+        await RunModApplyAsync(previewOnly: true, checkUpdate: true);
     }
 
     /// <summary>
@@ -340,7 +344,7 @@ public partial class MainWindow
 
             var text = "Lost Ark has been updated since you last used Arkive. Updates can replace the game files Arkive changes.\n\n" +
                        (hasMods
-                           ? "Mods: in the Mods tab, choose Check after game update. If it finds mods to rebase, choose Rebase mods. Then choose Apply changes.\n\n"
+                           ? "Mods: check installed packages and archives. Review missing changes with Repair all. Use Rebase mods for assets the update changed.\n\n"
                            : string.Empty) +
                        (undone.Count == 0 ? string.Empty :
                            "The update also put back the game's own:\n" + string.Join("\n", undone.Select(line => $"  • {line}")) + "\n\n");

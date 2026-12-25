@@ -1,0 +1,28 @@
+Arkive 0.9.9 adds animation modding, better checks for mods after a game update and Combat Power estimates for support builds.
+
+### Explore → Animations
+
+- Search a class’s emotes, stances, movement, interactions and skills by name, command, ID or animation. Double-click a clip to open it in the Asset Viewer or right-click for preview and replacement options.
+- Choose **Preview full action** to watch linked skill stages together. Select a variant and toggle weapons and VFX separately in the viewer. Previews follow recorded stages and effects, not live inputs or server decisions.
+- Check which actions and classes share a clip before replacing it. A replacement affects every use of that clip.
+
+### Create animation mods
+
+- Swap a clip with a compatible animation from the same set, or choose **Retarget FBX…** to fit a humanoid animation to the selected character. No Blender installation is required.
+- Import one animated take using Mixamo, common Unreal mannequin or Bip001 bone names. Set **Plays** to repeat a loop up to four times. Check the mapped joints and fitted speed, then use **Compare in 3D** to inspect the result.
+- For precise edits, choose **Export rig…**, animate the neutral skeleton and use **Load GLB…** to import your baked clip.
+- Choose **Add to Mods** to create a disabled mod or **Save .arkive…** to share it. Enable one replacement per clip and apply with the game closed. Recipients need Arkive 0.9.9 or later for animation mods.
+- Replacements preserve the original clip’s timing and events. They don’t change hit timing, movement rules or skill effects. Clips without a verified rig or usable timing cannot be replaced. Check foot contact and hand placement on each body type.
+
+### After a game update
+
+- **Check after game update** now catches partially installed mods, including outfits whose meshes remain installed but whose material assignments were reset. Checks cover packages, game tables, action data and item looks.
+- The **Mods** banner and **Needs attention** and **Partially applied** filters show affected mods across restarts. Choose **Review** to see what’s missing.
+- **Repair all** rechecks files and asks for confirmation before applying compatible repairs. Blocked changes, dependent files, drafts and restores stay out of the repair. Rebase changed assets separately.
+- The CLI reports installed and missing components. Use **arkive-update** with **--package** to rebase a specific package in a mod.
+
+### Support builds and character previews
+
+- **Combat Power on Tooltips**, **Combat Power per Gold**, **Compare With Me** and **Bracelet Reroll Judge** now account for support builds. Open your own profile after logging in or changing builds so the tweaks can read your current stats.
+- Support estimates weigh Buff Power and Shield & Heal separately. Comparisons hold Max HP constant, and some effects require English tooltips.
+- Corrected eye reflections and reduced white highlights on dyed hair in the native 3D viewer.

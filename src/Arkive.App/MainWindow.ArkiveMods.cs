@@ -523,6 +523,7 @@ public partial class MainWindow : Window
         var row = ModLibraryGrid.SelectedItem as ModLibraryRow;
         var hasRow = row is not null && !row.Status.FileMissing;
         ModLibraryApplyButton.IsEnabled = idle;
+        if (MotionLibrary != null) UpdateMotionButtons();
         ModLibraryProgressBar.Visibility = _modLibraryBusy && !_savingSelection ? Visibility.Visible : Visibility.Collapsed;
         ModProfilesButton.IsEnabled = idle;
         ModLibraryNewButton.IsEnabled = idle;
@@ -1433,7 +1434,7 @@ public partial class MainWindow : Window
         }
     }
 
-    private async Task RunModApplyAsync(bool previewOnly, string? previewModId = null)
+    private async Task RunModApplyAsync(bool previewOnly, string? previewModId = null, bool checkUpdate = false, bool repair = false)
     {
         if (!ModLibraryIdle) return;
         _modLibraryBusy = true;
@@ -1455,10 +1456,13 @@ public partial class MainWindow : Window
             // copy per asset outside mods included, a project for every package), now done when it is first needed.
             await PreparePackageWorkspaceOnceAsync();
             // Without a save in between, the plan reuses the working files read to look for unsaved changes.
-            var unsavedChecked = previewOnly ? null : await SaveEnabledModChangesAsync();
-            var modsSaved = !previewOnly && unsavedChecked is null;
+            var unsavedChecked = previewOnly || repair ? null : await SaveEnabledModChangesAsync();
+            var modsSaved = !previewOnly && !repair && unsavedChecked is null;
             var planStarted = clock.Elapsed;
-            var plan = previewModId is not null ? await _arkiveModApply.PreviewModAsync(previewModId)
+            var verify = checkUpdate || repair || (previewOnly && previewModId == null && _updateReport?.Issues.Count > 0);
+            if (verify) ModLibraryStatusText.Text = "Verifying mod files, installed packages and archives…";
+            var plan = verify ? await Task.Run(() => _arkiveModApply.CheckUpdateAsync())
+                : previewModId is not null ? await _arkiveModApply.PreviewModAsync(previewModId)
                 : unsavedChecked is not null ? await _arkiveModApply.PlanAsync(unsavedChecked)
                 : await _arkiveModApply.PlanAsync();
             var planSeconds = (clock.Elapsed - planStarted).TotalSeconds;
@@ -1466,16 +1470,28 @@ public partial class MainWindow : Window
             _lastModApplyPlan = plan;
             ModLibraryPlanGrid.ItemsSource = plan.Packages.Select(package => new ModPlanRow(package)).ToArray();
             ModLibraryPlanTab.IsSelected = true;
-            // A full plan names every enabled mod the game update changed; a one-mod preview speaks only for that mod.
-            if (previewModId is null) _modsNeedingGameUpdate.Clear();
-            else _modsNeedingGameUpdate.Remove(previewModId);
-            foreach (var modId in plan.ModsNeedingClientUpdate)
-                if (_arkiveModLibraryManifest.Find(modId) is { } mod)
-                    _modsNeedingGameUpdate[mod.ModId] = mod.FileSha256;
+            // Do not overwrite a real post-update warning with a hypothetical selection.
+            if (previewModId == null && (verify || plan.ModsNeedingClientUpdate.Count > 0))
+                RememberUpdateReport(plan);
+            if (repair)
+            {
+                plan = ArkiveModApplyService.CompatibleRepairs(plan);
+                if (!plan.HasChanges)
+                {
+                    await RefreshArkiveModsAsync("repair check", installRead: InstallStateRead.Recheck);
+                    ArkiveDialog.Show(this, _modLibraryRows.Any(r => r.NeedsAttention)
+                        ? "No independent changes can be repaired yet.\n\n" + UpdateDetails()
+                        : _lastModApplyPlan.CanApply && !_lastModApplyPlan.HasChanges
+                            ? "All enabled mods are installed." : "Nothing can be repaired automatically. Review the Apply Plan.",
+                        "Repair all", MessageBoxButton.OK, MessageBoxImage.Information);
+                    return;
+                }
+            }
             // A plan that needs an answer asks first and the Mods list is refreshed after (3-5 s), unless mods were
             // just saved: then the list behind the question shows them as saved.
             var asks = plan.CanApply && plan.HasChanges && !previewOnly;
-            if (!asks || modsSaved) await RefreshArkiveModsAsync("apply plan reviewed");
+            if (!asks || modsSaved || repair) await RefreshArkiveModsAsync("apply plan reviewed",
+                installRead: verify ? InstallStateRead.Recheck : InstallStateRead.Usual);
             Log($"Mod apply plan: canApply={plan.CanApply}, changes={plan.HasChanges}, packages={plan.Packages.Count}, " +
                 $"summary={plan.Summary}, problems={string.Join(" | ", plan.BlockingProblems)}, " +
                 $"warnings={string.Join(" | ", plan.Warnings)}, took={clock.Elapsed.TotalSeconds:N1}s (plan {planSeconds:N1}s).");
@@ -1493,16 +1509,16 @@ public partial class MainWindow : Window
             }
             if (!plan.HasChanges || previewOnly)
             {
-                if (!previewOnly) RememberAppliedProfile(plan);
+                if (!previewOnly && !repair) RememberAppliedProfile(plan);
                 return;
             }
             var overlaps = OverlapRows(plan.Resolution.EnabledOverlaps())
                 .Where(row => !row.Tied)
                 .Select(row => new OverlapComparison(row.Winner.SentenceLabel, row.Other.Label, row.SharedAssets.Count,
                     row.Winner.Priority == row.Other.Priority)).ToArray();
-            if (!ModApplyDialogs.Review(this, plan, overlaps))
+            if (!ModApplyDialogs.Review(this, plan, overlaps, repair))
             {
-                if (!modsSaved)
+                if (!modsSaved && !repair)
                 {
                     await RefreshArkiveModsAsync("apply plan reviewed");
                     ModLibraryStatusText.Text = plan.Summary;
@@ -1512,7 +1528,8 @@ public partial class MainWindow : Window
 
             changedGame = true;
             var result = await ApplyProgressDialog.Run(this, plan,
-                progress => _arkiveModApply.ApplyAsync(plan.Fingerprint, progress), update =>
+                progress => repair ? _arkiveModApply.RepairAsync(plan.Fingerprint, progress)
+                    : _arkiveModApply.ApplyAsync(plan.Fingerprint, progress), update =>
             {
                 ModLibraryProgressBar.Maximum = Math.Max(1, update.TotalSteps);
                 ModLibraryProgressBar.Value = Math.Min(update.Step, update.TotalSteps);
@@ -1529,13 +1546,30 @@ public partial class MainWindow : Window
             if (result.Succeeded)
             {
                 ModLibraryStatusText.Text = "Removing package builds the rebuilt packages no longer need…";
-                RememberAppliedProfile(plan);
+                if (!repair) RememberAppliedProfile(plan);
                 await CleanUpAfterApplyAsync(result);
             }
             var summary = $"Set up {result.SetUpAssetCount:N0} asset(s), rebuilt {result.RebuiltPackageCount:N0}, " +
                           $"installed {result.InstalledPackageCount:N0}, and restored {result.RestoredPackageCount:N0} package(s) " +
                           $"in {result.Duration.TotalSeconds:N1}s.";
             ModLibraryStatusText.Text = result.Succeeded ? $"Mods applied. {summary}" : $"Apply finished with errors. {summary}";
+            if (repair || _updateReport?.Issues.Count > 0)
+            {
+                ModLibraryStatusText.Text = "Verifying the installed components…";
+                var remaining = await Task.Run(() => _arkiveModApply.CheckUpdateAsync());
+                _lastModApplyPlan = remaining;
+                RememberUpdateReport(remaining);
+                ModLibraryPlanGrid.ItemsSource = remaining.Packages.Select(p => new ModPlanRow(p)).ToArray();
+                await RefreshArkiveModsAsync("verified repairs", installRead: InstallStateRead.Recheck);
+                if (repair && result.Succeeded)
+                {
+                    var pending = remaining.HasChanges || !remaining.CanApply;
+                    ArkiveDialog.Show(this, $"{result.Packages.Count:N0} file(s) repaired. " +
+                        (pending ? "Some changes still need review.\n\n" + UpdateDetails() : "All enabled mods are now installed."),
+                        "Repair all", MessageBoxButton.OK, pending ? MessageBoxImage.Warning : MessageBoxImage.Information);
+                    return;
+                }
+            }
             previewRemaining = ModApplyDialogs.Result(this, result);
         }
         catch (Exception exception) when (ArkiveModApplyService.IsOperational(exception))

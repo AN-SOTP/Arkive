@@ -134,7 +134,9 @@ public sealed class GameDataArchive
         var version = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(GameVersion())))[..16];
         var folder = Path.Combine(_cacheDirectory, version);
         var path = Path.Combine(folder, database.Replace('/', '_'));
-        if (File.Exists(path)) return path;
+        // The game can replace a table without changing the archive's size or date.
+        // Refresh the cached original for rebase too, but only on explicit verification.
+        if (!ArkiveModEditSnapshot.VerifyingFiles && File.Exists(path)) return path;
 
         Directory.CreateDirectory(folder);
         foreach (var stale in Directory.EnumerateDirectories(_cacheDirectory).Where(item =>
@@ -376,9 +378,9 @@ public sealed class GameDataArchive
     {
         if (!File.Exists(ArchivePath)) return true;
         var (length, written) = Stamp(ArchivePath);
-        return length != state.AppliedLength || written != state.AppliedWriteTimeUtc &&
-            !(current is null ? ArchiveCommit.Matches(ArchivePath, state.AppliedSha256) :
-                current.Equals(state.AppliedSha256, StringComparison.OrdinalIgnoreCase));
+        return length != state.AppliedLength || !(current is null
+            ? ArkiveModEditSnapshot.MatchesArchive(ArchivePath, state.AppliedSha256, written == state.AppliedWriteTimeUtc)
+            : current.Equals(state.AppliedSha256, StringComparison.OrdinalIgnoreCase));
     }
 
     public void RefuseWhileRunning()

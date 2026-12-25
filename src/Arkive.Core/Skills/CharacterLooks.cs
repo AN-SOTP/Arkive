@@ -45,6 +45,28 @@ public static partial class CharacterLooks
         return File.Exists(path) ? path : null;
     }
 
+    // Some combat sets point at a partial outfit mesh. Find a unique base body
+    // from the looks referencing the exact AnimSet, never from a class-name guess.
+    internal static string? BodyForAnimationSet(string root, string package, string set, CancellationToken token)
+    {
+        if (FindArchive(root) is not { } path) return null;
+        using var stream = File.OpenRead(path);
+        var bodies = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var entry in LostArkDataArchive.ReadEntries(stream, token))
+        {
+            if (!entry.Path.Contains("/LookInfo/Human/EFDLChar_PC_", StringComparison.OrdinalIgnoreCase) ||
+                SpecialLook().IsMatch(Path.GetFileNameWithoutExtension(entry.Path))) continue;
+            token.ThrowIfCancellationRequested();
+            var strings = SkillActionReader.Strings(LostArkDataArchive.Read(stream, entry));
+            if (strings.Select(s => ObjectPath().Match(s)).Any(m => m.Success &&
+                    m.Groups["class"].Value.Equals("AnimSet", StringComparison.OrdinalIgnoreCase) &&
+                    m.Groups["package"].Value.Equals(package, StringComparison.OrdinalIgnoreCase) &&
+                    m.Groups["object"].Value.Equals(set, StringComparison.OrdinalIgnoreCase)) &&
+                Mesh(strings) is { } body) bodies.Add(body.Package);
+        }
+        return bodies.Count == 1 ? bodies.Single() : null;
+    }
+
     /// <summary>The default look of the class whose action file is <paramref name="classFile"/> (DRAGONKNIGHT), or null.</summary>
     public static ClassLook? ForClass(string packagesRoot, string classFile, CancellationToken cancellationToken = default)
     {

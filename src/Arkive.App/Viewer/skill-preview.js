@@ -31,6 +31,7 @@ export function createSkillPreview(context) {
 
   // Whether the chosen effect set plays a notify.
   function plays(notify) {
+    if (player.data?.fullAction && !$('actionVfx').checked) return false;
     if (notify.post && !external.post) return false;
     return !isOptional(notify.group) || notify.group.toLowerCase() === ui.effectSet;
   }
@@ -90,6 +91,16 @@ export function createSkillPreview(context) {
     },
   };
   window.arkiveSkills = { ui, player, external };
+
+  function updateActionLayers() {
+    if (!player.data?.fullAction) return;
+    // Replay the visible history to recreate socket trails when toggled while paused.
+    restart();
+    settled = null;
+    requestRender();
+  }
+  $('actionWeapons')?.addEventListener('change', updateActionLayers);
+  $('actionVfx')?.addEventListener('change', updateActionLayers);
 
   function render() {
     const offer = ui.offer;
@@ -206,7 +217,7 @@ export function createSkillPreview(context) {
     }
     const matches = new Map();
     for (const weapon of player.weapons) {
-      if (!weapon.root.visible) continue;
+      if (!weapon.root.visible && !player.data?.fullAction) continue;
       const socket = weapon.sockets?.find((item) => item.name.toLowerCase() === lower);
       const bone = socket ? bonesIn(weapon.root, true).get(socket.bone.toLowerCase()) : null;
       const mount = weapon.socket.toLowerCase();
@@ -235,8 +246,15 @@ export function createSkillPreview(context) {
     }
     for (const weapon of (weapons ?? []).filter((item) => item.part)) {
       const part = root.children.find((child) => child.userData.partName?.toLowerCase() === weapon.part.toLowerCase() && !child.userData.attached);
-      const holder = findSocket(weapon.socket);
       if (!part) continue;
+      let holder = findSocket(weapon.socket);
+      // Some gauntlets have no class-specific battle socket. Their single
+      // b_weapon_l/r root names a generic weapon_l/r socket on the body.
+      if (!holder && player.data.fullAction) {
+        const bones = bonesIn(part, false);
+        const rootName = bones.keys().next().value;
+        if (bones.size === 1 && /^b_weapon_[lr]$/.test(rootName)) holder = findSocket(rootName.slice(2));
+      }
       // A weapon whose socket the skeleton lacks would hang at the character's feet.
       part.visible = !!holder;
       if (!holder) continue;
@@ -392,6 +410,11 @@ export function createSkillPreview(context) {
     player.motion = null;
     player.origin = null;
     attachWeapons(data.weapons);
+    if (data.fullAction) {
+      $('actionWeaponsGroup').hidden = !player.weapons.length;
+      $('actionVfxGroup').hidden = !Object.keys(data.systems).length;
+      external.setTime(0);
+    }
     assets.add({ textures: data.assets?.items, meshes: data.assets?.meshes, prelude: data.assets?.prelude });
     prewarm(data);
     let at = 0;
@@ -410,7 +433,7 @@ export function createSkillPreview(context) {
     if (!player.sets.includes(ui.effectSet)) ui.effectSet = DEFAULT_SET;
     renderTimeline();
     player.clips.clear();
-    const sources = Array.isArray(data.animations) ? data.animations : [data.animations];
+    const sources = data.fullAction ? [] : Array.isArray(data.animations) ? data.animations : [data.animations];
     const wanted = [...new Set(player.stages.map((stage) => stage.anim).filter(Boolean))];
     for (const [index, anim] of wanted.entries()) {
       progress(`Loading ${data.name}'s animations (${index + 1} of ${wanted.length})…`, 0.95 + 0.05 * index / wanted.length);
@@ -473,7 +496,7 @@ export function createSkillPreview(context) {
     }
     // The areas stand where the monster is when each appears, which is known now that its animations are.
     if (external.on ? player.groundSource : true) buildGround(external.on ? player.groundSource : undefined);
-    const missing = wanted.filter(anim => !player.clips.has(anim));
+    const missing = data.fullAction ? [] : wanted.filter(anim => !player.clips.has(anim));
     player.missing = new Set(missing.map(name => name.toLowerCase()));
     status(`${data.name}${data.branch && data.branch !== 'Default' ? ` (${data.branch})` : ''}: ${player.stages.length} stage(s), ` +
       `${player.stages.reduce((n, s) => n + s.notifies.length, 0)} effect(s)${missing.length ? `, ${missing.length} animation(s) not found: ${missing.join(', ')}` : ''}.`);
@@ -484,7 +507,7 @@ export function createSkillPreview(context) {
   function replay() {
     restart();
     player.playing = true;
-    animation.begin();
+    if (!player.data.fullAction) animation.begin();
     render();
   }
 
@@ -753,7 +776,7 @@ export function createSkillPreview(context) {
     for (const weapon of player.weapons) weapon.root.visible = true;
     for (const actor of player.actors ?? []) if (actor) actor.root.visible = false;
     for (const part of player.bodyParts) part.root.visible = true;
-    animation.end();
+    if (!player.data?.fullAction) animation.end();
     requestRender();
     render();
   }
@@ -852,7 +875,8 @@ export function createSkillPreview(context) {
         (player.data?.unarmed && (/^wp_[12]$/i.test(weapon.socket) ||
           (/^wp_3$/i.test(weapon.socket) && weapon.sockets?.some(s => /^startcontrol1$/i.test(s.name)))));
       const inactiveArm = weapon.animatedArm && stage.anim && !clip?.tracks?.some(t => t.rotations > 1 || t.positions > 1);
-      weapon.root.visible = !replaced && !inactiveArm && !hiddenPart(stage, local, weapon.partIndex) &&
+      weapon.root.visible = (!player.data.fullAction || $('actionWeapons').checked) &&
+        !replaced && !inactiveArm && !hiddenPart(stage, local, weapon.partIndex) &&
         !(bone?.isBone && !stage.trackedParts?.includes(weapon.partIndex) && animation.parked?.(bone));
     }
   }
@@ -865,6 +889,19 @@ export function createSkillPreview(context) {
   function tick(now) {
     requestAnimationFrame(tick);
     if (!player.playing || !player.data) return;
+    if (player.data.fullAction) {
+      const time = animation.actionTime();
+      if (time == null) {
+        if (settled || player.effects.length) {
+          restart();
+          settled = null;
+          for (const weapon of player.weapons) weapon.root.visible = false;
+          requestRender();
+        }
+        return;
+      }
+      external.setTime(time);
+    }
     if (context.awaitingNative?.()) { player.last = now; return; }
     const dt = player.last ? Math.min(0.05, (now - player.last) / 1000) * player.speed : 0;
     player.last = now;
@@ -893,15 +930,21 @@ export function createSkillPreview(context) {
   function advanceTo(t) {
     const last = Math.ceil(t * 60 - 1e-7);
     for (let step = Math.floor(player.time * 60 + 1e-7) + 1; step < last; step++) advance(step / 60);
-    advance(t);
+    advance(t, true);
     updateGround(t);
     for (const item of player.effects) item.effect.write(external.solo);
   }
 
-  function advance(t) {
+  function advance(t, final = false) {
     const dt = Math.max(0, t - player.time);
     player.time = t;
-    if (t > player.length) {
+    if (player.data.fullAction) {
+      // The stitched body already carries the ground translation and yaw of
+      // preceding sections. Sample it at each simulation step, not a second clip.
+      const stage = player.stages[stageAt(t)];
+      animation.actionPose(t, final);
+      poseWeapons(stage, t - stage.begins);
+    } else if (t > player.length) {
       // After the last stage the character holds its final pose while the effects play out.
       const last = [...player.stages].reverse().find((stage) => stage.anim && player.clips.has(stage.anim));
       const clip = last ? player.clips.get(last.anim) : null;
@@ -1014,6 +1057,10 @@ export function createSkillPreview(context) {
           .finally(() => { if (player.loading === load) player.loading = null; });
       }
       else if (message?.type === 'load' && !message.keepView) {
+        if (player.data?.fullAction) {
+          external.on = false;
+          $('actionWeaponsGroup').hidden = $('actionVfxGroup').hidden = true;
+        }
         player.loading = null;
         stop();
         disposeWarm();
