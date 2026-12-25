@@ -16,8 +16,8 @@ internal static class AnimationCatalogueSmokeTests
         new("motion catalogue resolves callers, variants and stance alternatives conservatively", Resolve),
         new("motion catalogue checks tracks, time and event constraints before comparison", Constraints),
         new("full motion follows variant-local links, rates, repeated sections and cycles", Paths),
-        new("FBX motion maps humanoid aliases and rejects missing, ambiguous or disconnected joints", FbxMotionChecks.Verify),
-        new("FBX motion on local class rigs", () => FbxMotionChecks.Installed().GetAwaiter().GetResult(),
+        new("GLB and FBX motion sample and map humanoid rigs and reject malformed data", FbxMotionChecks.Verify),
+        new("GLB and FBX motion on local class rigs", () => FbxMotionChecks.Installed().GetAwaiter().GetResult(),
             () => Environment.GetEnvironmentVariable("ARKIVE_FBX_CLASSES") is null
                 ? new(false, "Optional local rigs not configured.") : SmokeTestPrerequisiteResult.Available),
         new("motion catalogue imports an independent baked GLB and rejects changed rigs or timing", CustomMotionChecks.Verify),

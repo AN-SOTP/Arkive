@@ -303,6 +303,7 @@ public partial class MainWindow
         items.Add(new Separator());
         Command(MotionTemplate, MotionTemplate_Click);
         Command(MotionCustom, MotionCustom_Click);
+        Command(MotionRetargetGlb, MotionCustom_Click);
         Command(MotionFbx, MotionCustom_Click);
         if (_import != null) Command(MotionClear, MotionClear_Click);
         items.Add(new Separator());
@@ -354,7 +355,8 @@ public partial class MainWindow
         var codec = File.Exists(Path.Combine(AppContext.BaseDirectory, "Arkive.MotionCodec.exe"));
         MotionCustom.IsEnabled = MotionTemplate.IsEnabled = eligible && active;
         MotionFbx.IsEnabled = eligible && active && AnimationWorkshop.FbxAvailable;
-        MotionPlays.IsEnabled = MotionFbx.IsEnabled && _import?.Fit == null;
+        MotionRetargetGlb.IsEnabled = eligible && active;
+        MotionPlays.IsEnabled = MotionRetargetGlb.IsEnabled && _import?.Fit == null;
         MotionName.IsEnabled = eligible && active;
         MotionSave.IsEnabled = eligible && MotionCompare.IsEnabled && !string.IsNullOrWhiteSpace(MotionName.Text) &&
             (_import == null || codec);
@@ -362,10 +364,10 @@ public partial class MainWindow
         MotionRigHint.Text = eligible && row?.Clip is { } clip
             ? $"{clip.Sequence.Frames} frames · {clip.Sequence.LengthSeconds:0.##} s · {AnimationWorkshop.DisplayRate(clip):0.###} fps. " +
               (_import?.Fit is { } fit
-                  ? $"FBX · {fit.Mapped} joints · {fit.Seconds:0.##} s × {fit.Repeats} fitted at {fit.Seconds * fit.Repeats / clip.Sequence.LengthSeconds:0.##}× speed." +
+                  ? $"{fit.Format} · {fit.Mapped} joints · {fit.Seconds:0.##} s × {fit.Repeats} fitted at {fit.Seconds * fit.Repeats / clip.Sequence.LengthSeconds:0.##}× speed." +
                     (fit.PelvisMotion ? "" : " This set locks pelvis movement.")
-                  : "GLB: bake one linear clip on the exported rig. Keep the root and rest pose unchanged. " +
-                    (AnimationWorkshop.FbxAvailable ? "FBX: one humanoid take. Set Plays before importing a loop." : "FBX reader missing in this build.")) +
+                  : "Load GLB: one linear clip baked on the exported rig. Retarget: one humanoid clip. Set Plays before importing a loop." +
+                    (AnimationWorkshop.FbxAvailable ? "" : " FBX reader missing in this build.")) +
               (codec ? "" : " This build lacks the encoder. Custom clips can only be previewed.")
             : "";
         MotionSaveHint.Text = eligible
@@ -431,15 +433,17 @@ public partial class MainWindow
     private async void MotionCustom_Click(object sender, RoutedEventArgs e)
     {
         bool fbx = sender == MotionFbx;
-        int repeats = fbx ? MotionPlays.SelectedIndex + 1 : 1;
+        bool retargetGlb = sender == MotionRetargetGlb;
+        int repeats = fbx || retargetGlb ? MotionPlays.SelectedIndex + 1 : 1;
         var open = new Microsoft.Win32.OpenFileDialog
         {
-            Filter = fbx ? "Humanoid animation (*.fbx)|*.fbx" : "Baked animation (*.glb)|*.glb"
+            Filter = fbx ? "Humanoid animation (*.fbx)|*.fbx" : retargetGlb
+                ? "Humanoid animation (*.glb)|*.glb" : "Baked animation (*.glb)|*.glb"
         };
         if (open.ShowDialog(this) != true) return;
-        await RunMotionAsync(fbx ? "Mapping FBX joints and fitting the motion…" : "Checking the reference rig, timing and curves…", async (row, clean, token) =>
+        await RunMotionAsync(fbx || retargetGlb ? "Mapping joints and fitting the motion…" : "Checking the reference rig, timing and curves…", async (row, clean, token) =>
         {
-            var result = await Task.Run(() => AnimationWorkshop.ImportAsync(clean, row, open.FileName, token, repeats), token);
+            var result = await Task.Run(() => AnimationWorkshop.ImportAsync(clean, row, open.FileName, token, repeats, retargetGlb), token);
             token.ThrowIfCancellationRequested();
             MotionDonor.SelectedIndex = -1;
             _import = result;

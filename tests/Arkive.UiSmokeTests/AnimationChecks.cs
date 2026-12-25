@@ -154,7 +154,8 @@ internal static class AnimationChecks
             Check(window.MotionTable.Items.Count == 1 && window.MotionOriginal.IsEnabled &&
                 window.MotionDonor.Items.Count == 1 && window.MotionCompare.IsEnabled && window.MotionSave.IsEnabled, "Compatible pair was not offered.");
             Check(window.MotionFbx.IsEnabled == AnimationWorkshop.FbxAvailable && window.MotionPlays.SelectedIndex == 0 &&
-                window.MotionCustom.IsEnabled && window.MotionTemplate.IsEnabled && window.MotionName.Text.Contains("Second") &&
+                window.MotionCustom.IsEnabled && window.MotionRetargetGlb.IsEnabled && window.MotionPlays.IsEnabled &&
+                window.MotionTemplate.IsEnabled && window.MotionName.Text.Contains("Second") &&
                 window.MotionRigHint.Text.Contains("3 frames"), "Missing custom authoring controls.");
             window.MotionName.Clear();
             Check(!window.MotionSave.IsEnabled && !window.MotionLibrary.IsEnabled, "Blank names allowed.");
@@ -177,10 +178,12 @@ internal static class AnimationChecks
                 "Full preview missing from menu.");
             Check(window.MotionTable.ContextMenu.Items.OfType<MenuItem>().Any(i => i.IsEnabled == AnimationWorkshop.FbxAvailable &&
                 Equals(i.Header, window.MotionFbx.Content)), "Missing FBX context menu.");
+            Check(window.MotionTable.ContextMenu.Items.OfType<MenuItem>().Any(i => i.IsEnabled &&
+                Equals(i.Header, window.MotionRetargetGlb.Content)), "Missing GLB retarget context menu.");
             window.MotionQuery.Clear();
             window.MotionLink.SelectedItem = "Unresolved";
-            Check(!window.MotionFull.IsEnabled && !window.MotionFbx.IsEnabled && !window.MotionPlays.IsEnabled,
-                "Stale full preview or FBX controls for unresolved row.");
+            Check(!window.MotionFull.IsEnabled && !window.MotionFbx.IsEnabled && !window.MotionRetargetGlb.IsEnabled &&
+                !window.MotionPlays.IsEnabled, "Stale full preview or retarget controls for unresolved row.");
             Check(window.MotionTable.Items.Count == 1 && !window.MotionOriginal.IsEnabled &&
                 !window.MotionCompare.IsEnabled && !window.MotionSave.IsEnabled && !window.MotionCustom.IsEnabled, "Unresolved target enabled a preview or save.");
             window.MotionQuery.Text = "not found";

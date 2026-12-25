@@ -10,10 +10,10 @@ namespace Arkive.Core.Animations;
 /// <summary>Keep the validated curves, not a path to a file that can change between compare and save.</summary>
 public sealed record MotionImport(MotionClip Target, AuthoredMotion Curves, byte[] Preview)
 {
-    public FbxFit? Fit { get; init; }
+    public MotionFit? Fit { get; init; }
 }
 
-public sealed record FbxFit(double Seconds, int Repeats, int Mapped, bool PelvisMotion);
+public sealed record MotionFit(string Format, double Seconds, int Repeats, int Mapped, bool PelvisMotion);
 
 public static class AnimationWorkshop
 {
@@ -33,20 +33,23 @@ public static class AnimationWorkshop
 
     public static bool FbxAvailable => File.Exists(FbxTake.Helper);
 
-    public static async Task<MotionImport> ImportAsync(string clean, MotionRow row, string glb, CancellationToken token, int repeats = 1)
+    public static async Task<MotionImport> ImportAsync(string clean, MotionRow row, string glb, CancellationToken token, int repeats = 1, bool retargetGlb = false)
     {
         bool fbx = Path.GetExtension(glb).Equals(".fbx", StringComparison.OrdinalIgnoreCase);
         if (new FileInfo(glb).Length > 128 * 1024 * 1024) throw new InvalidDataException("Motion file exceeds 128 MiB.");
         var (target, rig, hz) = Reference(clean, row, token);
-        if (fbx)
+        if (fbx || retargetGlb)
         {
             var set = target.Set.Info;
-            var take = await FbxTake.SampleAsync(glb, target.Sequence.Frames!.Value, repeats, token).ConfigureAwait(false);
+            int frames = target.Sequence.Frames!.Value;
+            var take = fbx
+                ? await FbxTake.SampleAsync(glb, frames, repeats, token).ConfigureAwait(false)
+                : GlbTake.Read(await File.ReadAllBytesAsync(glb, token).ConfigureAwait(false), frames, repeats, token);
             var motion = HumanoidRetarget.Convert(take, rig, set.Translation, hz, token, out int mapped);
             var preview = ModelViewerAnimationService.PackCustom(motion.Bake(rig, set), set.TrackBones);
             return new(target, motion, preview)
             {
-                Fit = new(take.Seconds, repeats, mapped, set.Translation.Animates("bip001-pelvis", false))
+                Fit = new(fbx ? "FBX" : "GLB", take.Seconds, repeats, mapped, set.Translation.Animates("bip001-pelvis", false))
             };
         }
         return Import(target, rig, hz, await File.ReadAllBytesAsync(glb, token).ConfigureAwait(false));

@@ -1,4 +1,4 @@
-Arkive 0.9.9 adds animation modding, better checks for mods after a game update and Combat Power estimates for support builds.
+Arkive 0.9.9 adds animation modding with automatic GLB and FBX retargeting, better checks for mods after a game update and Combat Power estimates for support builds.
 
 ### Explore → Animations
 
@@ -6,13 +6,17 @@ Arkive 0.9.9 adds animation modding, better checks for mods after a game update 
 - Choose **Preview full action** to watch linked skill stages together. Select a variant and toggle weapons and VFX separately in the viewer. Previews follow recorded stages and effects, not live inputs or server decisions.
 - Check which actions and classes share a clip before replacing it. A replacement affects every use of that clip.
 
-### Create animation mods
+### Three ways to create animation mods
 
-- Swap a clip with a compatible animation from the same set, or choose **Retarget FBX…** to fit a humanoid animation to the selected character. No Blender installation is required.
-- Import one animated take using Mixamo, common Unreal mannequin or Bip001 bone names. Set **Plays** to repeat a loop up to four times. Check the mapped joints and fitted speed, then use **Compare in 3D** to inspect the result.
-- For precise edits, choose **Export rig…**, animate the neutral skeleton and use **Load GLB…** to import your baked clip.
-- Choose **Add to Mods** to create a disabled mod or **Save .arkive…** to share it. Enable one replacement per clip and apply with the game closed. Recipients need Arkive 0.9.9 or later for animation mods.
-- Replacements preserve the original clip’s timing and events. They don’t change hit timing, movement rules or skill effects. Clips without a verified rig or usable timing cannot be replaced. Check foot contact and hand placement on each body type.
+In **Explore → Animations**, select the clip you want to replace. No Blender installation is required.
+
+- **Automatically retarget a GLB or FBX.** Choose **Retarget GLB…** or **Retarget FBX…** to map a humanoid animation to the selected character and fit it to the clip’s duration. Both recognise Mixamo, common Unreal mannequin and Bip001 bone names. For a loop, set **Plays** to 1–4 before importing. Check the mapped joint count and fitted speed.
+- **Edit the exact rig in GLB.** Choose **Export rig…**, animate the neutral skeleton in your editor, then bake the clip and choose **Load GLB…**. Keep the exported hierarchy, rest pose, root and timing unchanged. This option validates your edits without retargeting.
+- **In-game swap · Reuse another animation.** Select a compatible clip from the same animation set with matching timing. For example, make **Surprised** play **Encourage** instead.
+
+Use **Compare in 3D** to check the result, especially hands, feet and loop seams. Choose **Add to Mods** to create a disabled mod or **Save .arkive…** to share it. Enable one replacement per clip and apply with the game closed. Recipients need Arkive 0.9.9 or later for animation mods.
+
+Replacements preserve the original clip’s timing and events. They don’t change hit timing, movement rules or skill effects. Clips without a verified rig or usable timing cannot be replaced.
 
 ### After a game update
 

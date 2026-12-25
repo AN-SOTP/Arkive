@@ -2155,14 +2155,17 @@
                                     <WrapPanel Margin="0,5,0,0">
                                         <Button x:Name="MotionTemplate" Content="Export rig…" Click="MotionTemplate_Click" IsEnabled="False"
                                                 ToolTip="Save the neutral reference rig with the original frame count and sample times." />
-                                        <Button x:Name="MotionCustom" Content="Load GLB…" IsEnabled="False" Click="MotionCustom_Click" />
+                                        <Button x:Name="MotionCustom" Content="Load GLB…" IsEnabled="False" Click="MotionCustom_Click"
+                                                ToolTip="Load an exact edit of the exported rig with the original timing. For other rigs use Retarget GLB." />
                                     </WrapPanel>
                                     <WrapPanel Margin="0,4,0,0">
+                                        <Button x:Name="MotionRetargetGlb" Content="Retarget GLB…" IsEnabled="False" Click="MotionCustom_Click"
+                                                ToolTip="Map one humanoid GLB animation onto this character and fit it to the selected action." />
                                         <Button x:Name="MotionFbx" Content="Retarget FBX…" IsEnabled="False" Click="MotionCustom_Click"
                                                 ToolTip="Map one humanoid take onto this character and fit it to the selected action." />
                                         <TextBlock Text="Plays" VerticalAlignment="Center" Margin="8,0,4,0" />
                                         <ComboBox x:Name="MotionPlays" Width="64" SelectedIndex="0" IsEnabled="False"
-                                                  AutomationProperties.Name="FBX plays per action"
+                                                  AutomationProperties.Name="Retargeted plays per action"
                                                   ToolTip="Set before importing. Repeat a looping take to fill a longer action. Clear the import to change this.">
                                             <ComboBoxItem Content="1×"/><ComboBoxItem Content="2×"/>
                                             <ComboBoxItem Content="3×"/><ComboBoxItem Content="4×"/>

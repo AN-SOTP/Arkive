@@ -3,6 +3,15 @@ using Arkive.Core.Extraction;
 
 namespace Arkive.Core.Animations;
 
+internal readonly record struct JointPose(Vector3 Position, Quaternion Rotation)
+{
+    public JointPose Child(JointPose local) => new(Position + Vector3.Transform(local.Position, Rotation),
+        Quaternion.Normalize(Rotation * local.Rotation));
+}
+
+internal sealed record SourceJoint(string Name, int Id, int Parent, JointPose Rest);
+internal sealed record HumanoidTake(SourceJoint[] Bones, JointPose[][] Samples, double Seconds);
+
 /// <summary>Fit one sampled, Y-up humanoid to the selected character, in model space.</summary>
 internal static class HumanoidRetarget
 {
@@ -15,7 +24,7 @@ internal static class HumanoidRetarget
         return key;
     }
 
-    private static Dictionary<int, int> Map(FbxJoint[] bones, AnimationSkeleton rig)
+    private static Dictionary<int, int> Map(SourceJoint[] bones, AnimationSkeleton rig)
     {
         var lookup = bones.Select((b, i) => (Name: Key(b.Name), Index: i)).ToLookup(x => x.Name, x => x.Index);
         var source = new Dictionary<int, int>();
@@ -24,11 +33,11 @@ internal static class HumanoidRetarget
             int target = rig.IndexOf("bip001-" + name);
             var matches = aliases.Append("bip001-" + name).SelectMany(a => lookup[Key(a)]).Distinct().ToArray();
             if (matches.Length > 1)
-                throw new InvalidDataException($"Multiple FBX joints match {name}. Export one character per file.");
+                throw new InvalidDataException($"Multiple source joints match {name}. Export one character per file.");
             if (target <= 0 || matches.Length == 0)
             {
                 if (required) throw new InvalidDataException(target <= 0 ? $"The target has no {name} track."
-                    : $"Missing FBX joint: {aliases[0]}. Use a humanoid skeleton with Mixamo, Unreal or Bip001 bone names.");
+                    : $"Missing source joint: {aliases[0]}. Use a humanoid skeleton with Mixamo, Unreal or Bip001 bone names.");
                 return;
             }
             source.Add(target, matches[0]);
@@ -71,24 +80,24 @@ internal static class HumanoidRetarget
                 ancestor = next;
             }
             if (ancestor != expected)
-                throw new InvalidDataException($"Unexpected FBX hierarchy for {bones[input].Name}. Check the limb and parent bones.");
+                throw new InvalidDataException($"Unexpected source hierarchy for {bones[input].Name}. Check the limb and parent bones.");
         }
         return source;
     }
 
     private static Vector3 Direction(Vector3 v) => v.LengthSquared() > 1e-12f && float.IsFinite(v.LengthSquared())
-        ? Vector3.Normalize(v) : throw new InvalidDataException("Degenerate FBX bind pose. Export the full rest skeleton.");
+        ? Vector3.Normalize(v) : throw new InvalidDataException("Degenerate source bind pose. Export the full rest skeleton.");
 
     private static Quaternion Align(Vector3 from, Vector3 to)
     {
         var a = Direction(from);
         var b = Direction(to);
         var q = new Quaternion(Vector3.Cross(a, b), 1 + Math.Clamp(Vector3.Dot(a, b), -1, 1));
-        if (q.LengthSquared() < 1e-10f) throw new InvalidDataException("A limb is reversed in the FBX bind pose.");
+        if (q.LengthSquared() < 1e-10f) throw new InvalidDataException("A limb is reversed in the source bind pose.");
         return Quaternion.Normalize(q);
     }
 
-    public static AuthoredMotion Convert(FbxTake take, AnimationSkeleton rig, AnimationTranslationRule rule,
+    public static AuthoredMotion Convert(HumanoidTake take, AnimationSkeleton rig, AnimationTranslationRule rule,
         float hz, CancellationToken token, out int mapped)
     {
         var source = Map(take.Bones, rig);
@@ -101,7 +110,7 @@ internal static class HumanoidRetarget
         bind[0] = rest[0];
         for (int i = 1; i < rest.Length; i++) bind[i] = bind[rig.Bones[i].ParentIndex].Child(rest[i]);
 
-        // Both poses are Y-up in metres. Derive facing from the hips, not the FBX exporter.
+        // Both poses are Y-up in metres. Derive facing from the hips, not the file exporter.
         int left = Bone("l-thigh"), right = Bone("r-thigh");
         Vector3 Across(Vector3 v) => Direction(v with { Y = 0 });
         var a = Across(take.Bones[source[left]].Rest.Position - take.Bones[source[right]].Rest.Position);

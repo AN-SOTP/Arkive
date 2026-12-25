@@ -93,28 +93,31 @@ public static class BakedMotionReader
         }
         return new(frames, hz, tracks);
 
-        AccessorView Accessor(JsonNode? id, int components)
-        {
-            if (json["accessors"] is not JsonArray accessors || json["bufferViews"] is not JsonArray views)
-                throw new InvalidDataException("Missing animation buffers.");
-            int index = Index(id, accessors.Count);
-            var accessor = accessors[index];
-            var view = views[Index(accessor?["bufferView"], views.Count)];
-            int start = (int?)view?["byteOffset"] ?? 0, length = (int?)view?["byteLength"] ?? -1;
-            int offset = (int?)accessor?["byteOffset"] ?? 0;
-            int stride = (int?)view?["byteStride"] ?? components * 4;
-            if ((int?)view?["buffer"] != 0 || accessor?["sparse"] != null || (bool?)accessor?["normalized"] == true ||
-                (int?)accessor?["componentType"] != 5126 || (int?)accessor?["count"] != frames ||
-                (string?)accessor?["type"] != (components == 1 ? "SCALAR" : $"VEC{components}") ||
-                start < 0 || offset < 0 || length < 0 || (long)start + length > size ||
-                stride < components * 4 || stride > 252 || ((start | offset | stride) % 4) != 0 ||
-                offset + (long)(frames - 1) * stride + components * 4 > length)
-                throw new InvalidDataException("Expected a complete float curve inside its declared buffer view.");
-            return glb.Accessor(index);
-        }
+        AccessorView Accessor(JsonNode? id, int components) => FloatView(glb, id, components, size, frames);
     }
 
-    private static int Index(JsonNode? value, int count) =>
+    internal static AccessorView FloatView(GlbContainer glb, JsonNode? id, int components, int size, int? expected = null)
+    {
+        var json = glb.Json;
+        if (json["accessors"] is not JsonArray accessors || json["bufferViews"] is not JsonArray views)
+            throw new InvalidDataException("Missing animation buffers.");
+        int index = Index(id, accessors.Count);
+        var accessor = accessors[index];
+        var view = views[Index(accessor?["bufferView"], views.Count)];
+        int start = (int?)view?["byteOffset"] ?? 0, length = (int?)view?["byteLength"] ?? -1;
+        int offset = (int?)accessor?["byteOffset"] ?? 0;
+        int stride = (int?)view?["byteStride"] ?? components * 4;
+        if ((int?)view?["buffer"] != 0 || accessor?["sparse"] != null || (bool?)accessor?["normalized"] == true ||
+            (int?)accessor?["componentType"] != 5126 || (int?)accessor?["count"] is not int count || count <= 0 || expected.HasValue && count != expected.Value ||
+            (string?)accessor?["type"] != (components switch { 1 => "SCALAR", 16 => "MAT4", _ => $"VEC{components}" }) ||
+            start < 0 || offset < 0 || length < 0 || (long)start + length > size ||
+            stride < components * 4 || stride > 252 || ((start | offset | stride) % 4) != 0 ||
+            offset + (long)(count - 1) * stride + components * 4 > length)
+            throw new InvalidDataException("Expected a complete float curve inside its declared buffer view.");
+        return glb.Accessor(index);
+    }
+
+    internal static int Index(JsonNode? value, int count) =>
         (int?)value is int index && (uint)index < count ? index : throw new InvalidDataException("Invalid motion index.");
 
     private static Quaternion Unit(Quaternion q) =>

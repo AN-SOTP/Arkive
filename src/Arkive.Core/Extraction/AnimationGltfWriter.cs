@@ -373,7 +373,7 @@ public static class AnimationGltfWriter
         into[0] = matrix.M11; into[1] = matrix.M12; into[2] = matrix.M13; into[3] = matrix.M14;
         into[4] = matrix.M21; into[5] = matrix.M22; into[6] = matrix.M23; into[7] = matrix.M24;
         into[8] = matrix.M31; into[9] = matrix.M32; into[10] = matrix.M33; into[11] = matrix.M34;
-        into[12] = matrix.M41; into[13] = matrix.M42; into[14] = matrix.M43; into[15] = matrix.M44;
+        into[12] = matrix.M41; into[13] = matrix.M42; into[14] = matrix.M43; into[15] = 1; // Rigid inverse binds are affine.
     }
 
     private static Vector3 PositionKey(float[] keys, int key) =>

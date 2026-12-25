@@ -1,4 +1,5 @@
 using System.Numerics;
+using Arkive.Core.Proportions;
 using Arkive.Core.Animations;
 using Arkive.Core.Archives;
 using Arkive.Core.Extraction;
@@ -12,9 +13,9 @@ namespace Arkive.SmokeTests;
 internal static class FbxMotionChecks
 {
     // Neutral arm movement, independent of any artist or game animation.
-    private static FbxTake Fixture(int frames)
+    private static HumanoidTake Fixture(int frames)
     {
-        var bones = new List<FbxJoint>();
+        var bones = new List<SourceJoint>();
         void Add(string name, int parent, Vector3 p) =>
             bones.Add(new("mixamorig:" + name, bones.Count, parent, new(p, Quaternion.Identity)));
         Add("Hips", -1, new(0, 1, 0));
@@ -40,6 +41,41 @@ internal static class FbxMotionChecks
         return new(bones.ToArray(), samples, 1);
     }
 
+    private static byte[] Glb(string mode = "LINEAR", bool skin = false)
+    {
+        using var glb = new GltfBuilder();
+        var bones = Fixture(2).Bones;
+        var matrices = new List<float>();
+        var joints = new JsonArray();
+        foreach (var b in bones)
+        {
+            var v = b.Rest.Position - (b.Parent < 0 ? Vector3.Zero : bones[b.Parent].Rest.Position);
+            var node = new JsonObject { ["name"] = b.Name, ["translation"] = GltfBuilder.Numbers(v.X, v.Y, v.Z) };
+            var children = new JsonArray();
+            foreach (var child in bones.Where(x => x.Parent == b.Id)) children.Add(child.Id);
+            if (children.Count > 0) node["children"] = children;
+            glb.AddNode(node);
+            joints.Add(b.Id);
+            var p = -b.Rest.Position;
+            matrices.AddRange([1,0,0,0, 0,1,0,0, 0,0,1,0, p.X,p.Y,p.Z,1]);
+        }
+        int root = glb.AddNode(new JsonObject { ["name"] = "Rig", ["children"] = new JsonArray(0) });
+        if (skin) glb.AddSkin(new JsonObject { ["joints"] = joints, ["inverseBindMatrices"] = glb.AddFloats(matrices.ToArray(), "MAT4") });
+        glb.AddScene("Test", [root]);
+        int times = glb.AddFloats([0, 1], "SCALAR", bounds: true);
+        var q = Quaternion.CreateFromAxisAngle(Vector3.UnitZ, .6f);
+        int values = glb.AddFloats(mode == "CUBICSPLINE"
+            ? [0,0,0,0, 0,0,0,1, 0,0,0,0, 0,0,0,0, 0,0,q.Z,q.W, 0,0,0,0]
+            : [0,0,0,1, 0,0,q.Z,q.W], "VEC4");
+        glb.AddAnimation(new JsonObject
+        {
+            ["samplers"] = new JsonArray(new JsonObject { ["input"] = times, ["output"] = values, ["interpolation"] = mode }),
+            ["channels"] = new JsonArray(new JsonObject { ["sampler"] = 0,
+                ["target"] = new JsonObject { ["node"] = 4, ["path"] = "rotation" } })
+        });
+        return glb.ToGlb();
+    }
+
     public static void Verify()
     {
         var take = Fixture(8);
@@ -52,7 +88,7 @@ internal static class FbxMotionChecks
             list.Add(new("bip001-" + names[b.Id], b.Parent + 1, Quaternion.Identity, new Vector3(v.X, -v.Z, v.Y) * 100));
         }
         var rig = new AnimationSkeleton(list);
-        AuthoredMotion Bake(FbxTake sample) =>
+        AuthoredMotion Bake(HumanoidTake sample) =>
             HumanoidRetarget.Convert(sample, rig, new(true, [], []), 30, default, out _);
         void Refuse(Action attempt)
         {
@@ -60,6 +96,41 @@ internal static class FbxMotionChecks
             catch (InvalidDataException) { return; }
             throw new InvalidOperationException("Accepted a malformed rig.");
         }
+
+        var fitted = GlbTake.Read(Glb(skin: true), 8, 1, default);
+        var rounded = GlbContainer.Parse(Glb(skin: true));
+        rounded.WriteFloat(rounded.Accessor(0), 0, 15, MathF.BitDecrement(1));
+        GlbTake.Read(rounded.ToBytes(), 8, 1, default);
+        rounded.WriteFloat(rounded.Accessor(0), 0, 15, .9f);
+        Refuse(() => GlbTake.Read(rounded.ToBytes(), 8, 1, default));
+        if (fitted.Seconds != 1 || Bake(fitted).Tracks.Single().Bone != "bip001-l-forearm" ||
+            fitted.Samples.Where((sample, i) => Vector3.Distance(sample[5].Position, take.Samples[i][5].Position) > 1e-5f).Any())
+            throw new InvalidDataException("GLB skin sampling changed the arm motion.");
+        var step = GlbTake.Read(Glb("STEP"), 5, 1, default);
+        var delayed = GlbContainer.Parse(Glb());
+        delayed.WriteFloat(delayed.Accessor(0), 0, 0, .5f);
+        var hold = GlbTake.Read(delayed.ToBytes(), 5, 1, default);
+        if (hold.Seconds != 1 || hold.Samples[2][4].Rotation != Quaternion.Identity)
+            throw new InvalidDataException("Trimmed a GLB lead-in.");
+        var loop = GlbTake.Read(Glb("CUBICSPLINE"), 5, 2, default);
+        if (step.Samples[3][4].Rotation != Quaternion.Identity || step.Samples[4][4].Rotation.Z < .29f ||
+            Math.Abs(loop.Samples[1][4].Rotation.Z - Math.Sin(.15)) > 1e-5 ||
+            loop.Samples[1][4] != loop.Samples[3][4] || loop.Samples[4][4].Rotation != Quaternion.Identity)
+            throw new InvalidDataException("Unexpected GLB interpolation or loop seam.");
+        void RejectGlb(Action<GlbContainer> damage)
+        {
+            var bad = GlbContainer.Parse(Glb());
+            damage(bad);
+            Refuse(() => GlbTake.Read(bad.ToBytes(), 8, 1, default));
+        }
+        RejectGlb(g => g.Json["nodes"]![2]!["children"] = new JsonArray(15));
+        RejectGlb(g => g.Json["nodes"]![2]!["scale"] = GltfBuilder.Numbers(1, 2, 1));
+        RejectGlb(g => g.Json["animations"]!.AsArray().Add(g.Json["animations"]![0]!.DeepClone()));
+        RejectGlb(g => g.Json["buffers"]![0]!["uri"] = "not-embedded.bin");
+        RejectGlb(g => g.Json["skins"] = new JsonArray(new JsonObject
+            { ["joints"] = new JsonArray(0), ["inverseBindMatrices"] = 0 }));
+        RejectGlb(g => g.WriteFloat(g.Accessor(0), 1, 0, 0));
+        RejectGlb(g => g.WriteFloat(g.Accessor(1), 0, 0, float.NaN));
 
         string[][] aliases = [
             take.Bones.Select(b => b.Name).ToArray(),
@@ -112,8 +183,18 @@ internal static class FbxMotionChecks
             var baked = curves.Bake(rig, set.Info);
             if (mapped != 15 || curves.Tracks.All(t => !t.Bone.Equals("bip001-l-forearm", StringComparison.OrdinalIgnoreCase)))
                 throw new InvalidDataException("Incomplete arm mapping.");
-            var preview = ModelViewerAnimationService.PackCustom(baked, set.Info.TrackBones);
-            await RoundTrip(clean, row, new(target, curves, preview));
+            var dir = Directory.CreateTempSubdirectory("arkive-glb-test-");
+            try
+            {
+                string path = Path.Combine(dir.FullName, "arm.glb");
+                await File.WriteAllBytesAsync(path, Glb(skin: true));
+                var imported = await AnimationWorkshop.ImportAsync(clean, row, path, default, retargetGlb: true);
+                if (imported.Fit is not { Format: "GLB", Mapped: 15 } || imported.Preview.Length == 0)
+                    throw new InvalidDataException("Unexpected GLB retarget result.");
+                Compare(baked, imported.Curves.Bake(rig, set.Info));
+                await RoundTrip(clean, row, imported);
+            }
+            finally { dir.Delete(true); }
 
             if (skills || key != "BERSERKER_FEMALE" || Environment.GetEnvironmentVariable("ARKIVE_FBX_FILE") is not { } file) continue;
             var result = await AnimationWorkshop.ImportAsync(clean, row, file, default, 2);
@@ -122,6 +203,22 @@ internal static class FbxMotionChecks
             if (Environment.GetEnvironmentVariable("ARKIVE_FBX_BASELINE") is not { } baseline) continue;
             var expected = AnimationWorkshop.Import(target, rig, hz, File.ReadAllBytes(baseline));
             Compare(expected.Curves.Bake(rig, set.Info), result.Curves.Bake(rig, set.Info));
+            // The old standalone test script replaced all accessors but retained an unused, stale
+            // skin. Exercise the validated skeleton-only take, separately from a real exported skin.
+            var baselineGlb = GlbContainer.Parse(File.ReadAllBytes(baseline));
+            baselineGlb.Json.Remove("skins");
+            var sampled = GlbTake.Read(baselineGlb.ToBytes(), target.Sequence.Frames.Value, 1, default);
+            var retargeted = HumanoidRetarget.Convert(sampled, rig, set.Info.Translation, hz, default, out _);
+            Compare(expected.Curves.Bake(rig, set.Info), retargeted.Bake(rig, set.Info));
+            var bytes = AnimationWorkshop.Template(target, rig, hz);
+            var exported = GlbContainer.Parse(bytes);
+            var matrices = exported.Accessor((int)exported.Json["skins"]![0]!["inverseBindMatrices"]!);
+            for (int i = 0; i < matrices.Count; i++)
+                if (exported.ReadFloat(matrices, i, 15) != 1) throw new InvalidDataException("Non-affine inverse bind.");
+            var template = GlbTake.Read(bytes, target.Sequence.Frames.Value, 1, default);
+            for (int i = 0; i < template.Bones.Length; i++)
+                if (Vector3.Distance(template.Bones[i].Rest.Position, template.Samples[0][i].Position) > .0001f)
+                    throw new InvalidDataException("Exported skin differs from the neutral pose.");
         }
         Console.WriteLine($"{classes.Length} class entries, {seen.Count} distinct clip targets");
     }
