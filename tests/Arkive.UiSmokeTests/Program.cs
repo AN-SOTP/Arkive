@@ -70,6 +70,8 @@ internal static class Program
                     CreateLibraryFixture(root);
                     await ModProfileChecks.LargeAsync(CreateWindow(root), root, args.ElementAtOrDefault(1));
                 }
+                else if (args is ["--storage-inventory", var folder])
+                    await CheckStorageInventoryAsync(root, Path.GetFullPath(folder));
                 else if (args is ["--deployment"])
                     await RunAsync(root, null, deploymentOnly: true);
                 else if (args is ["--dialogs", ..])
@@ -108,6 +110,30 @@ internal static class Program
         if (Directory.Exists(root)) Console.WriteLine($"Note: a browser process still held part of {root}; it was left for Windows to clean up.");
     }
 
+    // Exercise the real window against a large tree, without launching a session there or running cleanup.
+    private static async Task CheckStorageInventoryAsync(string root, string folder)
+    {
+        var owner = CreateWindow(root);
+        var storage = new StorageWindow(folder, Invoke<ArkiveStorageCleanup>(owner, "StorageCleanup"))
+            { ShowActivated = false, Opacity = 0, IsHitTestVisible = false };
+        var clock = System.Diagnostics.Stopwatch.StartNew();
+        var first = -1d;
+        try
+        {
+            storage.Show();
+            await UntilAsync(() =>
+            {
+                if (first < 0 && storage.Inventory.Items.Count > 0 && storage.ScanProgress.IsVisible)
+                    first = clock.Elapsed.TotalSeconds;
+                return storage.Status.Text.StartsWith("File sizes", StringComparison.Ordinal);
+            }, () => storage.Status.Text, TimeSpan.FromMinutes(2));
+            Check(storage.Inventory.Items.Count > 0 && !storage.ScanProgress.IsVisible && storage.Refresh.IsEnabled &&
+                storage.Actions.IsEnabled && storage.Policy.IsEnabled, "unfinished storage scan");
+            Console.WriteLine($"First rows: {first:N2}s. {storage.Size.Text}. {storage.Status.Text}");
+        }
+        finally { storage.Close(); owner.Close(); }
+    }
+
     private static async Task RunAsync(string root, string? screenshotDirectory, bool deploymentOnly = false)
     {
         CheckReleaseNotes(Path.Combine(root, "release-notes"));
@@ -129,7 +155,8 @@ internal static class Program
         await UntilAsync(() => ((TextBlock)storage.FindName("Status")).Text.StartsWith("File sizes", StringComparison.Ordinal),
             () => "Storage inventory did not finish");
         Check(((DataGrid)storage.FindName("Inventory")).Items.Count > 0 &&
-              ((ComboBox)storage.FindName("BuildLimit")).SelectedIndex >= 0, "Storage preferences or folders missing");
+              ((ComboBox)storage.FindName("BuildLimit")).SelectedIndex >= 0 && storage.Refresh.IsEnabled &&
+              storage.Actions.IsEnabled && !storage.ScanProgress.IsVisible, "Storage preferences or folders missing");
         storage.Close();
         Console.WriteLine("PASS: storage inventory and budget controls");
         var tabs = Control<TabControl>(window, "MainTabControl");

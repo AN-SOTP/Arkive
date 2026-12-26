@@ -12,6 +12,7 @@
                 <TextBlock FontSize="19" FontWeight="SemiBold" x:Name="Size" Text="Arkive storage"/>
             </DockPanel>
             <TextBlock Margin="0,5,0,12" TextWrapping="Wrap" x:Name="Location" Foreground="{DynamicResource TextSecondaryBrush}"/>
+            <ProgressBar x:Name="ScanProgress" Height="3" Margin="0,0,0,6" IsIndeterminate="True" Visibility="Collapsed"/>
         </StackPanel>
         <StackPanel DockPanel.Dock="Bottom" Margin="0,14,0,0">
             <WrapPanel x:Name="Policy">

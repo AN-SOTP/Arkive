@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Windows;
 using Arkive.Core.Mods;
 using static Arkive.App.MainWindow;
@@ -40,6 +41,43 @@ public partial class StorageWindow : Window
     private async void Cache_Click(object sender, RoutedEventArgs e) => await RunAsync(false);
     private async void All_Click(object sender, RoutedEventArgs e) => await RunAsync(true);
 
+    private void Display(StorageInventory scan, bool measuring)
+    {
+        Size.Text = "Arkive storage  ·  " + FormatByteSize(scan.Total) + (measuring ? " so far" : "");
+        Inventory.ItemsSource = scan.Folders.Select(f => new { f.Name, f.Files, f.Bytes, Display = FormatByteSize(f.Bytes), f.Location });
+    }
+
+    private async Task MeasureAsync(string message, CancellationToken token)
+    {
+        var clock = Stopwatch.StartNew();
+        var complete = false;
+        Status.Text = message + "Measuring folders…";
+        ScanProgress.Visibility = Visibility.Visible;
+        try
+        {
+            IProgress<(StorageInventory Scan, string Key)> progress = new Progress<(StorageInventory Scan, string Key)>(update =>
+            {
+                if (token.IsCancellationRequested || complete) return;
+                Display(update.Scan, measuring: true);
+                var category = update.Key == "." ? "Arkive" : update.Key.Replace('\\', '/');
+                Status.Text = $"{message}Measuring {category}…  ·  {update.Scan.Folders.Sum(f => f.Files):N0} files  ·  {clock.Elapsed.TotalSeconds:N1} s";
+            });
+            var scan = await Task.Run(() => StorageInventory.Scan(_root, token,
+                (partial, key) => progress.Report((partial, key))), token);
+            token.ThrowIfCancellationRequested();
+            Display(scan, measuring: false);
+            var files = scan.Folders.Sum(f => f.Files);
+            Status.Text = message + $"File sizes · {files:N0} files in {clock.Elapsed.TotalSeconds:N1} s · {FormatByteSize(scan.SharedBytes)} of hard links counted once." +
+                (scan.Skipped == 0 ? "" : $" Skipped {scan.Skipped:N0} inaccessible items or links.");
+            SessionLog.Current?.Write($"Storage inventory: files={files}, bytes={scan.Total}, shared={scan.SharedBytes}, skipped={scan.Skipped}, seconds={clock.Elapsed.TotalSeconds:N2}.");
+        }
+        finally
+        {
+            complete = true;
+            ScanProgress.Visibility = Visibility.Collapsed;
+        }
+    }
+
     private async Task RunAsync(bool? review)
     {
         var token = _stop.Token;
@@ -78,11 +116,7 @@ public partial class StorageWindow : Window
                 }
                 finally { Closing -= PreventClose; }
             }
-            var scan = await Task.Run(() => StorageInventory.Scan(_root, token), token);
-            Size.Text = "Arkive storage  ·  " + FormatByteSize(scan.Total);
-            Inventory.ItemsSource = scan.Folders.Select(f => new { f.Name, f.Files, f.Bytes, Display = FormatByteSize(f.Bytes), f.Location });
-            Status.Text = message + $"File sizes · {FormatByteSize(scan.SharedBytes)} of hard links counted once." +
-                (scan.Skipped == 0 ? "" : $" Skipped {scan.Skipped:N0} inaccessible items or links.");
+            await MeasureAsync(message, token);
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested) { }
         catch (Exception ex) when (ArkiveModApplyService.IsOperational(ex)) { Status.Text = ex.Message; }

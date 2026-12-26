@@ -33,56 +33,94 @@ public sealed record StorageFolder(string Name, string Location, long Bytes, int
 public sealed record StorageInventory(StorageFolder[] Folders, long SharedBytes, int Skipped)
 {
     public long Total => Folders.Sum(f => f.Bytes);
-    public static StorageInventory Scan(string root, CancellationToken token = default)
+    public static StorageInventory Scan(string root, CancellationToken token = default,
+        Action<StorageInventory, string>? report = null)
     {
         root = Path.GetFullPath(root);
-        var links = new HashSet<(uint, uint, uint)>();
-        var rows = new List<StorageFolder>();
-        var pending = new Stack<DirectoryInfo>();
-        pending.Push(new(root));
+        var links = new HashSet<ulong>();
+        var rows = new Dictionary<string, StorageFolder>(StringComparer.OrdinalIgnoreCase);
+        var pending = new Queue<(string Path, string Key)>();
+        pending.Enqueue((root, "."));
         var skipped = 0;
         long shared = 0;
-        while (pending.TryPop(out var folder))
+        var interval = System.Diagnostics.Stopwatch.StartNew();
+        StorageInventory Snapshot() => new(rows.Values.OrderByDescending(r => r.Bytes).ToArray(), shared, skipped);
+
+        // Batch sibling directories, never individual files. Limit outstanding results and
+        // fold them in discovery order so the same category consistently owns a shared file.
+        var options = new ParallelOptions { MaxDegreeOfParallelism = 4, CancellationToken = token };
+        var batch = new (string Path, string Key)[256];
+        var entries = Array.ConvertAll(batch, _ => new List<StorageDirectoryReader.Entry>());
+        using var readers = new ThreadLocal<StorageDirectoryReader>(() => new());
+        void Read(int i)
         {
-            token.ThrowIfCancellationRequested();
-            long bytes = 0;
-            var count = 0;
+            var list = entries[i];
+            list.Clear();
             try
             {
-                foreach (var entry in folder.EnumerateFileSystemInfos())
+                list.AddRange(readers.Value!.Read(batch[i].Path, token));
+            }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+            {
+                list.Add(new(null, 0, 0, true));
+            }
+        }
+
+        while (pending.Count > 0)
+        {
+            token.ThrowIfCancellationRequested();
+            var size = Math.Min(pending.Count, batch.Length);
+            for (var i = 0; i < size; i++) batch[i] = pending.Dequeue();
+            if (size == 1) Read(0);
+            else Parallel.For(0, size, options, Read);
+            for (var i = 0; i < size; i++)
+            {
+                token.ThrowIfCancellationRequested();
+                var (path, key) = batch[i];
+                long bytes = 0;
+                var count = 0;
+                foreach (var entry in entries[i])
                 {
-                    token.ThrowIfCancellationRequested();
-                    if (entry.Attributes.HasFlag(FileAttributes.ReparsePoint)) { skipped++; continue; }
-                    if (entry is DirectoryInfo child) { pending.Push(child); continue; }
-                    var file = (FileInfo)entry;
-                    try
+                    if (entry.Skipped) skipped++;
+                    else if (entry.Directory is { } child)
                     {
-                        if (ArkiveSupersededBuildCleanup.FileId(file.FullName) is { } id && !links.Add(id))
+                        var category = key switch
                         {
-                            shared += file.Length;
-                            continue;
-                        }
-                        count++;
-                        bytes += file.Length;
+                            "." => child,
+                            "cache" or "staging" => Path.Join(key, child),
+                            _ => key
+                        };
+                        pending.Enqueue((Path.Join(path, child), category));
                     }
-                    catch (Exception e) when (e is IOException or UnauthorizedAccessException) { skipped++; }
+                    else if (entry.Id != 0 && !links.Add(entry.Id)) shared += entry.Bytes;
+                    else
+                    {
+                        count++;
+                        bytes += entry.Bytes;
+                    }
+                }
+                if (count > 0)
+                {
+                    if (!rows.TryGetValue(key, out var row))
+                    {
+                        var name = key switch
+                        {
+                            "backups" => "Backups & recovery · protected",
+                            "mods" => "Mod library · protected",
+                            "." => "Settings & other files",
+                            _ => key.Replace(Path.DirectorySeparatorChar.ToString(), " / ").Replace('-', ' ')
+                        };
+                        row = new(name, Path.GetFullPath(Path.Combine(root, key)), 0, 0);
+                    }
+                    rows[key] = row with { Bytes = row.Bytes + bytes, Files = row.Files + count };
                 }
             }
-            catch (Exception e) when (e is IOException or UnauthorizedAccessException) { skipped++; }
-            if (count == 0) continue;
-            var parts = Path.GetRelativePath(root, folder.FullName).Split(Path.DirectorySeparatorChar);
-            var key = parts[0] is "staging" or "cache" && parts.Length > 1 ? Path.Join(parts[0], parts[1]) : parts[0];
-            var name = key switch
+            if (report != null && (interval.ElapsedMilliseconds >= 250 || batch[0].Path == root))
             {
-                "backups" => "Backups & recovery · protected",
-                "mods" => "Mod library · protected",
-                "." => "Settings & other files",
-                _ => key.Replace(Path.DirectorySeparatorChar.ToString(), " / ").Replace('-', ' ')
-            };
-            rows.Add(new(name, Path.GetFullPath(Path.Combine(root, key)), bytes, count));
+                report(Snapshot(), batch[size - 1].Key);
+                interval.Restart();
+            }
         }
-        return new(rows.GroupBy(r => r.Location, StringComparer.OrdinalIgnoreCase).Select(g =>
-            new StorageFolder(g.First().Name, g.Key, g.Sum(r => r.Bytes), g.Sum(r => r.Files)))
-            .OrderByDescending(r => r.Bytes).ToArray(), shared, skipped);
+        return Snapshot();
     }
 }

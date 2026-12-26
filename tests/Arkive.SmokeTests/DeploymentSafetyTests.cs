@@ -8,6 +8,7 @@ internal static class DeploymentSafetyTests
     [
         new("deployment rolls back packages and archives and stops on outside changes", Rollback),
         new("deployment storage respects protection, age, budgets and hard links", Storage),
+        new("deployment storage scans batches, reports partial results and cancels", ScanBatches),
         new("deployment verifies repeated profile switches, reuse and damaged alternate", Reuse),
         new("deployment rollback after a live restore preserves prior files and receipts", CancelAfterRestore),
         new("deployment reuses only verified originals for skeletal meshes", MeshCache),
@@ -116,6 +117,32 @@ internal static class DeploymentSafetyTests
         Assert(!service.RecoveryPending && Sha(file) == old, "recovery failed");
         foreach (var name in new[] { "data2.lpk", "data3.lpk", "data4.lpk" })
             Assert(File.ReadAllText(Path.Combine(ef, name)) == name, "lost original archive");
+    }
+
+    private static void ScanBatches()
+    {
+        var root = Path.Combine(fixtureDirectory, "storage-batches");
+        var category = Path.Combine(root, "staging", "패키지");
+        Directory.CreateDirectory(category);
+        File.WriteAllBytes(Path.Combine(root, "single"), [1, 2, 3]);
+        for (int i = 0; i < 320; i++)
+        {
+            var folder = Directory.CreateDirectory(Path.Combine(category, $"directory-{i:D3}"));
+            File.WriteAllBytes(Path.Combine(folder.FullName, "nested"), [0, 0]);
+            File.WriteAllBytes(Path.Combine(category, $"sample-{i:D3}"), [1]);
+        }
+        var progress = new List<long>();
+        var scan = StorageInventory.Scan(root, report: (partial, _) => progress.Add(partial.Total));
+        Assert(progress is [3, ..] && progress.SequenceEqual(progress.Order()) &&
+            scan.Total == 963 && scan.Skipped == 0 && scan.Folders.Length == 2 &&
+            scan.Folders[0].Files == 640 && scan.Folders[0].Location == category, "bad directory batch totals");
+        using var stop = new CancellationTokenSource();
+        try
+        {
+            StorageInventory.Scan(root, stop.Token, (_, _) => stop.Cancel());
+            throw new InvalidOperationException("storage ignored cancellation");
+        }
+        catch (OperationCanceledException) when (stop.IsCancellationRequested) { }
     }
 
     private static void Storage()
