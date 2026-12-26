@@ -1,0 +1,18 @@
+Arkive 0.9.11 makes applying mods safer, improves recovery after game updates and adds a storage manager for your Arkive data folder.
+
+### Applying mods and recovering interrupted changes
+
+- **Apply changes** prepares packages, game tables, item looks and supported data3.lpk changes before replacing live files. If installation fails, Arkive tries to restore the game files and installation records from just before Apply, including previously installed mods.
+- **Mods → Recover** appears if an Apply was interrupted. Close the game and use the same Arkive data folder and game installation. Recovery keeps your mod selections and stops if a game file has changed unexpectedly. On the command line, use `arkive-recover <data-folder>` to check or add `--confirm` to recover.
+- **Switching profiles** can reuse matching, verified package builds and replace an installed build directly. First-time Apply can take longer and needs temporary disk space for recovery copies.
+
+### After a game update
+
+- Arkive checks enabled mods when it detects a new game build. The review separates files eligible for repair from changes that need rebasing or manual attention. Changes affecting only inactive mods are identified separately.
+- **Repair all** rechecks the current selection before you confirm. Blocked or linked changes, drafts and removals stay pending for review.
+
+### Startup and storage
+
+- The Mod Library loads before Arkive checks for app updates. Compatible upgrades can reuse the remembered list and working-file index. Unchanged libraries need fewer background reads.
+- **Settings → Manage storage** shows folder sizes, file counts and live progress, counting hard-linked files once. Review the preview cache or all unused files before confirming cleanup. Saving limits alone does not delete files.
+- Set a preview cache target and choose how much space to keep for alternate builds after each Apply. Arkive can also reuse a verified original mesh export when preparing another mod for the same asset.
