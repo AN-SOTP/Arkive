@@ -211,6 +211,9 @@ public partial class MainWindow : Window
         }
 
         _projectRoot = Path.GetFullPath(projectRoot);
+        // Overlap reading optional hints with WPF layout. No library changes or game reads here.
+        _prefetchedRows = Task.Run(() => ArkiveModListMemory.Load(_projectRoot, RowsVersion));
+        _prefetchedIndex = Task.Run(() => WorkingFileIndex.Load(_projectRoot, WorkingVersion));
         if (_umodelBridge is not null)
         {
             var externalValidator = new UmodelModPackageExternalValidator(_umodelBridge);
@@ -391,6 +394,13 @@ public partial class MainWindow : Window
         _arkiveModLibrary = new ArkiveModLibrary(
             Path.Combine(_projectRoot, "mods"),
             Path.Combine(_projectRoot, "staging", "mod-library"));
+        _libraryWarmup = Task.Run(async () =>
+        {
+            // Parse the large embedded mod manifests during window construction. The real scan
+            // still hashes the current file before reusing this parse, and handles any errors.
+            try { await _arkiveModLibrary.LoadAsync(); }
+            catch (Exception ex) when (ArkiveModApplyService.IsOperational(ex)) { }
+        });
         _arkiveModEdits = new ArkiveModEditWorkspaces(
             _guidedTextureModWorkspace, _skeletalMeshEditWorkspaceStore,
             _staticMeshEditWorkspaceStore, _materialEditWorkspaceStore)

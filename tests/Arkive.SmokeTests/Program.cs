@@ -29,6 +29,7 @@ IReadOnlyList<IReadOnlyList<SmokeTestCase>> groups =
     MaterialSmokeTests.Cases,
     ModWorkflowSmokeTests.Cases,
     ArkiveModSmokeTests.Cases,
+    DeploymentSafetyTests.Cases,
     PackageInstallStateSmokeTests.Cases,
     PackageInstallMemoSmokeTests.Cases,
     ModAuthoringSmokeTests.Cases,
@@ -64,6 +65,11 @@ var selected = 0;
 SmokeTestEnvironment.Initialize();
 try
 {
+    if (filter == "--deployment-benchmark")
+    {
+        DeploymentBenchmark.Run();
+        return 0;
+    }
     foreach (var group in groups)
     foreach (var test in group)
     {

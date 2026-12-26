@@ -95,7 +95,7 @@ internal static class ModApplyDialogs
         }
         if (plan.Warnings.Count > 0) dialog.Note("Warning", "Review before applying", string.Join("\n", plan.Warnings));
         dialog.Note("Warning", "Before applying", "Close Lost Ark, its launcher and Easy Anti-Cheat.");
-        dialog.Hint("Arkive verifies package installs together. Each archive is a separate step. If one step fails, earlier changes may remain in the game.");
+        dialog.Hint("Arkive prepares the changes together. If installation fails it tries to put the previous files back. If interrupted, use Recover in Mods.");
         dialog.Links.Children.Add(dialog.Link("Plan details", "file", () => ShowDetails(dialog, changes)));
         return dialog.Confirm(repair ? "Repair all" : "Apply changes", "arrow");
     }

@@ -34,12 +34,17 @@ internal static class CleanupCommand
             new SkeletalMeshEditableWorkspaceStore(Path.Combine(staging, "skeletal-mesh-reconnaissance")),
             new GuidedTexturePackageWorkspace(Path.Combine(staging, "texture-mods", "_packages")),
             new ArkiveModDeploymentService(reader),
-            new ArkiveModLibrary(Path.Combine(root, "mods"), Path.Combine(staging, "mod-library")));
+            new ArkiveModLibrary(Path.Combine(root, "mods"), Path.Combine(staging, "mod-library")))
+        {
+            AlternateBudgetBytes = (long)StoragePreferences.Read(root).AlternateMiB << 20
+        };
     }
 
     public static int Run(string dataRoot, bool dryRun, string? reportPath, int? minimumAgeHours, bool json)
     {
         if (minimumAgeHours is < 0) throw new ArgumentException("--min-age-hours cannot be negative.");
+        if (!dryRun && File.Exists(Path.Combine(dataRoot, "backups", "installations", ".apply", "pending.json")))
+            throw new InvalidOperationException("Run arkive-recover before cleaning up the library.");
         var cleanup = Create(dataRoot);
         var minimumAge = TimeSpan.FromHours(minimumAgeHours ?? 1);
         var clock = Stopwatch.StartNew();

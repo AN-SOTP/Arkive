@@ -26,6 +26,17 @@ public sealed record ModUpdateIssue(string ModId, string FileSha256, string Pack
 
 public sealed record ModUpdateReport(string? GameDirectory, IReadOnlyList<ModUpdateIssue> Issues)
 {
+    public string? GameBuild { get; init; }
+    public string? Selection { get; init; }
+    public IReadOnlyList<string> Repairable { get; init; } = [];
+    private static string SelectionOf(ArkiveModLibraryManifest library) =>
+        string.Join("|", library.Mods.Where(m => m.Enabled).OrderBy(m => m.ModId, StringComparer.Ordinal)
+            .Select(m => $"{m.ModId}:{m.Priority}:{m.FileSha256}"));
+
+    public bool Matches(ArkiveModLibraryManifest library) =>
+        string.Equals(library.GamePackagesDirectory, GameDirectory, StringComparison.OrdinalIgnoreCase) &&
+        Selection == SelectionOf(library) && GameBuild == Discovery.GameBuildStamp.Read(GameDirectory);
+
     public static ModUpdateReport From(ArkiveModLibraryManifest library, ArkiveModApplyPlan plan)
     {
         var issues = new List<ModUpdateIssue>();
@@ -49,12 +60,17 @@ public sealed record ModUpdateReport(string? GameDirectory, IReadOnlyList<ModUpd
         }
         foreach (var mod in library.Mods.Where(m => m.Enabled && plan.UnavailableMods.Contains(m.ModId)))
             issues.Add(new(mod.ModId, mod.FileSha256, mod.FileName, "Mod file", "Missing, unreadable or changed .arkive file.", false, true));
-        return new(library.GamePackagesDirectory, issues);
+        return new(library.GamePackagesDirectory, issues)
+        {
+            GameBuild = Discovery.GameBuildStamp.Read(library.GamePackagesDirectory),
+            Selection = SelectionOf(library),
+            Repairable = CompatibleRepairs(plan).Packages.Select(p => p.PhysicalPackageName).ToArray()
+        };
     }
 
     public IEnumerable<ModUpdateIssue> Current(ArkiveModLibraryManifest library)
     {
-        if (!string.Equals(library.GamePackagesDirectory, GameDirectory, StringComparison.OrdinalIgnoreCase)) yield break;
+        if (Issues.Count == 0 || !Matches(library)) yield break;
         foreach (var issue in Issues)
             if (library.Find(issue.ModId) is { Enabled: true } mod && mod.FileSha256 == issue.FileSha256)
                 yield return issue;

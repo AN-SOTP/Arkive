@@ -63,6 +63,11 @@ internal static class ReadyCheckedSmokeTests
     {
         var fixture = Create("ready-index-validation");
         var index = Index(fixture);
+        Assert(LaunchCacheCompatibility.Accepts("0.9.10", "launch-v1", "launch-v1") &&
+               !LaunchCacheCompatibility.Accepts("0.9.10", "launch-v2", "launch-v1") &&
+               !LaunchCacheCompatibility.Accepts("0.9.10+unknown", "launch-v1", "launch-v1"),
+            "the launch cache migrated an unknown release or incompatible key");
+        Assert(WorkingFileIndex.IsCurrent(index, fixture.Edits, default), "a settled index was marked dirty");
         var full = ArkiveModEditSnapshot.LoadAsync(fixture.Edits).GetAwaiter().GetResult();
         Assert(index.Entries.Count == full.Edits.Count && index.Entries.All(entry => entry.Settled) &&
                index.Entries.Where(entry => fixture.Bound.Contains(entry.EditId)).All(entry => entry.HasStatus) &&
@@ -88,6 +93,11 @@ internal static class ReadyCheckedSmokeTests
 
         // A record rewritten (its check box turned off) is read again, and shows what the record now says.
         var material = EnabledEdit(fixture, full, UnifiedPackageAssetKind.MaterialInstanceConstant);
+        var extra = Path.Combine(Path.GetDirectoryName(material.ManifestPath)!, "extra", Path.GetFileName(material.ManifestPath));
+        Directory.CreateDirectory(Path.GetDirectoryName(extra)!);
+        File.Copy(material.ManifestPath, extra);
+        Assert(!WorkingFileIndex.IsCurrent(index, fixture.Edits, default), "a new manifest did not invalidate the index");
+        File.Delete(extra);
         ArkiveModSelectionService.SetIncludedAsync(fixture.Edits, material, !material.Included).GetAwaiter().GetResult();
         // An edited file whose hash decides "modified" changes: its record is read again too.
         var mesh = EnabledEdit(fixture, full, UnifiedPackageAssetKind.SkeletalMesh);
@@ -96,6 +106,7 @@ internal static class ReadyCheckedSmokeTests
         // A record deleted while Arkive was closed is gone, as a full read would leave it out.
         var texture = EnabledEdit(fixture, full, UnifiedPackageAssetKind.Texture2D);
         File.Delete(texture.ManifestPath);
+        Assert(!WorkingFileIndex.IsCurrent(index, fixture.Edits, default), "the changed index was still trusted");
         var changed = Snapshot(fixture, index);
         Assert(!changed.FullRead && changed.ReadAgain == 2 && changed.Gone == 1 && changed.Verified == fixture.Enabled.Count - 3,
             $"the changes were not found: again={changed.ReadAgain}, gone={changed.Gone}, verified={changed.Verified}");

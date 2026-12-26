@@ -224,13 +224,14 @@ public sealed class ArkiveModLibrary
         var released = new List<ArkiveModReleasedEdit>();
         var issues = new List<ArkiveModLibraryIssue>();
         var reads = new Dictionary<string, ArkiveModFileReadResult>(StringComparer.OrdinalIgnoreCase);
+        var registeredFiles = new Dictionary<string, ArkiveModLibraryEntry>(StringComparer.OrdinalIgnoreCase);
+        foreach (var entry in library.Mods) registeredFiles.TryAdd(entry.FileName, entry);
         foreach (var path in Directory.EnumerateFiles(
                      ModsDirectory, "*" + ArkiveModFileFormat.Extension, SearchOption.TopDirectoryOnly))
         {
             cancellationToken.ThrowIfCancellationRequested();
             var fileName = Path.GetFileName(path);
-            var existing = library.Mods.FirstOrDefault(mod =>
-                mod.FileName.Equals(fileName, StringComparison.OrdinalIgnoreCase));
+            registeredFiles.TryGetValue(fileName, out var existing);
             var info = new FileInfo(path);
             if (existing is not null && existing.FileBytes == info.Length &&
                 existing.FileLastWriteTimeUtc.UtcDateTime == info.LastWriteTimeUtc) continue;

@@ -1,0 +1,47 @@
+<Window x:Class="Arkive.App.StorageWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Style="{StaticResource ArkiveWindowStyle}" Title="Manage storage" Icon="Assets/Arkive.ico"
+        Background="{DynamicResource AppBackgroundBrush}" Foreground="{DynamicResource TextPrimaryBrush}"
+        Width="810" Height="660" MinWidth="670" MinHeight="540" WindowStartupLocation="CenterOwner"
+        Loaded="Scan_Click" Closed="Stop" ShowInTaskbar="False">
+    <DockPanel Margin="20">
+        <StackPanel DockPanel.Dock="Top">
+            <DockPanel>
+                <Button DockPanel.Dock="Right" Content="Refresh" Click="Scan_Click" x:Name="Refresh"/>
+                <TextBlock FontSize="19" FontWeight="SemiBold" x:Name="Size" Text="Arkive storage"/>
+            </DockPanel>
+            <TextBlock Margin="0,5,0,12" TextWrapping="Wrap" x:Name="Location" Foreground="{DynamicResource TextSecondaryBrush}"/>
+        </StackPanel>
+        <StackPanel DockPanel.Dock="Bottom" Margin="0,14,0,0">
+            <WrapPanel x:Name="Policy">
+                <TextBlock Text="Preview cache target" VerticalAlignment="Center"/>
+                <ComboBox x:Name="PreviewLimit" Width="100" Margin="10,0,20,0"/>
+                <TextBlock Text="Alternate builds per Apply" VerticalAlignment="Center"/>
+                <ComboBox x:Name="BuildLimit" Width="110" Margin="10,0,10,0"/>
+                <Button Content="Save limits" Click="Save_Click"/>
+            </WrapPanel>
+            <TextBlock TextWrapping="Wrap" Foreground="{DynamicResource TextSecondaryBrush}" Margin="0,8">
+                Preview cleanup removes entries unused for 30 days, then the oldest over target. The last 24 hours are protected. After Apply, Arkive can keep one other build per changed package for faster switching.
+            </TextBlock>
+            <TextBlock TextWrapping="Wrap" Text="Backups, installed builds, mods and drafts are protected. Working files are checked again before removal."/>
+            <TextBlock x:Name="Status" Margin="0,10,0,12" TextWrapping="Wrap" Foreground="{DynamicResource InfoTextBrush}"/>
+            <DockPanel>
+                <Button Content="Close" DockPanel.Dock="Right" IsCancel="True"/>
+                <WrapPanel x:Name="Actions">
+                    <Button Content="Review preview cache…" Click="Cache_Click" Margin="0,0,8,0"/>
+                    <Button Content="Review all unused files…" Click="All_Click"/>
+                </WrapPanel>
+            </DockPanel>
+        </StackPanel>
+        <DataGrid x:Name="Inventory" IsReadOnly="True" AutoGenerateColumns="False" HeadersVisibility="Column"
+                  CanUserAddRows="False" CanUserResizeRows="False" GridLinesVisibility="Horizontal">
+            <DataGrid.Columns>
+                <DataGridTextColumn Header="Category" Binding="{Binding Name}" Width="2*"/>
+                <DataGridTextColumn Header="Files" Binding="{Binding Files, StringFormat=N0}" Width="74"/>
+                <DataGridTextColumn Header="Size" Binding="{Binding Display}" SortMemberPath="Bytes" Width="100"/>
+                <DataGridTextColumn Header="Location" Binding="{Binding Location}" Width="2*"/>
+            </DataGrid.Columns>
+        </DataGrid>
+    </DockPanel>
+</Window>

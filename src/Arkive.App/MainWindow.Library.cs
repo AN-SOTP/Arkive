@@ -59,10 +59,6 @@ public partial class MainWindow : Window
         var startup = Stopwatch.StartNew();
         var measurement = StartupMeasurement.Current;
         var measuring = measurement is not null;
-        if (!measuring && IsVisible && System.Reflection.Assembly.GetEntryAssembly() == typeof(App).Assembly)
-            ReleaseNotes.OnStartup(this, _projectRoot, InstalledWithSetup, File.Exists(_settingsStore.FilePath), message => Log(message));
-        // A newer Arkive is offered before anything loads, so installing it does not wait for the mods.
-        if (!measuring && _restoredSettings.CheckForUpdatesOnStartup && await OfferApplicationUpdateAtStartupAsync()) return;
         steps ??= new StartupSteps(Dispatcher);
         steps.Log = Log;
         _saveLaunchCaches = measurement is null || measurement.SaveCaches;
@@ -100,7 +96,11 @@ public partial class MainWindow : Window
             steps.Skip("mod-file-import", "measuring run: mod files on the command line are not imported");
             return;
         }
-        _ = TrimPackageBuildsAsync("startup");
+        if (IsVisible && System.Reflection.Assembly.GetEntryAssembly() == typeof(App).Assembly)
+            ReleaseNotes.OnStartup(this, _projectRoot, InstalledWithSetup, File.Exists(_settingsStore.FilePath), message => Log(message));
+        if (_restoredSettings.CheckForUpdatesOnStartup && await OfferApplicationUpdateAtStartupAsync()) return;
+        if (_applicationUpdateCancellation.IsCancellationRequested) return;
+        if (!_arkiveModApply.RecoveryPending) _ = TrimPackageBuildsAsync("startup");
         StartMeshRecordCompaction();
         StartBackgroundCheck();
         _ = Task.Run(() =>
@@ -108,15 +108,18 @@ public partial class MainWindow : Window
             ArkiveModEditSnapshot.SaveHashCache(FileHashCachePath);
             ArkiveModApplyService.SaveOutsideChangeCache(OutsideChangeCachePath);
         });
-        _ = NoticeGameUpdateAsync();
+        if (!_arkiveModApply.RecoveryPending) _ = NoticeGameUpdateAsync();
         if (Application.Current is App { StartupModFiles.Count: > 0 } app)
             await ImportModFilesAsync(app.StartupModFiles);
     }
+
+    private bool _launchCachesLoaded;
 
     private async Task LoadWorkspaceAsync(StartupSteps steps, Stopwatch startup, bool measuring)
     {
         steps.Run("hash-cache", () => ArkiveModEditSnapshot.LoadHashCache(FileHashCachePath));
         steps.Run("outside-change-cache", () => ArkiveModApplyService.LoadOutsideChangeCache(OutsideChangeCachePath));
+        _launchCachesLoaded = true;
         if (!measuring)
         {
             _ = CleanUpUpdateDownloadsAsync();

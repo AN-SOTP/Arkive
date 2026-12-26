@@ -87,8 +87,7 @@ public sealed class NightmareWarningArchive
                 File.SetLastWriteTimeUtc(staged, state!.OriginalTime);
                 if (!ArchiveCommit.Matches(ArchivePath, expected)) throw new InvalidDataException("data3.lpk changed during restore.");
                 Ready();
-                File.Move(staged, ArchivePath, overwrite: true);
-                File.Delete(_statePath);
+                ArchiveCommit.Restore(staged, ArchivePath, _statePath, expected);
                 return;
             }
             var originalTime = File.GetLastWriteTimeUtc(ArchivePath);
@@ -108,7 +107,7 @@ public sealed class NightmareWarningArchive
             using (var stream = File.OpenRead(staged)) applied = Convert.ToHexString(SHA256.HashData(stream));
             if (!ArchiveCommit.Matches(ArchivePath, original)) throw new InvalidDataException("data3.lpk changed while staging.");
             Ready();
-            ArchiveCommit.Replace(staged, ArchivePath, _statePath, JsonSerializer.Serialize(new State(ArchivePath, applied, originalTime) { Original = original }));
+            ArchiveCommit.Replace(staged, ArchivePath, _statePath, JsonSerializer.Serialize(new State(ArchivePath, applied, originalTime) { Original = original }), original);
         }
         finally
         {

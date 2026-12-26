@@ -86,7 +86,11 @@ public sealed class MaterialInstanceEditService
     public async Task<MaterialInstanceCandidateResult> BuildCandidateAsync(
         string editDocumentPath,
         string outputRoot,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default) =>
+        await BuildCandidateFromAsync(editDocumentPath, outputRoot, null, cancellationToken).ConfigureAwait(false);
+
+    internal async Task<MaterialInstanceCandidateResult> BuildCandidateFromAsync(
+        string editDocumentPath, string outputRoot, string? verifiedOriginal, CancellationToken cancellationToken)
     {
         var editPath = Path.GetFullPath(editDocumentPath);
         var edit = await ReadJsonAsync<MaterialInstanceEditDocument>(editPath, cancellationToken).ConfigureAwait(false);
@@ -98,7 +102,7 @@ public sealed class MaterialInstanceEditService
         ValidateReconnaissance(report);
         ValidateIdentity(edit, report);
 
-        var catalog = _catalogReader.Read(report.PackagePath);
+        var catalog = _catalogReader.Read(verifiedOriginal ?? report.PackagePath);
         var references = BuildReferenceCatalog(report, catalog);
         var bytes = ReadCurrentExport(report, catalog, cancellationToken);
         if (!Sha256(bytes).Equals(report.ExportPayloadSha256, StringComparison.OrdinalIgnoreCase))

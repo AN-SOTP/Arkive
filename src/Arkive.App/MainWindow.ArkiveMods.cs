@@ -51,6 +51,7 @@ public partial class MainWindow : Window
 
     /// <summary>The library scan launch made, for the check that follows it; null once anything may have changed it.</summary>
     private ArkiveModLibraryScanResult? _startupScan;
+    private readonly Task _libraryWarmup;
 
     /// <summary>
     /// Scans the mods folder and settles the library (migration, game folder). It no longer reads the working files:
@@ -60,7 +61,8 @@ public partial class MainWindow : Window
     {
         try
         {
-            var scan = await _arkiveModAuthoring.ScanAsync();
+            await _libraryWarmup;
+            var scan = await Task.Run(() => _arkiveModAuthoring.ScanAsync());
             _startupScan = scan;
             // A known game folder is kept as it is (the library is not read again for it); otherwise it is looked for,
             // which may change the library.
@@ -279,7 +281,7 @@ public partial class MainWindow : Window
             // Edit mods works with the records themselves, so it is never handed edits made from the index.
             await RefreshModAuthoringAsync(snapshot: scan.Released.Count > 0 || snapshot.FromIndex ? null : snapshot);
             if (Superseded()) return;
-            ShowModCheckResult(checkIssue, snapshot.FromIndex || _rowsShowRememberedInstallStates);
+            ShowModCheckResult(checkIssue, (snapshot.FromIndex && !onlyIfRowsChange) || _rowsShowRememberedInstallStates);
             Lap("edit mods");
             Log($"Mod library refresh took: {string.Join(", ", stages)}.");
         }
@@ -379,7 +381,7 @@ public partial class MainWindow : Window
         var generation = _installStateGeneration;
         var service = PackageInstallStates;
         var root = _projectRoot;
-        var version = LaunchCacheVersion;
+        var version = InstallVersion;
         // Off the window's thread: hundreds of packages, each with its builds, receipts and game file looked at.
         var incomplete = 0;
         var (read, records, projects, summaries, checks) = await Task.Run(async () =>
@@ -522,7 +524,8 @@ public partial class MainWindow : Window
         var idle = ModLibraryIdle;
         var row = ModLibraryGrid.SelectedItem as ModLibraryRow;
         var hasRow = row is not null && !row.Status.FileMissing;
-        ModLibraryApplyButton.IsEnabled = idle;
+        var recovery = _arkiveModApply.RecoveryPending;
+        ModLibraryApplyButton.IsEnabled = idle && !recovery;
         if (MotionLibrary != null) UpdateMotionButtons();
         ModLibraryProgressBar.Visibility = _modLibraryBusy && !_savingSelection ? Visibility.Visible : Visibility.Collapsed;
         ModProfilesButton.IsEnabled = idle;
@@ -535,10 +538,10 @@ public partial class MainWindow : Window
         var assetCount = ModLibraryAssetsGrid.SelectedItems.OfType<ModAssetRow>().Count();
         ModLibraryEditAssetButton.IsEnabled = idle && hasRow && assetCount == 1;
         ModLibraryPreviewButton.IsEnabled = idle;
-        ModLibraryRestoreAllButton.IsEnabled = idle;
+        ModLibraryRestoreAllButton.IsEnabled = idle && !recovery;
         UpdateGameUpdateActions();
-        ModLibraryRestoreOtherFolderButton.IsEnabled = idle;
-        ModLibraryCleanUpWorkingFilesButton.IsEnabled = idle;
+        ModLibraryRestoreOtherFolderButton.IsEnabled = idle && !recovery;
+        ModLibraryCleanUpWorkingFilesButton.IsEnabled = idle && !recovery;
         ModLibraryImportButton.IsEnabled = idle;
         ModLibraryGameFolderButton.IsEnabled = idle;
         ModLibraryRefreshButton.IsEnabled = idle;
@@ -1584,6 +1587,7 @@ public partial class MainWindow : Window
             _modLibraryBusy = false;
             _guidedTextureModInProgress = false;
             UpdateGuidedTextureModActionState();
+            UpdateRepairBanner();
             if (changedGame)
             {
                 // Read again now where their views have been read; otherwise the install state is read again for the

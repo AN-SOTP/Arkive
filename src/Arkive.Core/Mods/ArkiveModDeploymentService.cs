@@ -54,6 +54,7 @@ public sealed record ArkiveModDeploymentRequest(
     /// leave it off and hash the bytes.
     /// </summary>
     public bool ReuseKnownHashes { get; init; }
+    internal ModDeploymentInspection? Replaces { get; init; }
 }
 
 public sealed record ModDeploymentInspection(
@@ -364,6 +365,16 @@ public sealed class ArkiveModDeploymentService
                     : "The mod payload is installed and its verified original backup is available for restoration.");
         }
 
+        // Only an armed Apply can supply a previous inspection. Never generalise this to
+        // arbitrary changed targets: require both the installed payload and its exact original.
+        if (request.Replaces is { CanRestore: true, BackupVerified: true, Receipt: not null } previous &&
+            backupVerified && ArkiveModEditSnapshot.SamePath(previous.TargetPath, targetPath) &&
+            ArkiveModEditSnapshot.SamePath(previous.BackupPath, backupPath) &&
+            targetHash.Equals(previous.Bundle.PayloadSha256, StringComparison.OrdinalIgnoreCase) &&
+            targetInfo.Length == previous.Bundle.PayloadBytes)
+            return new(bundle, readiness, receipt, ModInstallationState.NotInstalled,
+                bundlePath, readinessPath, payloadPath, targetPath, backupPath, receiptPath,
+                targetHash, payloadVerified, backupExists, backupVerified, true, false, "Verified replacement.");
         return new ModDeploymentInspection(
             bundle, readiness, receipt, ModInstallationState.Conflict,
             bundlePath, readinessPath, payloadPath, targetPath, backupPath, receiptPath,
@@ -424,7 +435,8 @@ public sealed class ArkiveModDeploymentService
         EnsureProcessesClosed();
         EnsureTargetCanBeExclusivelyOpened(inspection.TargetPath);
         var targetInfo = new FileInfo(inspection.TargetPath);
-        var originalTimestamp = new DateTimeOffset(targetInfo.LastWriteTimeUtc, TimeSpan.Zero);
+        var originalTimestamp = request.Replaces?.Receipt?.OriginalLastWriteTimeUtc ??
+            new DateTimeOffset(targetInfo.LastWriteTimeUtc, TimeSpan.Zero);
         EnsureBackupCapacity(
             inspection.BackupPath,
             inspection.Bundle.RequiredSourcePackageBytes);
@@ -483,8 +495,8 @@ public sealed class ArkiveModDeploymentService
             EnsureTargetCanBeExclusivelyOpened(inspection.TargetPath);
             await VerifyFileIdentityAsync(
                 inspection.TargetPath,
-                inspection.Bundle.RequiredSourcePackageBytes,
-                inspection.Bundle.RequiredSourcePackageSha256,
+                request.Replaces?.Bundle.PayloadBytes ?? inspection.Bundle.RequiredSourcePackageBytes,
+                request.Replaces?.Bundle.PayloadSha256 ?? inspection.Bundle.RequiredSourcePackageSha256,
                 "The installed package changed after preflight; Arkive refused to overwrite it.",
                 cancellationToken).ConfigureAwait(false);
             File.Replace(temporaryPath, inspection.TargetPath, destinationBackupFileName: null,
@@ -511,6 +523,13 @@ public sealed class ArkiveModDeploymentService
             };
             await SaveReceiptAsync(inspection.ReceiptPath, receipt, CancellationToken.None)
                 .ConfigureAwait(false);
+            if (request.Replaces is { Receipt: { } old } previous &&
+                !ArkiveModEditSnapshot.SamePath(previous.ReceiptPath, inspection.ReceiptPath))
+                await SaveReceiptAsync(previous.ReceiptPath, old with
+                {
+                    State = ModInstallationState.Restored, RestoredAt = now, UpdatedAt = now,
+                    GameFilesModified = false, TargetVerified = false
+                }, CancellationToken.None).ConfigureAwait(false);
             watch.Stop();
             var finalInspection = await InspectAsync(request, CancellationToken.None).ConfigureAwait(false);
             return new ModDeploymentOperationResult(

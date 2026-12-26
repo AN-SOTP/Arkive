@@ -239,6 +239,7 @@ public partial class MainWindow : Window
         {
             Owner = this,
         };
+        dialog.StorageButton.Click += (_, _) => ShowStorage(dialog);
         if (dialog.ShowDialog() != true)
         {
             return;
@@ -545,7 +546,7 @@ public partial class MainWindow : Window
         _applicationUpdateCancellation.Cancel();
         _applicationUpdateCancellation.Dispose();
         TrySaveSettings("window closing");
-        if (StartupMeasurement.Current is null)
+        if (StartupMeasurement.Current is null && _launchCachesLoaded)
         {
             ArkiveModEditSnapshot.SaveHashCache(FileHashCachePath);
             ArkiveModApplyService.SaveOutsideChangeCache(OutsideChangeCachePath);

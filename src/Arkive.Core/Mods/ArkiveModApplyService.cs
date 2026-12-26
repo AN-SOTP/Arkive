@@ -52,6 +52,8 @@ public sealed record ArkiveModPackagePlan(
 
     public string ContentFingerprint { get; init; } = string.Empty;
     // A verified repair also binds the review to the current file, not only the intended edits.
+    internal string? Original { get; init; }
+    internal string? PreviousHash { get; init; }
     internal string? VerifiedSource { get; init; }
 
     public string Describe => Action switch
@@ -64,7 +66,7 @@ public sealed record ArkiveModPackagePlan(
         ArkiveModPackageAction.Restore when PhysicalPackageName == ArkiveModApplyService.WarningPackageName => "Restore the original data3.lpk",
         ArkiveModPackageAction.None => "Up to date",
         ArkiveModPackageAction.Install => "Install existing verified build",
-        ArkiveModPackageAction.Rebuild => RestoreFirst ? "Restore, rebuild, and reinstall" : "Rebuild and install",
+        ArkiveModPackageAction.Rebuild => RestoreFirst ? "Prepare from backup, then replace" : "Prepare and install",
         ArkiveModPackageAction.Restore => "Restore the original package",
         _ => "Blocked",
     };
@@ -587,21 +589,20 @@ public sealed partial class ArkiveModApplyService
         foreach (var package in await _context.AdditionalDeploymentsAsync(packages, physicalNames, gameDirectory, cancellationToken)
                      .ConfigureAwait(false))
             physicalNames.Add(Path.GetFileName(package.Manifest.SourcePackagePath));
+        var grouped = resolution.Targets.Where(t => t.Winner != null).ToLookup(t => t.Key.PhysicalPackageName);
+        var byFile = packages.ToLookup(p => Path.GetFileName(p.Manifest.SourcePackagePath), StringComparer.OrdinalIgnoreCase);
+        var aliases = library.Mods.SelectMany(m => m.Manifest.Assets).ToLookup(a =>
+            ArkiveModFileService.NormalizePhysicalPackageName(a.Target.PhysicalPackageName), StringComparer.OrdinalIgnoreCase);
         var plans = new List<ArkiveModPackagePlan>(physicalNames.Count);
         foreach (var physical in physicalNames.Order(StringComparer.OrdinalIgnoreCase))
         {
             cancellationToken.ThrowIfCancellationRequested();
             var key = ArkiveModFileService.PhysicalPackageKey(physical);
-            var winners = resolution.Targets
-                .Where(target => target.Key.PhysicalPackageName == key && target.Winner is not null)
+            var winners = grouped[key]
                 .Select(target => (Mod: library.Find(target.Winner!.ModId)!, target.Winner.Asset))
                 .ToArray();
-            var project = FindPackageProject(physical, gameDirectory, packages);
-            var alias = project?.Manifest.PackageAlias ??
-                        library.Mods.SelectMany(mod => mod.Manifest.Assets)
-                            .FirstOrDefault(asset => ArkiveModFileService.NormalizePhysicalPackageName(
-                                asset.Target.PhysicalPackageName).Equals(physical, StringComparison.OrdinalIgnoreCase))
-                            ?.Target.PackageAlias;
+            var project = FindPackageProject(physical, gameDirectory, byFile[physical].ToArray());
+            var alias = project?.Manifest.PackageAlias ?? aliases[physical].FirstOrDefault()?.Target.PackageAlias;
             // A package only the caller named, which Arkive never set up: there is nothing of Arkive's to take out.
             if (alias is null) continue;
             var packagePath = project?.Manifest.SourcePackagePath ??
@@ -665,7 +666,8 @@ public sealed partial class ArkiveModApplyService
                         packageProblems.Add($"{mod.Manifest.Name}: {asset.DisplayName} has unsaved edits. Save the mod before applying.");
                         continue;
                     }
-                    if (!ArkiveModEditSnapshot.SamePath(local.SourcePackagePath, packagePath))
+                    if (!ArkiveModEditSnapshot.SamePath(local.SourcePackagePath, packagePath) &&
+                        !ArkiveModEditSnapshot.SamePath(local.SourcePackagePath, Path.Combine(_context.BackupRootDirectory, cleanHash, physical)))
                     {
                         setups.Add(new ArkiveModPendingSetup(mod.ModId, mod.Manifest.Name, asset, binding,
                             "The editing workspace used a clean backup; it will be prepared against the restored game package."));
@@ -817,6 +819,8 @@ public sealed partial class ArkiveModApplyService
                 plans.Add(new ArkiveModPackagePlan(physical, alias, packagePath, project?.Manifest.PackageProjectId,
                     action, restoreFirst, active?.Revision.ModBundleManifestPath, contributors, setups, reason)
                 {
+                    Original = cleanPath,
+                    PreviousHash = active?.Revision.PayloadSha256 ?? cleanHash,
                     VerifiedSource = verify ? await ArkiveModEditSnapshot.HashFileCachedAsync(packagePath, cancellationToken).ConfigureAwait(false) : null,
                     ContentFingerprint = cleanHash + ":" + string.Join(",", desired.Order(StringComparer.Ordinal)) + ":" +
                         string.Join(",", setups.Select(setup => ArkiveModFileService.ComputeContentSha256(setup.Asset))
@@ -990,6 +994,16 @@ public sealed partial class ArkiveModApplyService
         };
     }
 
+    public bool RecoveryPending => ApplyTransaction.Pending(_context);
+
+    public async Task RecoverAsync(CancellationToken cancellationToken = default)
+    {
+        var library = await _context.Library.LoadAsync(cancellationToken).ConfigureAwait(false);
+        using var tx = new ApplyTransaction(_context, library.GamePackagesDirectory ??
+            throw new InvalidOperationException("Choose the original game folder before recovering."), recover: true);
+        tx.Recover();
+    }
+
     public Task<ArkiveModApplyResult> ApplyAsync(
         string? expectedPlanFingerprint = null,
         IProgress<ArkiveModApplyProgress>? progress = null,
@@ -1035,38 +1049,12 @@ public sealed partial class ArkiveModApplyService
             progress?.Report(new ArkiveModApplyProgress(Interlocked.Increment(ref step), totalSteps, package, message) { Stage = stage });
 
         var restored = 0;
-        var restoredForRebuild = new List<ArkiveModPackagePlan>();
-        var phase = timings.Start("restore-before-rebuild");
-        foreach (var package in changing.Where(package =>
-                     package.RestoreFirst || package.Action == ArkiveModPackageAction.Restore))
-        {
-            cancellationToken.ThrowIfCancellationRequested();
-            Report(ArkiveModApplyStage.Restoring, package.PhysicalPackageName, "Restoring the verified original package...");
-            try
-            {
-                await _context.Deployment.RestoreAsync(
-                        _context.DeploymentRequest(package.ActiveBundleManifestPath!), cancellationToken)
-                    .ConfigureAwait(false);
-                restored++;
-                if (package.Action == ArkiveModPackageAction.Restore)
-                    outcomes[package.PhysicalPackageName] = new ArkiveModPackageOutcome(
-                        package.PhysicalPackageName, package.Action, true, "Original package restored.");
-                else
-                    restoredForRebuild.Add(package);
-            }
-            catch (Exception exception) when (IsOperational(exception))
-            {
-                outcomes[package.PhysicalPackageName] = new ArkiveModPackageOutcome(
-                    package.PhysicalPackageName, package.Action, false, $"Restore failed: {exception.Message}");
-            }
-        }
-
-        phase.Dispose();
-
+        var library = await _context.Library.LoadAsync(cancellationToken).ConfigureAwait(false);
+        using var tx = new ApplyTransaction(_context, library.GamePackagesDirectory ??
+            Path.GetDirectoryName(changing.FirstOrDefault()?.SourcePackagePath) ?? _context.InstallationStateRoot);
         var setUp = 0;
         var setUps = new SetUpBatch();
-        var library = await _context.Library.LoadAsync(cancellationToken).ConfigureAwait(false);
-        phase = timings.Start("set-up-from-arkive");
+        var phase = timings.Start("set-up-from-arkive");
         try
         {
             // Packages are set up a few at a time, each package's assets in order. A failed asset stops only its own
@@ -1091,7 +1079,7 @@ public sealed partial class ArkiveModApplyService
                         {
                             var mod = library.Find(pending.ModId) ??
                                       throw new ArkiveModRefusalException("APL021", $"Mod {pending.ModId} is not in the library.");
-                            await SetUpAssetAsync(mod, pending.Asset, package.SourcePackagePath!,
+                            await SetUpAssetAsync(mod, pending.Asset, package.Original!,
                                 allowChangedSource: false, setUps, token).ConfigureAwait(false);
                             Interlocked.Increment(ref setUp);
                         }
@@ -1141,7 +1129,7 @@ public sealed partial class ArkiveModApplyService
                     try
                     {
                         Report(ArkiveModApplyStage.Rebuilding, rebuilds[index].PhysicalPackageName, "Rebuilding the package from the clean client...");
-                        builds[index] = await RebuildAsync(rebuilds[index], selected, token).ConfigureAwait(false);
+                        builds[index] = await RebuildAsync(rebuilds[index], selected, projects, token).ConfigureAwait(false);
                         if (builds[index].Failure is { } failure)
                             errorDetails.Enqueue($"{rebuilds[index].PhysicalPackageName}: rebuild failed: {failure}");
                         // A file another program holds for a moment (a virus scan of a file just written, say) fails a
@@ -1153,7 +1141,7 @@ public sealed partial class ArkiveModApplyService
                             progress?.Report(new ArkiveModApplyProgress(Volatile.Read(ref step), totalSteps,
                                 rebuilds[index].PhysicalPackageName, "Rebuilding the package again after a file access error...")
                             { Stage = ArkiveModApplyStage.Rebuilding });
-                            builds[index] = await RebuildAsync(rebuilds[index], selected, token).ConfigureAwait(false);
+                            builds[index] = await RebuildAsync(rebuilds[index], selected, projects, token).ConfigureAwait(false);
                             errorDetails.Enqueue(builds[index].Failure is { } again
                                 ? $"{rebuilds[index].PhysicalPackageName}: second rebuild also failed: {again}"
                                 : $"{rebuilds[index].PhysicalPackageName}: second rebuild succeeded.");
@@ -1187,7 +1175,8 @@ public sealed partial class ArkiveModApplyService
                     "Left as the game has it: the enabled mods change nothing in this package.");
                 continue;
             }
-            rebuilt++;
+            if (!projects.Any(p => p.Manifest.PackageProjectId == built.Package.Manifest.PackageProjectId &&
+                p.Manifest.Revisions.Any(r => r.RevisionId == built.Package.Manifest.LatestRevisionId))) rebuilt++;
             installable.Add(built.Package!);
             outcomes[package.PhysicalPackageName] = new ArkiveModPackageOutcome(
                 package.PhysicalPackageName, package.Action, true, "Rebuilt; awaiting installation.",
@@ -1195,121 +1184,149 @@ public sealed partial class ArkiveModApplyService
         }
 
         var installed = 0;
-        if (installable.Count > 0)
+        bool Failed() => outcomes.Values.Any(o => !o.Succeeded);
+        if (!Failed())
         {
-            Report(ArkiveModApplyStage.Installing, "Mods", $"Installing {installable.Count:N0} package(s) as one transaction...");
-            using var installTiming = timings.Start("install");
-            try
+            using var prepare = Arkive.Core.GameData.ArchiveCommit.Prepare(tx);
+            if (tables is not null)
             {
-                var set = await _context.ModSets.UpsertUtilitySetAsync(
-                    UtilitySetId, "Apply Arkive mods", installable, cancellationToken).ConfigureAwait(false);
-                var service = new ArkiveModSetService(_context.ModSets, _context.Packages, _context.Deployment);
-                var request = new ModSetDeploymentRequest(
-                    set.ManifestPath, Path.GetFullPath(_context.BackupRootDirectory),
-                    Path.GetFullPath(_context.InstallationStateRoot));
-                var inspection = await service.InspectAsync(request, cancellationToken).ConfigureAwait(false);
-                if (!inspection.CanInstall && inspection.State != ModSetInstallationState.Installed)
-                    throw new ArkiveModRefusalException("APL010", inspection.Summary);
-                if (inspection.State != ModSetInstallationState.Installed)
+                using var tablesTiming = timings.Start("game-tables");
+                Report(ArkiveModApplyStage.Tables, GameDataPackageName, tables.Action == ArkiveModPackageAction.Restore
+                    ? "Putting back the game's own tables..."
+                    : "Writing the table changes into data2.lpk...");
+                try
+                {
+                    var service = _context.GameDataFor(library) ?? throw new ArkiveModRefusalException("APL030", "The game's data2.lpk is not known.");
+                    var current = await service.PlanAsync(library.Mods, cancellationToken).ConfigureAwait(false);
+                    if (current.Problems.Count > 0) Refuse("APL032", current.Problems[0]);
+                    var written = await service.ApplyAsync(current, cancellationToken).ConfigureAwait(false);
+                    outcomes[GameDataPackageName] = new ArkiveModPackageOutcome(GameDataPackageName, tables.Action, true,
+                        tables.Action == ArkiveModPackageAction.Restore
+                            ? "The game's own tables were put back."
+                            : $"{written.Cells:N0} table cell(s) written and read back.");
+                    if (tables.Action == ArkiveModPackageAction.Restore) restored++;
+                }
+                catch (Exception exception) when (IsOperational(exception))
+                {
+                    outcomes[GameDataPackageName] = new ArkiveModPackageOutcome(GameDataPackageName, tables.Action, false,
+                        $"Could not finish data2.lpk. Review the plan before retrying: {exception.Message}");
+                }
+            }
+            if (looks is not null)
+            {
+                using var looksTiming = timings.Start("item-looks");
+                Report(ArkiveModApplyStage.Looks, LooksPackageName, looks.Action == ArkiveModPackageAction.Restore
+                    ? "Putting back the game's own item looks..."
+                    : "Writing the item look changes into data4.lpk...");
+                try
+                {
+                    // A look names the materials of the mesh its mod installs: with a package left as it was, the game's
+                    // own mesh would be drawn with the mod's materials, so the looks wait for every package to be in.
+                    if (looks.Action != ArkiveModPackageAction.Restore && outcomes.Values.FirstOrDefault(outcome =>
+                            !outcome.Succeeded && outcome.PhysicalPackageName != GameDataPackageName) is { } failed)
+                        Refuse("APL033", $"{failed.PhysicalPackageName} was not installed.");
+                    var service = _context.LooksFor(library) ?? throw new ArkiveModRefusalException("APL030", "The game's data4.lpk is not known.");
+                    var current = service.Plan(library.Mods, cancellationToken);
+                    if (current.Problems.Count > 0) Refuse("APL032", current.Problems[0]);
+                    await service.ApplyAsync(current, cancellationToken).ConfigureAwait(false);
+                    outcomes[LooksPackageName] = new ArkiveModPackageOutcome(LooksPackageName, looks.Action, true,
+                        looks.Action == ArkiveModPackageAction.Restore
+                            ? "The game's own item looks were put back."
+                            : $"{current.Resolution.Looks.Count:N0} item look(s) written and read back.");
+                    if (looks.Action == ArkiveModPackageAction.Restore) restored++;
+                }
+                catch (Exception exception) when (IsOperational(exception))
+                {
+                    outcomes[LooksPackageName] = new ArkiveModPackageOutcome(LooksPackageName, looks.Action, false,
+                        $"Could not finish data4.lpk. Review the plan before retrying: {exception.Message}");
+                }
+            }
+            if (warnings != null)
+            {
+                var restore = warnings.Action == ArkiveModPackageAction.Restore;
+                Report(ArkiveModApplyStage.Warnings, WarningPackageName, warnings.Reason);
+                try
+                {
+                    var archive = _context.WarningsFor(library) ?? throw new InvalidDataException("Missing game directory.");
+                    await archive.WriteAsync(restore, warnings.ContentFingerprint, cancellationToken).ConfigureAwait(false);
+                    outcomes[WarningPackageName] = new(WarningPackageName, warnings.Action, true,
+                        restore ? "Original data3.lpk restored." : "Changes to data3.lpk written and verified.") { Verified = true };
+                    if (restore) restored++;
+                }
+                catch (Exception exception) when (IsOperational(exception))
+                {
+                    outcomes[WarningPackageName] = new(WarningPackageName, warnings.Action, false, exception.Message);
+                }
+            }
+        }
+        if (!Failed())
+        {
+            await tx.ArmAsync(changing, installable, cancellationToken).ConfigureAwait(false);
+            using var restoreTiming = timings.Start("commit-packages");
+            foreach (var package in changing.Where(package =>
+                         package.RestoreFirst || package.Action == ArkiveModPackageAction.Restore))
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                if (package.PackageProjectId is { } id && tx.Replacements.ContainsKey(id))
+                    continue;
+                Report(ArkiveModApplyStage.Restoring, package.PhysicalPackageName, "Restoring the verified original package...");
+                try
+                {
+                    await _context.Deployment.RestoreAsync(
+                            _context.DeploymentRequest(package.ActiveBundleManifestPath!), cancellationToken)
+                        .ConfigureAwait(false);
+                    restored++;
+                    if (package.Action == ArkiveModPackageAction.Restore)
+                        outcomes[package.PhysicalPackageName] = new ArkiveModPackageOutcome(
+                            package.PhysicalPackageName, package.Action, true, "Original package restored.");
+
+                }
+                catch (Exception exception) when (IsOperational(exception))
+                {
+                    outcomes[package.PhysicalPackageName] = new ArkiveModPackageOutcome(
+                        package.PhysicalPackageName, package.Action, false, $"Restore failed: {exception.Message}");
+                }
+            }
+            if (installable.Count > 0 && !Failed())
+            {
+                Report(ArkiveModApplyStage.Installing, "Mods", $"Installing {installable.Count:N0} package(s) as one transaction...");
+                using var installTiming = timings.Start("install");
+                try
+                {
+                    var set = await _context.ModSets.UpsertUtilitySetAsync(
+                        UtilitySetId, "Apply Arkive mods", installable, cancellationToken).ConfigureAwait(false);
+                    var service = new ArkiveModSetService(_context.ModSets, _context.Packages, _context.Deployment);
+                    var request = new ModSetDeploymentRequest(
+                        set.ManifestPath, Path.GetFullPath(_context.BackupRootDirectory),
+                        Path.GetFullPath(_context.InstallationStateRoot))
+                    {
+                        ReviewedBuilds = installable.ToDictionary(p => p.Manifest.PackageProjectId, p => p.Manifest.LatestRevisionId!),
+                        Replacements = tx.Replacements,
+                    };
                     await service.InstallAsync(request, cancellationToken).ConfigureAwait(false);
-                installed = installable.Count;
-                RecordInstallOutcomes(true, "Installed and verified.");
-            }
-            catch (Exception exception) when (IsOperational(exception))
-            {
-                RecordInstallOutcomes(false, $"Package installation failed. Check the deployment status before retrying: {exception.Message}");
-            }
-        }
-        foreach (var package in restoredForRebuild)
-        {
-            if (outcomes.GetValueOrDefault(package.PhysicalPackageName) is not { Succeeded: false } failed) continue;
-            try
-            {
-                await _context.Deployment.InstallAsync(
-                        _context.DeploymentRequest(package.ActiveBundleManifestPath!), CancellationToken.None)
-                    .ConfigureAwait(false);
-                restored--;
-                outcomes[package.PhysicalPackageName] = failed with
+                    installed = installable.Count;
+                    RecordInstallOutcomes(true, "Installed and verified.");
+                }
+                catch (Exception exception) when (IsOperational(exception))
                 {
-                    Message = failed.Message + " The previous build was reinstalled.",
-                };
+                    RecordInstallOutcomes(false, $"Package installation failed. Check the deployment status before retrying: {exception.Message}");
+                }
             }
-            catch (Exception exception) when (IsOperational(exception))
+            if (!Failed())
             {
-                outcomes[package.PhysicalPackageName] = failed with
-                {
-                    Message = failed.Message + $" The previous build could not be reinstalled: {exception.Message}",
-                };
+                tx.PublishArchives(cancellationToken);
+                tx.Complete();
             }
         }
-        if (tables is not null)
+        if (Failed())
         {
-            using var tablesTiming = timings.Start("game-tables");
-            Report(ArkiveModApplyStage.Tables, GameDataPackageName, tables.Action == ArkiveModPackageAction.Restore
-                ? "Putting back the game's own tables..."
-                : "Writing the table changes into data2.lpk...");
-            try
+            restored = installed = 0;
+            foreach (var p in plan.Packages.Where(p => p.Action != ArkiveModPackageAction.None))
             {
-                var service = _context.GameDataFor(library) ?? throw new ArkiveModRefusalException("APL030", "The game's data2.lpk is not known.");
-                var current = await service.PlanAsync(library.Mods, cancellationToken).ConfigureAwait(false);
-                if (current.Problems.Count > 0) Refuse("APL032", current.Problems[0]);
-                var written = await service.ApplyAsync(current, cancellationToken).ConfigureAwait(false);
-                outcomes[GameDataPackageName] = new ArkiveModPackageOutcome(GameDataPackageName, tables.Action, true,
-                    tables.Action == ArkiveModPackageAction.Restore
-                        ? "The game's own tables were put back."
-                        : $"{written.Cells:N0} table cell(s) written and read back.");
-                if (tables.Action == ArkiveModPackageAction.Restore) restored++;
-            }
-            catch (Exception exception) when (IsOperational(exception))
-            {
-                outcomes[GameDataPackageName] = new ArkiveModPackageOutcome(GameDataPackageName, tables.Action, false,
-                    $"Could not finish data2.lpk. Review the plan before retrying: {exception.Message}");
-            }
-        }
-        if (looks is not null)
-        {
-            using var looksTiming = timings.Start("item-looks");
-            Report(ArkiveModApplyStage.Looks, LooksPackageName, looks.Action == ArkiveModPackageAction.Restore
-                ? "Putting back the game's own item looks..."
-                : "Writing the item look changes into data4.lpk...");
-            try
-            {
-                // A look names the materials of the mesh its mod installs: with a package left as it was, the game's
-                // own mesh would be drawn with the mod's materials, so the looks wait for every package to be in.
-                if (looks.Action != ArkiveModPackageAction.Restore && outcomes.Values.FirstOrDefault(outcome =>
-                        !outcome.Succeeded && outcome.PhysicalPackageName != GameDataPackageName) is { } failed)
-                    Refuse("APL033", $"{failed.PhysicalPackageName} was not installed.");
-                var service = _context.LooksFor(library) ?? throw new ArkiveModRefusalException("APL030", "The game's data4.lpk is not known.");
-                var current = service.Plan(library.Mods, cancellationToken);
-                if (current.Problems.Count > 0) Refuse("APL032", current.Problems[0]);
-                await service.ApplyAsync(current, cancellationToken).ConfigureAwait(false);
-                outcomes[LooksPackageName] = new ArkiveModPackageOutcome(LooksPackageName, looks.Action, true,
-                    looks.Action == ArkiveModPackageAction.Restore
-                        ? "The game's own item looks were put back."
-                        : $"{current.Resolution.Looks.Count:N0} item look(s) written and read back.");
-                if (looks.Action == ArkiveModPackageAction.Restore) restored++;
-            }
-            catch (Exception exception) when (IsOperational(exception))
-            {
-                outcomes[LooksPackageName] = new ArkiveModPackageOutcome(LooksPackageName, looks.Action, false,
-                    $"Could not finish data4.lpk. Review the plan before retrying: {exception.Message}");
-            }
-        }
-        if (warnings != null)
-        {
-            var restore = warnings.Action == ArkiveModPackageAction.Restore;
-            Report(ArkiveModApplyStage.Warnings, WarningPackageName, warnings.Reason);
-            try
-            {
-                var archive = _context.WarningsFor(library) ?? throw new InvalidDataException("Missing game directory.");
-                await archive.WriteAsync(restore, warnings.ContentFingerprint, cancellationToken).ConfigureAwait(false);
-                outcomes[WarningPackageName] = new(WarningPackageName, warnings.Action, true,
-                    restore ? "Original data3.lpk restored." : "Changes to data3.lpk written and verified.") { Verified = true };
-                if (restore) restored++;
-            }
-            catch (Exception exception) when (IsOperational(exception))
-            {
-                outcomes[WarningPackageName] = new(WarningPackageName, warnings.Action, false, exception.Message);
+                var reason = outcomes.GetValueOrDefault(p.PhysicalPackageName) is { Succeeded: false } failed
+                    ? failed.Message + " " : "";
+                outcomes[p.PhysicalPackageName] = new(p.PhysicalPackageName, p.Action, false,
+                    reason + "Apply cancelled; previous game files retained.");
             }
         }
         // Priorities, install and finish are the three fixed steps; install is skipped when nothing was rebuilt.
@@ -1617,24 +1634,53 @@ public sealed partial class ArkiveModApplyService
     private async Task<(GuidedTexturePackageEntry? Package, string? Error, Exception? Failure)> RebuildAsync(
         ArkiveModPackagePlan plan,
         ArkiveModEditSnapshot snapshot,
+        IReadOnlyList<GuidedTexturePackageEntry> projects,
         CancellationToken cancellationToken)
     {
         if (_composer is null) return (null, _rebuildUnavailable, null);
         GuidedTexturePackageEntry package;
         using (ArkiveModApplyTimings.Measure("rebuild.package-project"))
-            package = await _context.Packages.GetOrCreateAsync(
+            package = projects.FirstOrDefault(p => ArkiveModEditSnapshot.SamePath(p.Manifest.SourcePackagePath, plan.SourcePackagePath!))
+                ?? await _context.Packages.GetOrCreateAsync(
                 plan.PackageAlias, plan.PhysicalPackageName, plan.SourcePackagePath!, cancellationToken).ConfigureAwait(false);
-        var checkedEdits = snapshot.ForPackage(plan.SourcePackagePath!).Where(edit => edit.Included).ToArray();
+        var backup = Path.Combine(_context.BackupRootDirectory, plan.ContentFingerprint.Split(':')[0], plan.PhysicalPackageName);
+        var checkedEdits = snapshot.ForPackage(plan.SourcePackagePath!).Concat(snapshot.ForPackage(backup))
+            .Where(edit => edit.Included).DistinctBy(edit => edit.EditId).ToArray();
         if (checkedEdits.Length == 0) return (null, "No checked assets remain for this package.", null);
         // A piece identical to the game's own needs no rebuild; the rest of the package is still built.
         var included = checkedEdits.Where(edit => !ChangesNothing(edit)).ToArray();
         if (included.Length == 0) return (null, null, null);
+        // Reuse only builds with a complete matching input set and the same original. Mesh builds can
+        // have additional package dependencies; do not reuse those without a proof of those inputs.
+        if (package.Manifest.Revisions.Count > 0 &&
+            included.All(e => e.Kind is not (UnifiedPackageAssetKind.SkeletalMesh or UnifiedPackageAssetKind.StaticMesh)))
+        {
+            var keys = new HashSet<string>(StringComparer.Ordinal);
+            foreach (var edit in included)
+                if (await ArkiveModEditSnapshot.GetBuildContentSha256Async(edit, cancellationToken).ConfigureAwait(false) is { } hash)
+                    keys.Add(ContentKey(edit.EditId, hash));
+            foreach (var candidate in package.Manifest.Revisions.OrderByDescending(r => r.CreatedAt))
+            {
+                if (keys.Count != included.Length || candidate.PreviewOnly ||
+                    !candidate.SourcePackageSha256.Equals(plan.ContentFingerprint.Split(':')[0], StringComparison.OrdinalIgnoreCase) ||
+                    !RevisionContent(candidate).SetEquals(keys)) continue;
+                try
+                {
+                    var check = await _context.Deployment.InspectAsync(_context.DeploymentRequest(candidate.ModBundleManifestPath),
+                        cancellationToken).ConfigureAwait(false);
+                    if (check.PayloadVerified && ArkiveModEditSnapshot.SamePath(check.TargetPath, plan.SourcePackagePath!) &&
+                        check.Bundle.PayloadSha256.Equals(candidate.PayloadSha256, StringComparison.OrdinalIgnoreCase))
+                        return (package with { Manifest = package.Manifest with { LatestRevisionId = candidate.RevisionId } }, null, null);
+                }
+                catch (Exception ex) when (IsOperational(ex)) { /* A stale cache entry is a miss. */ }
+            }
+        }
         var revisionDirectory = _context.Packages.CreateRevisionDirectory(package);
         try
         {
             var materials = new List<MaterialInstanceEditEntry>();
             foreach (var material in included.Select(edit => edit.Entry).OfType<MaterialInstanceEditEntry>())
-                materials.Add(await _materializer.EnsureCandidateAsync(material, cancellationToken).ConfigureAwait(false));
+                materials.Add(await _materializer.EnsureCandidateAsync(material, cancellationToken, plan.Original).ConfigureAwait(false));
             var displayName = !string.IsNullOrWhiteSpace(package.Manifest.DisplayName)
                 ? package.Manifest.DisplayName!
                 : $"{package.Manifest.PackageAlias} (Arkive mods)";
@@ -1646,6 +1692,7 @@ public sealed partial class ArkiveModApplyService
                     included.Select(edit => edit.Entry).OfType<SkeletalMeshEditWorkspaceEntry>().ToArray(),
                     revisionDirectory, Path.GetFullPath(_context.BackupRootDirectory), displayName)
                 {
+                    VerifiedOriginal = plan.Original,
                     MaterialEdits = materials,
                     StaticMeshEdits = included.Select(edit => edit.Entry).OfType<StaticMeshEditEntry>().ToArray(),
                     ParticleEdits = included.Select(edit => edit.Entry).OfType<Particles.ParticleEffectEditEntry>().ToArray(),
@@ -1758,17 +1805,18 @@ public sealed partial class ArkiveModApplyService
             var hash = await ArkiveModEditSnapshot.HashFileCachedAsync(path, cancellationToken).ConfigureAwait(false);
             var clean = group.Select(asset => asset.Target.SourcePackageSha256.ToUpperInvariant())
                 .Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
-            if (clean.Contains(hash, StringComparer.OrdinalIgnoreCase)) continue;
+            if (clean.Length == 1 && clean.Contains(hash, StringComparer.OrdinalIgnoreCase)) continue;
             var project = FindPackageProject(group.Key, gameDirectory, packages);
             if (project is not null &&
                 (knownPackages is not null && installedByThisArkive?.Invoke(project) == true ||
                  await _context.FindActiveDeploymentAsync(project, cancellationToken, reuseKnownHashes: true)
                      .ConfigureAwait(false) is not null))
                 continue;
-            var assets = group.DistinctBy(asset => asset.Target.ObjectName, StringComparer.OrdinalIgnoreCase).ToArray();
+            var assets = group.Where(asset => !asset.Target.SourcePackageSha256.Equals(hash, StringComparison.OrdinalIgnoreCase))
+                .DistinctBy(asset => (ArkiveModTargetKey.From(asset), asset.Target.SourceExportSha256)).ToArray();
             // The same changed file is compared object by object on every refresh of the Mods list; the answer only
             // changes with the file's bytes or the objects asked about.
-            var key = $"{path}|{hash}|{string.Join(",", assets.Select(asset => $"{asset.Target.ObjectName}:{asset.Target.SourcePackageSha256}"))}";
+            var key = $"{path}|{hash}|{string.Join(",", assets.Select(asset => $"{asset.Target.ClassName}:{asset.Target.ObjectPath}:{asset.Target.ObjectName}:{asset.Target.SourceExportSha256}"))}";
             if (!OutsideChangeChecks.TryGetValue(key, out var changed))
             {
                 var checks = await _materializer.CheckTargetsAsync(assets, path, hash, cancellationToken).ConfigureAwait(false);

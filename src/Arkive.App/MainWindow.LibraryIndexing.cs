@@ -248,7 +248,7 @@ public partial class MainWindow : Window
         }
     }
 
-    private static string FormatByteSize(long bytes) => bytes switch
+    internal static string FormatByteSize(long bytes) => bytes switch
     {
         >= 1024L * 1024 * 1024 => $"{bytes / (1024d * 1024 * 1024):N2} GiB",
         >= 1024L * 1024 => $"{bytes / (1024d * 1024):N2} MiB",

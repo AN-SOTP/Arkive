@@ -221,9 +221,11 @@ internal static class ModAuthoringSmokeTests
         env.Library.SetPriorityAsync(replacement.ModId, 10).GetAwaiter().GetResult();
         env.Library.SetEnabledAsync(replacement.ModId, true).GetAwaiter().GetResult();
         var plan = service.PlanAsync().GetAwaiter().GetResult();
-        Assert(plan.CanApply && plan.Packages.Single().RestoreFirst && plan.Packages.Single().Setups.Count == 1,
-            "backup-based editing did not plan preparation against the restored client");
-        Assert(service.ApplyAsync(plan.Fingerprint).GetAwaiter().GetResult().Succeeded && Hash(client) != installedHash,
+        Assert(plan.CanApply && plan.Packages.Single().RestoreFirst && plan.Packages.Single().Setups.Count == 0 &&
+            plan.Packages.Single().Original == prepared.Bindings[0].SourcePackagePath,
+            "backup-based editing should not need another setup or live restore before building");
+        Assert(service.ApplyAsync(plan.Fingerprint).GetAwaiter().GetResult().Succeeded && Hash(client) != installedHash &&
+            ReadMaterial(client).ScalarParameters.Single().Value == .6f,
             "prepared replacement could not be applied");
     }
 

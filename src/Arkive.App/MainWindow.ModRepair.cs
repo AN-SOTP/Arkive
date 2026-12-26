@@ -39,8 +39,31 @@ public partial class MainWindow
         }
     }
 
+    private List<ArkiveModOutsideChange> InactiveOutsideChanges(IEnumerable<ModLibraryRow> rows)
+    {
+        var inactive = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var active = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var row in rows)
+        foreach (var asset in row.Status.Assets)
+        {
+            var used = row.Enabled || row.HasActiveAssets || row.AuthoringPending || asset.Edit?.Included == true;
+            (used ? active : inactive).Add(ArkiveModFileService.NormalizePhysicalPackageName(asset.Asset.Target.PhysicalPackageName));
+        }
+        inactive.ExceptWith(active);
+        return _outsideChanges.Where(change => inactive.Contains(change.PhysicalPackageName)).ToList();
+    }
+
     private void UpdateRepairBanner()
     {
+        var interrupted = _arkiveModApply.RecoveryPending;
+        ModRepairAllButton.Content = interrupted ? "Recover" : "Repair all";
+        if (interrupted)
+        {
+            ModRepairBanner.Visibility = Visibility.Visible;
+            ModRepairTitle.Text = "An Apply was interrupted";
+            ModRepairDetail.Text = "Close the game and recover the last working game files before applying again.";
+            return;
+        }
         var rows = _modLibraryRows.Where(r => r.NeedsAttention).ToArray();
         ModRepairBanner.Visibility = rows.Length > 0 || _reportError != null ? Visibility.Visible : Visibility.Collapsed;
         var partial = rows.Count(r => r.Status.PartiallyApplied);
@@ -60,11 +83,48 @@ public partial class MainWindow
         else ModLibraryCheckUpdateButton_Click(sender, e);
     }
 
-    private string UpdateDetails() => string.Join("\n\n", _modLibraryRows.Where(row => row.NeedsAttention)
-        .OrderByDescending(row => row.Status.PartiallyApplied).ThenByDescending(row => row.NeedsGameUpdate)
-        .Select(row => $"{row.DisplayName}\n{row.StateDetails}")) +
-        "\n\nRepair all checks the files again and asks before applying compatible changes. Rebase changed assets separately, then review again.";
+    private string UpdateDetails()
+    {
+        var groups = _modLibraryRows.Where(r => r.NeedsAttention).GroupBy(row =>
+            row.Status.FileMissing ? "Missing mod file · restore or import again" :
+            row.NeedsGameUpdate ? "Changed assets · review before rebasing" :
+            row.CheckedIssues.Any(i => i.Affects(row.Status) && i.Blocked) ? "Needs review · not safe to reapply" :
+            row.Status.PartiallyApplied ? "Partially installed · check missing components" : "Ready for repair check");
+        var sections = groups.Select(group => $"{group.Key} ({group.Count()})\n" +
+            string.Join("\n", group.Select(row => $"• {row.DisplayName} — {row.StateDetails}"))).ToList();
+        if (_updateReport is { Repairable.Count: > 0 } report && report.Matches(_arkiveModLibraryManifest))
+            sections.Insert(0, $"Eligible for repair · {report.Repairable.Count:N0} independent file(s)\n" +
+                string.Join(", ", report.Repairable.Take(8)));
+        if (_outsideChangesChecked && InactiveOutsideChanges(_modLibraryRows) is { Count: > 0 } inactive)
+            sections.Add($"Inactive only · {inactive.Count} file(s) do not affect this selection\n" +
+                string.Join(", ", inactive.Take(8).Select(c => c.PackageAlias)));
+        sections.Add("Repair all rechecks the files and asks before applying compatible changes. Rebase changed assets separately, then check again.");
+        return string.Join("\n\n", sections);
+    }
 
-    private async void ModRepairAll_Click(object sender, RoutedEventArgs e) =>
-        await RunModApplyAsync(previewOnly: false, repair: true);
+    private async void ModRepairAll_Click(object sender, RoutedEventArgs e)
+    {
+        if (!_arkiveModApply.RecoveryPending) { await RunModApplyAsync(previewOnly: false, repair: true); return; }
+        if (!ModLibraryIdle || ArkiveDialog.Show(this,
+            "Put back the game files and installation records from immediately before the interrupted Apply? Your mod choices will stay selected. If a game file changed externally, recovery will stop.",
+            "Recover interrupted Apply", MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.No) != MessageBoxResult.Yes) return;
+        _modLibraryBusy = true;
+        UpdateModLibraryActionState();
+        try
+        {
+            await Task.Run(() => _arkiveModApply.RecoverAsync());
+            MarkPackageWorkspaceStale();
+            await RefreshArkiveModsAsync("recovery", installRead: InstallStateRead.Recheck);
+        }
+        catch (Exception ex) when (ArkiveModApplyService.IsOperational(ex))
+        {
+            ArkiveDialog.Show(this, ex.Message, "Recovery stopped", MessageBoxButton.OK, MessageBoxImage.Error);
+        }
+        finally
+        {
+            _modLibraryBusy = false;
+            UpdateRepairBanner();
+            UpdateModLibraryActionState();
+        }
+    }
 }

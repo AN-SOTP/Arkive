@@ -124,7 +124,7 @@ public static class ArkiveModListMemory
             var list = JsonSerializer.Deserialize<RememberedModList>(File.ReadAllBytes(path), JsonOptions);
             return list is { FormatVersion: FormatVersion, IndexFormatVersion: WorkingFileIndex.FormatVersion, Mods: not null,
                        LibrarySha256: not null } &&
-                   list.ArkiveVersion == arkiveVersion &&
+                   LaunchCacheCompatibility.Accepts(list.ArkiveVersion, arkiveVersion, "mod-rows:1") &&
                    Path.GetFullPath(list.DataRoot).TrimEnd(Path.DirectorySeparatorChar).Equals(
                        Path.GetFullPath(dataRoot).TrimEnd(Path.DirectorySeparatorChar), StringComparison.OrdinalIgnoreCase)
                 ? list

@@ -105,6 +105,7 @@
         </Border>
         </ScrollViewer>
         <StackPanel Grid.Row="4" Orientation="Horizontal" HorizontalAlignment="Right">
+            <Button x:Name="StorageButton" Content="Manage storage…" Margin="0,0,16,0"/>
             <Button Content="Cancel" Style="{StaticResource DialogCancel}" />
             <Button Content="Save settings" IsDefault="True"
                     Style="{StaticResource DialogAction}" Click="SaveButton_Click" />

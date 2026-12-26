@@ -34,7 +34,29 @@ public partial class MainWindow
     /// <summary>Package builds, build files, working files, leftovers and caches nothing uses, as one clean-up.</summary>
     private ArkiveStorageCleanup StorageCleanup() => new(
         _projectRoot, _arkiveModEdits, _skeletalMeshEditableWorkspaceStore, _guidedTexturePackageWorkspace,
-        _modDeploymentService, _arkiveModLibrary);
+        _modDeploymentService, _arkiveModLibrary)
+    {
+        AlternateBudgetBytes = (long)StoragePreferences.Read(_projectRoot).AlternateMiB << 20
+    };
+
+    private void ShowStorage(Window owner)
+    {
+        if (!ModLibraryIdle || _proportionBusy || _workshopBusy || _arkiveModApply.RecoveryPending)
+        {
+            ArkiveDialog.Show(owner, "Finish library checks, recovery or editing before managing storage.",
+                "Manage storage", MessageBoxButton.OK, MessageBoxImage.Information);
+            return;
+        }
+        _modLibraryBusy = true;
+        UpdateModLibraryActionState();
+        try { new StorageWindow(_projectRoot, StorageCleanup()) { Owner = owner }.ShowDialog(); }
+        finally
+        {
+            _modLibraryBusy = false;
+            MarkPackageWorkspaceStale();
+            UpdateModLibraryActionState();
+        }
+    }
 
     private async void ModLibraryCleanUpWorkingFilesButton_Click(object sender, RoutedEventArgs e)
     {
@@ -45,15 +67,13 @@ public partial class MainWindow
         {
             ModLibraryStatusText.Text = "Looking for old package builds and working files that nothing uses…";
             var cleanup = StorageCleanup();
-            var trimmed = await TrimPackageBuildsAsync("clean up working files");
             var plan = await Task.Run(() => cleanup.PlanAsync(WorkingFileMinimumAge));
             Log($"Working-file cleanup planned: items={plan.Count}, bytes={plan.Bytes}, " +
                 $"categories={string.Join(", ", plan.Categories.Select(category => $"{category.Name} {category.Count}/{category.Bytes}"))}, " +
                 $"keptBuilds={plan.Builds.Kept.Count}, keptWorkingFiles={plan.WorkingFiles.Kept.Count}.");
             if (plan.Count == 0)
             {
-                ModLibraryStatusText.Text = (trimmed > 0 ? $"Freed {FormatByteSize(trimmed)} of extra package copies kept by earlier builds. " : "") +
-                                            "No other working files to clean up: every package build and working file is still in use.";
+                ModLibraryStatusText.Text = "No other working files to clean up.";
                 return;
             }
             var report = cleanup.WriteReport(plan, "Clean up working files in the Mods tab", dryRun: false);
@@ -79,7 +99,7 @@ public partial class MainWindow
             ArkiveStorageCleanup.AppendResult(report, result);
             // The package views list builds and texture projects; they read them again when next opened.
             if (result.Count > 0) MarkPackageWorkspaceStale();
-            var freed = trimmed + result.Bytes;
+            var freed = result.Bytes;
             var left = result.Builds.NotRemoved.Count + result.WorkingFiles.NotRemoved.Count;
             ModLibraryStatusText.Text = $"Cleaned up working files: freed {FormatByteSize(freed)}." +
                                         (left > 0 ? $" {left:N0} item(s) were kept because they changed or came into use; see {report}." : string.Empty);

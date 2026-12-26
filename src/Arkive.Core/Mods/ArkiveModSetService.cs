@@ -99,7 +99,12 @@ public sealed record ModSetInstallationReceipt(
 public sealed record ModSetDeploymentRequest(
     string ModSetManifestPath,
     string BackupRootDirectory,
-    string StateRootDirectory);
+    string StateRootDirectory)
+{
+    // Temporary revision choices for the current Apply only. Never pin them in a saved set.
+    internal IReadOnlyDictionary<string, string>? ReviewedBuilds { get; init; }
+    internal IReadOnlyDictionary<string, ModDeploymentInspection>? Replacements { get; init; }
+}
 
 public sealed record ModSetDeploymentResult(
     ModSetInspection Inspection,
@@ -406,7 +411,9 @@ public sealed class ArkiveModSetService
                     $"Package project {member.PackageAlias} could not be loaded: {exception.Message}", member));
                 continue;
             }
-            var revision = ResolveRevision(member, package);
+            var revision = request.ReviewedBuilds == null ? ResolveRevision(member, package)
+                : request.ReviewedBuilds.TryGetValue(package.Manifest.PackageProjectId, out var reviewed)
+                    ? package.Manifest.Revisions.SingleOrDefault(r => r.RevisionId == reviewed) : null;
             if (revision is null)
             {
                 conflicts.Add(Block("SET003",
@@ -422,7 +429,10 @@ public sealed class ArkiveModSetService
             var deploymentRequest = new ArkiveModDeploymentRequest(
                 revision.ModBundleManifestPath,
                 Path.GetFullPath(request.BackupRootDirectory),
-                Path.GetFullPath(request.StateRootDirectory));
+                Path.GetFullPath(request.StateRootDirectory))
+            {
+                Replaces = request.Replacements?.GetValueOrDefault(package.Manifest.PackageProjectId)
+            };
             try
             {
                 var inspection = await _deployment.InspectAsync(

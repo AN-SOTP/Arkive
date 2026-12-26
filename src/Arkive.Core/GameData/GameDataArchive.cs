@@ -266,8 +266,7 @@ public sealed class GameDataArchive
         var originalSha = state?.OriginalSha256 ?? current;
         var originalWritten = state?.OriginalWriteTimeUtc ?? Stamp(ArchivePath).WrittenUtc;
         var originalLength = state?.OriginalLength ?? Stamp(ArchivePath).Length;
-        var staged = ArchivePath + ".arkive-new";
-        File.Delete(staged);
+        var staged = ArchivePath + $".arkive-{Guid.NewGuid():N}.new";
         try
         {
             LostArkDatabaseArchive.Replace(ArchivePath, replacements, staged, cancellationToken);
@@ -294,10 +293,8 @@ public sealed class GameDataArchive
             RefuseWhileRunning();
             if (target.IsGameOwn)
             {
-                File.Move(staged, ArchivePath, overwrite: true);
-                // The game's own date too, so the file is just as it was.
-                File.SetLastWriteTimeUtc(ArchivePath, originalWritten);
-                File.Delete(_statePath);
+                File.SetLastWriteTimeUtc(staged, originalWritten);
+                ArchiveCommit.Restore(staged, ArchivePath, _statePath, current);
             }
             else
             {
@@ -306,7 +303,7 @@ public sealed class GameDataArchive
                     StateVersion, ArchivePath, originalSha, originalLength, originalWritten, applied, length, written,
                     backups.Values.OrderBy(item => item.Entry, StringComparer.OrdinalIgnoreCase).ToArray(), target.Language,
                     target.Language is null ? 0 : languageLines, target.Edits, DateTimeOffset.UtcNow)
-                    { AudioLimits = target.AudioLimits }, JsonOptions));
+                    { AudioLimits = target.AudioLimits }, JsonOptions), current);
             }
         }
         finally

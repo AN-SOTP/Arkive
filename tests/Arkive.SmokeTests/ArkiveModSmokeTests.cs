@@ -568,7 +568,7 @@ internal static class ArkiveModSmokeTests
             "raising the other mod's priority did not plan a restore and rebuild");
         var swapped = service.ApplyAsync(swap.Fingerprint).GetAwaiter().GetResult();
         installed = ReadMaterial(packagePath);
-        Assert(swapped.Succeeded && swapped.RestoredPackageCount == 1 &&
+        Assert(swapped.Succeeded && swapped.RestoredPackageCount == 0 && swapped.InstalledPackageCount == 1 &&
                installed.ScalarParameters.Single().Value == 0.25f &&
                installed.VectorParameters.Single().Blue == 0.75f &&
                !ArkiveModEditSnapshot.LoadAsync(player.Edits).GetAwaiter().GetResult().Find(aEdit.EditId)!.Included,
@@ -1085,7 +1085,7 @@ internal static class ArkiveModSmokeTests
         var result = service.ApplyAsync(plan.Fingerprint).GetAwaiter().GetResult();
         Assert(plan.Packages is [{ Action: ArkiveModPackageAction.Rebuild, RestoreFirst: true }] &&
                !result.Succeeded && result.RestoredPackageCount == 0 &&
-               result.Packages.Single().Message.Contains("previous build was reinstalled", StringComparison.Ordinal) &&
+               result.Packages.Single().Message.Contains("previous game files retained", StringComparison.Ordinal) &&
                Sha(packagePath) == installedHash,
             "a failed setup left the package without its previously installed mods: " +
             string.Join(" | ", result.Packages.Select(item => item.Message)));

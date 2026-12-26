@@ -70,6 +70,8 @@ internal static class Program
                     CreateLibraryFixture(root);
                     await ModProfileChecks.LargeAsync(CreateWindow(root), root, args.ElementAtOrDefault(1));
                 }
+                else if (args is ["--deployment"])
+                    await RunAsync(root, null, deploymentOnly: true);
                 else if (args is ["--dialogs", ..])
                     await DialogChecks.VerifyAsync(args.ElementAtOrDefault(1));
                 else
@@ -106,7 +108,7 @@ internal static class Program
         if (Directory.Exists(root)) Console.WriteLine($"Note: a browser process still held part of {root}; it was left for Windows to clean up.");
     }
 
-    private static async Task RunAsync(string root, string? screenshotDirectory)
+    private static async Task RunAsync(string root, string? screenshotDirectory, bool deploymentOnly = false)
     {
         CheckReleaseNotes(Path.Combine(root, "release-notes"));
         var first = new SessionLog();
@@ -118,6 +120,18 @@ internal static class Program
         CreateLibraryFixture(root);
         var window = CreateWindow(root);
         await ReadyCheckedChecks.VerifyFirstLaunchAsync(window);
+        var storage = (StorageWindow)Activator.CreateInstance(typeof(StorageWindow),
+            System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic, null,
+            [root, typeof(MainWindow).GetMethod("StorageCleanup", System.Reflection.BindingFlags.Instance |
+                System.Reflection.BindingFlags.NonPublic)!.Invoke(window, null)!], null)!;
+        storage.Owner = window;
+        storage.Show();
+        await UntilAsync(() => ((TextBlock)storage.FindName("Status")).Text.StartsWith("File sizes", StringComparison.Ordinal),
+            () => "Storage inventory did not finish");
+        Check(((DataGrid)storage.FindName("Inventory")).Items.Count > 0 &&
+              ((ComboBox)storage.FindName("BuildLimit")).SelectedIndex >= 0, "Storage preferences or folders missing");
+        storage.Close();
+        Console.WriteLine("PASS: storage inventory and budget controls");
         var tabs = Control<TabControl>(window, "MainTabControl");
         Check(tabs.SelectedItem == Control<TabItem>(window, "ModifiedUpksTab"), "Mods was not the initial destination.");
         // The game database is not loaded at launch: the Asset Library loads it when first shown, then runs its restored search.
@@ -311,6 +325,26 @@ internal static class Program
         await ModProfileChecks.VerifyAsync(window, root, screenshotDirectory);
         await ModSearchDropChecks.VerifyAsync(window, root, screenshotDirectory);
         await RefreshOrderChecks.VerifyAsync(window, root);
+        var journal = Path.Combine(root, "backups", "installations", ".apply", "pending.json");
+        Directory.CreateDirectory(Path.GetDirectoryName(journal)!);
+        using (File.Open(journal, FileMode.CreateNew)) { }
+        Invoke<object?>(window, "UpdateRepairBanner");
+        Invoke<object?>(window, "UpdateModLibraryActionState");
+        Check(Control<Button>(window, "ModRepairAllButton").Content?.ToString() == "Recover" &&
+              !Control<Button>(window, "ModLibraryApplyButton").IsEnabled &&
+              !Control<MenuItem>(window, "ModLibraryCleanUpWorkingFilesButton").IsEnabled,
+            "Pending recovery did not block Apply and cleanup.");
+        File.Delete(journal);
+        Invoke<object?>(window, "UpdateRepairBanner");
+        Invoke<object?>(window, "UpdateModLibraryActionState");
+        Console.WriteLine("PASS: an interrupted Apply offers recovery and blocks further writes");
+        if (deploymentOnly)
+        {
+            window.Close();
+            await UntilAsync(() => !window.IsVisible);
+            await ReadyCheckedChecks.VerifyAsync(root, CreateWindow, null);
+            return;
+        }
         ExtractionWindowChecks.VerifyMainWindow(window);
         await ZoneViewerChecks.VerifyAsync(root, screenshotDirectory);
         await ExtractionWindowChecks.VerifyAsync(root);

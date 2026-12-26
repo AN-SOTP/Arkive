@@ -144,6 +144,7 @@ public sealed record UnifiedPackageCompositionRequest(
     string BackupRootDirectory,
     string DisplayName)
 {
+    internal string? VerifiedOriginal { get; init; }
     public IReadOnlyList<MaterialInstanceEditEntry> MaterialEdits { get; init; } = [];
 
     public IReadOnlyList<StaticMeshEditEntry> StaticMeshEdits { get; init; } = [];
@@ -437,19 +438,23 @@ public sealed class UnifiedPackageComposerService
         Directory.CreateDirectory(root);
         if (Directory.EnumerateFileSystemEntries(root).Any())
             throw new IOException("The unified package revision directory must be empty.");
-        var sourcePath = Path.GetFullPath(request.Package.Manifest.SourcePackagePath);
+        var targetPath = Path.GetFullPath(request.Package.Manifest.SourcePackagePath);
+        var sourcePath = request.VerifiedOriginal ?? targetPath;
         if (!File.Exists(sourcePath))
             throw new FileNotFoundException("The clean source package was not found.", sourcePath);
-        if (request.TextureProjects.Any(project => !SamePath(project.Manifest.SourcePackagePath, sourcePath)))
+        var sourceHash = await HashFileAsync(sourcePath, cancellationToken).ConfigureAwait(false);
+        var backup = Path.Combine(request.BackupRootDirectory, sourceHash, Path.GetFileName(targetPath));
+        bool ValidOrigin(string path) => SamePath(path, targetPath) || SamePath(path, backup);
+        if (!ValidOrigin(sourcePath)) throw new InvalidDataException("Unexpected original package path.");
+        if (request.TextureProjects.Any(project => !ValidOrigin(project.Manifest.SourcePackagePath)))
             throw new NotSupportedException("Every selected texture must belong to this package project.");
 
-        var sourceHash = await HashFileAsync(sourcePath, cancellationToken).ConfigureAwait(false);
         var sourceBytes = new FileInfo(sourcePath).Length;
         var materialInputs = new List<(MaterialInstanceEditEntry Edit, MaterialInstanceReconnaissanceReport Report)>();
         foreach (var edit in request.MaterialEdits)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            if (!SamePath(edit.Document.SourcePackagePath, sourcePath) ||
+            if (!ValidOrigin(edit.Document.SourcePackagePath) ||
                 !edit.Document.SourcePackageSha256.Equals(sourceHash, StringComparison.OrdinalIgnoreCase))
                 throw new NotSupportedException(
                     $"{edit.Document.ObjectName} was created from a different client package version. Run the game-update check before rebuilding.");
@@ -479,7 +484,7 @@ public sealed class UnifiedPackageComposerService
                     $"{edit.Manifest.ObjectName}'s edited GLB changed after preflight; revalidate it first.");
             var source = await ReadJsonAsync<SkeletalMeshEditableExportManifest>(
                 edit.Manifest.SourceManifestPath, cancellationToken).ConfigureAwait(false);
-            if (!SamePath(source.SourcePackagePath, sourcePath) ||
+            if (!ValidOrigin(source.SourcePackagePath) ||
                 !source.SourcePackageSha256.Equals(sourceHash, StringComparison.OrdinalIgnoreCase))
                 throw new NotSupportedException(
                     $"{edit.Manifest.ObjectName} was created from a different client package version. Re-export it from the clean UPK.");
@@ -503,7 +508,7 @@ public sealed class UnifiedPackageComposerService
                     $"{edit.Manifest.DisplayName}'s edited GLB changed after preflight; register it again.");
             var source = await StaticMeshEditableExportService.LoadManifestAsync(
                 edit.Manifest.SourceEditableManifestPath, cancellationToken).ConfigureAwait(false);
-            if (!SamePath(source.SourcePackagePath, sourcePath) ||
+            if (!ValidOrigin(source.SourcePackagePath) ||
                 !source.SourcePackageSha256.Equals(sourceHash, StringComparison.OrdinalIgnoreCase))
                 throw new NotSupportedException(
                     $"{source.ObjectName} was created from a different client package version. Re-export it from the clean UPK.");
@@ -511,12 +516,12 @@ public sealed class UnifiedPackageComposerService
         }
 
         foreach (var edit in request.AnimationEdits)
-            if (!SamePath(edit.SourcePackagePath, sourcePath) ||
+            if (!ValidOrigin(edit.SourcePackagePath) ||
                 !edit.Asset.Target.SourcePackageSha256.Equals(sourceHash, StringComparison.OrdinalIgnoreCase))
                 throw new InvalidDataException("Recreate the animation with the current package version.");
 
         foreach (var edit in request.InterfaceMovieEdits)
-            if (!SamePath(edit.Manifest.SourcePackagePath, sourcePath) ||
+            if (!ValidOrigin(edit.Manifest.SourcePackagePath) ||
                 !edit.Manifest.SourcePackageSha256.Equals(sourceHash, StringComparison.OrdinalIgnoreCase))
                 throw new NotSupportedException(
                     $"{edit.Manifest.ObjectName} was created from a different client package version. Run the game-update check before rebuilding.");
@@ -531,12 +536,12 @@ public sealed class UnifiedPackageComposerService
             textureNativeIndices.Add(native.NativeExportIndex.Value);
         }
         foreach (var particle in request.ParticleEdits)
-            if (!SamePath(particle.Document.SourcePackagePath, sourcePath) ||
+            if (!ValidOrigin(particle.Document.SourcePackagePath) ||
                 !particle.Document.SourcePackageSha256.Equals(sourceHash, StringComparison.OrdinalIgnoreCase))
                 throw new NotSupportedException(
                     $"{particle.Document.SystemObjectName} was created from a different client package version. Run the game-update check before rebuilding.");
         foreach (var physics in request.PhysicsEdits)
-            if (!SamePath(physics.Document.SourcePackagePath, sourcePath) ||
+            if (!ValidOrigin(physics.Document.SourcePackagePath) ||
                 !physics.Document.SourcePackageSha256.Equals(sourceHash, StringComparison.OrdinalIgnoreCase))
                 throw new NotSupportedException(
                     $"{physics.Document.AssetObjectName} was created from a different client package version. Run the game-update check before rebuilding.");
@@ -590,7 +595,9 @@ public sealed class UnifiedPackageComposerService
                     new UnifiedPackageBuildProgress(
                         update.Step, totalSteps, update.ObjectName, "Texture2D", update.Message)));
             var textureStage = await _textureBuilder.BuildStagingAsync(
-                request.Package, request.TextureProjects, textureRoot, textureProgress,
+                request.Package with { Manifest = request.Package.Manifest with { SourcePackagePath = sourcePath } },
+                request.TextureProjects.Select(p => p with { Manifest = p.Manifest with { SourcePackagePath = sourcePath } }).ToArray(),
+                textureRoot, textureProgress,
                 cancellationToken).ConfigureAwait(false);
             step = request.TextureProjects.Count * 9;
             currentPackagePath = textureStage.OutputUpkPath;
@@ -643,9 +650,9 @@ public sealed class UnifiedPackageComposerService
 
                 Report(edit.Document.ObjectName, "Material candidate",
                     "Building the locked-byte-preserving value/reference candidate...");
-                var candidate = await _materialEditService.BuildCandidateAsync(
+                var candidate = await _materialEditService.BuildCandidateFromAsync(
                     edit.DocumentPath, Path.Combine(valuesRoot, $"i{materialCandidates.Count + 1:00}-{edit.Document.EditId[..8]}"),
-                    cancellationToken).ConfigureAwait(false);
+                    sourcePath, cancellationToken).ConfigureAwait(false);
                 if (!candidate.Manifest.SameSize || !candidate.Manifest.LockedBytesPreserved ||
                     candidate.Manifest.ChangedByteCount <= 0)
                     throw new NotSupportedException(
@@ -1215,7 +1222,7 @@ public sealed class UnifiedPackageComposerService
             Report("Animation", "Replacing motion", edit.Asset.DisplayName);
             var inputHash = await HashFileAsync(currentPackagePath, cancellationToken).ConfigureAwait(false);
             var staged = await _meshStaging.BuildMotionAsync(currentPackagePath, inputHash, edit.Asset,
-                Path.Combine(root, $"animation-{motionAssets.Count + 1:00}"), cancellationToken, Path.GetDirectoryName(sourcePath)).ConfigureAwait(false);
+                Path.Combine(root, $"animation-{motionAssets.Count + 1:00}"), cancellationToken, Path.GetDirectoryName(targetPath)).ConfigureAwait(false);
             currentPackagePath = staged.OutputUpkPath;
             stages.Add(new UnifiedPackageCompositionStage(
                 stages.Count + 1, UnifiedPackageAssetKind.Animation, target.ObjectName, target.NativeExportIndex!.Value,
@@ -1435,6 +1442,7 @@ public sealed class UnifiedPackageComposerService
                 currentPackagePath, sourcePath, sourceHash, Path.Combine(root, "bundle"),
                 request.BackupRootDirectory, request.DisplayName, compositionId, bundleAssets)
             {
+                InstallTarget = targetPath,
                 // Keep every variable-size bundle install-disabled until the
                 // independent deployment receipt below has been written and
                 // hash-bound into both manifests. A failed/interrupted build
@@ -1527,7 +1535,7 @@ public sealed class UnifiedPackageComposerService
             var gate = new VariableSizeDeploymentGateManifest(
                 CurrentVariableSizeDeploymentGateSchemaVersion, Guid.NewGuid().ToString("N"),
                 DateTimeOffset.UtcNow, compositionId, ArkiveModBundleService.WesternGlobalProfile,
-                variableSizeMeshCount, sourcePath, sourceBytes, sourceHash,
+                variableSizeMeshCount, targetPath, sourceBytes, sourceHash,
                 bundle.PayloadPath, bundle.Bundle.PayloadBytes, bundle.Bundle.PayloadSha256,
                 PackageSizeChanged: sourceBytes != bundle.Bundle.PayloadBytes,
                 everyTopologyStageVerified, everyUnrelatedExportRetained,
@@ -1604,7 +1612,7 @@ public sealed class UnifiedPackageComposerService
         var manifest = new UnifiedPackageCompositionManifest(
             CurrentSchemaVersion, compositionId, DateTimeOffset.UtcNow,
             request.Package.Manifest.PackageProjectId, request.Package.Manifest.PackageAlias,
-            request.Package.Manifest.PhysicalPackageName, sourcePath, sourceBytes, sourceHash,
+            request.Package.Manifest.PhysicalPackageName, targetPath, sourceBytes, sourceHash,
             currentPackagePath, finalInfo.Length, finalHash, textureAssets.Count, meshAssets.Count,
             TexturesAppliedBeforeMeshes: true, CleanSourceIdentityRetained: true,
             EveryStageVerified: true, EverySelectedAssetCatalogued: true,

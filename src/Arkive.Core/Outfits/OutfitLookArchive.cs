@@ -194,8 +194,7 @@ public sealed class OutfitLookArchive
         if (!(await HashAsync(backup, cancellationToken).ConfigureAwait(false)).Equals(originalSha, StringComparison.OrdinalIgnoreCase))
             throw new InvalidDataException("Arkive's copy of the game's data4.lpk is missing or changed. Verify the game files in Steam to put the original back.");
 
-        var staged = ArchivePath + ".arkive-new";
-        File.Delete(staged);
+        var staged = ArchivePath + $".arkive-{Guid.NewGuid():N}.new";
         try
         {
             if (edits.Count == 0) File.Copy(backup, staged);
@@ -226,16 +225,14 @@ public sealed class OutfitLookArchive
             RefuseWhileRunning();
             if (edits.Count == 0)
             {
-                File.Move(staged, ArchivePath, overwrite: true);
-                // The game's own date too, so the file is just as it was.
-                File.SetLastWriteTimeUtc(ArchivePath, originalWritten);
-                File.Delete(_statePath);
+                File.SetLastWriteTimeUtc(staged, originalWritten);
+                ArchiveCommit.Restore(staged, ArchivePath, _statePath, current);
                 return;
             }
             var (length, writtenAt) = Stamp(staged);
             ArchiveCommit.Replace(staged, ArchivePath, _statePath, JsonSerializer.Serialize(new OutfitLookArchiveState(
                 StateVersion, ArchivePath, originalSha, originalLength, originalWritten, backup, applied, length, writtenAt,
-                edits.OrderBy(edit => edit.Key, StringComparer.Ordinal).ToArray(), DateTimeOffset.UtcNow), JsonOptions));
+                edits.OrderBy(edit => edit.Key, StringComparer.Ordinal).ToArray(), DateTimeOffset.UtcNow), JsonOptions), current);
         }
         finally
         {

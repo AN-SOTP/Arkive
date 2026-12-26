@@ -73,7 +73,7 @@ public sealed class ArkiveStorageCleanup
     public const string BuildsCategory = "Superseded package builds";
     public const string UnusedBuildsCategory = "Builds of packages nothing uses";
     public const string TrimCategory = "Build files no longer needed";
-    public const string CacheCategory = "Cache entries unused for 30 days";
+    public const string CacheCategory = "Old or over-budget cache entries";
     private readonly string _dataRoot;
     private readonly GuidedTexturePackageWorkspace _packages;
     private readonly ArkiveModEditWorkspaces _edits;
@@ -105,6 +105,7 @@ public sealed class ArkiveStorageCleanup
     }
 
     public ArkiveSupersededBuildCleanup Builds { get; }
+    public long AlternateBudgetBytes { get; init; }
 
     public ArkiveWorkingFileCleanup WorkingFiles { get; }
 
@@ -273,6 +274,19 @@ public sealed class ArkiveStorageCleanup
             .Select(entry => entry.Manifest.PackageProjectId).ToArray();
         if (packages.Length == 0) return null;
         var plan = await Builds.PlanAsync(fullInspection: false, packages, cancellationToken).ConfigureAwait(false);
+        if (AlternateBudgetBytes > 0)
+        {
+            var remaining = AlternateBudgetBytes;
+            var retain = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            var kept = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var item in plan.Items.Where(i => !i.Unused).OrderByDescending(i => Directory.GetLastWriteTimeUtc(i.DirectoryPath)))
+                if (item.Bytes <= remaining && retain.Add(item.PackageProjectId))
+                {
+                    remaining -= item.Bytes;
+                    kept.Add(item.DirectoryPath);
+                }
+            plan = plan with { Items = plan.Items.Where(i => !kept.Contains(i.DirectoryPath)).ToArray() };
+        }
         if (plan.Items.Count == 0) return null;
         var whole = new ArkiveStorageCleanupPlan(plan, new ArkiveWorkingFileCleanupPlan([]), TimeSpan.Zero);
         var report = WriteReport(whole, "after Apply, for the packages it rebuilt", dryRun: false, includeKept: true);

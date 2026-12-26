@@ -301,6 +301,10 @@ internal static class StorageCleanupSmokeTests
         var cleanup = new ArkiveStorageCleanup(env.Root, env.Edits, exports, env.Packages, env.Deployment);
         var statusesBefore = Describe(env);
         var gameBefore = File.ReadAllBytes(packagePath);
+        var retain = new ArkiveStorageCleanup(env.Root, env.Edits, exports, env.Packages, env.Deployment)
+            { AlternateBudgetBytes = 512L << 20 };
+        Assert(retain.AfterApplyAsync(applied).GetAwaiter().GetResult() == null && File.Exists(first.PayloadPath),
+            "alternate build within budget was lost");
         var done = cleanup.AfterApplyAsync(applied).GetAwaiter().GetResult();
         Assert(done is { Result.Removed: [{ RevisionId: var removed }] } && removed == first.RevisionId,
             "the superseded build of the rebuilt package was not removed after Apply");

@@ -30,15 +30,13 @@ public partial class MainWindow
     private static readonly TimeSpan BackgroundCheckPollTime = TimeSpan.FromSeconds(1);
     private const int BackgroundCheckAttempts = 3;
 
-    /// <summary>Arkive's version and build, which the launch caches are keyed on.</summary>
-    private static string LaunchCacheVersion
-    {
-        get
-        {
-            var (version, commit) = ProcessCounters.ArkiveVersion();
-            return commit is null ? version : $"{version}+{commit}";
-        }
-    }
+    // These are read-only hints, never permission to deploy. Bump the individual store's
+    // FormatVersion for structural changes, or its key here for changed validation rules.
+    private const string RowsVersion = "mod-rows:1";
+    private const string WorkingVersion = "working-status:1";
+    private const string InstallVersion = "package-status:1";
+    private Task<RememberedModList?>? _prefetchedRows;
+    private Task<WorkingFileIndexDocument?>? _prefetchedIndex;
 
     /// <summary>
     /// Shows the rows of <paramref name="statuses"/> in the Mods list with its summary lines, keeping the selection.
@@ -102,6 +100,9 @@ public partial class MainWindow
 
     private void ShowModSummary(ModLibraryRow[] rows, int outsideCount, int issueCount, int unlisted, bool outsideUnverified)
     {
+        var inactive = !outsideUnverified && _outsideChangesChecked && outsideCount == _outsideChanges.Count
+            ? InactiveOutsideChanges(rows).Count : 0;
+        outsideCount -= inactive;
         var enabled = rows.Count(row => row.Enabled);
         var inGame = rows.Count(row => row.Status.InGame);
         var ties = rows.Count(row => row.Status.TiedCount > 0);
@@ -116,7 +117,7 @@ public partial class MainWindow
             ? $"{unlisted:N0} installed package(s) are no longer targeted by library mods. Preview changes to review them."
             : rows.Length == 0 ? string.Empty : outsideCount > 0
             ? $"{outsideCount:N0} game file(s) were changed outside this Arkive (another Arkive data folder, another tool or a game patch). " +
-              "Restore them with More actions → Restore from another Arkive folder… or Steam's Verify integrity before applying."
+              "Check after game update to review the affected mods."
             : ties > 0
             ? $"{ties:N0} {(ties == 1 ? "mod has" : "mods have")} tied priorities. Review Conflicts before applying."
             : _selectionUpToDate ? "Applied selection is up to date."
@@ -126,6 +127,7 @@ public partial class MainWindow
             ? "No mods yet. Choose New mod to create one, or Import to add a shared .arkive file."
             : $"{rows.Length:N0} {(rows.Length == 1 ? "mod" : "mods")}, {enabled:N0} enabled, {inGame:N0} fully in game. " +
               (outsideCount > 0 ? "Check game files before applying. " : string.Empty) +
+              (inactive > 0 ? $"{inactive:N0} file(s) affect inactive mods only. " : string.Empty) +
               (issueCount > 0 ? $"{issueCount:N0} mod file(s) could not be loaded or updated (see Diagnostics)." : string.Empty);
     }
 
@@ -152,9 +154,9 @@ public partial class MainWindow
         {
             var library = _startupScan?.Library ?? await Task.Run(() => _arkiveModLibrary.LoadAsync());
             var sha = _arkiveModLibrary.Sha256Of(library);
-            var root = _projectRoot;
-            var recalled = await Task.Run(() => ArkiveModListMemory.Recall(
-                ArkiveModListMemory.Load(root, LaunchCacheVersion), library, sha));
+            var cached = Interlocked.Exchange(ref _prefetchedRows, null);
+            var recalled = await Task.Run(async () => ArkiveModListMemory.Recall(
+                cached == null ? ArkiveModListMemory.Load(_projectRoot, RowsVersion) : await cached, library, sha));
             if (recalled is null)
             {
                 Log("Remembered Mods list not used: there is none, or the library, the working-file index format or Arkive changed since.");
@@ -200,7 +202,10 @@ public partial class MainWindow
             var io = ProcessCounters.Sample();
             var (snapshot, made, changes) = await Task.Run(async () =>
             {
-                var made = await WorkingFileIndex.SnapshotAsync(WorkingFileIndex.Load(root, LaunchCacheVersion),
+                var prefetched = Interlocked.Exchange(ref _prefetchedIndex, null);
+                var index = prefetched == null ? WorkingFileIndex.Load(root, WorkingVersion) : await prefetched;
+                if (index?.LibrarySha256 == sha) _launchIndex = index;
+                var made = await WorkingFileIndex.SnapshotAsync(index,
                     _arkiveModEdits, enabled, bound, root, sha);
                 ArkiveModSelectionResult sync;
                 if (!made.FullRead)
@@ -258,6 +263,7 @@ public partial class MainWindow
     }
 
     /// <summary>Starts the background pass once launch has checked the mods (see RunBackgroundCheckAsync).</summary>
+    private WorkingFileIndexDocument? _launchIndex;
     private void StartBackgroundCheck() => _backgroundCheck ??= RunBackgroundCheckAsync(_backgroundCheckCancellation.Token);
 
     /// <summary>
@@ -277,7 +283,12 @@ public partial class MainWindow
                 await WaitForBackgroundCheckTurnAsync(token);
                 var refreshes = _modListRefreshes;
                 ShowModCheckStage(ModCheckStage.WorkingFiles, background: true);
-                var snapshot = await Task.Run(() => ArkiveModEditSnapshot.LoadAsync(_arkiveModEdits, token,
+                var previous = _lastEditSnapshot;
+                var index = _launchIndex;
+                _launchIndex = null;
+                var snapshot = attempt == 1 && previous is { FromIndex: true } && index != null &&
+                    await Task.Run(() => WorkingFileIndex.IsCurrent(index, _arkiveModEdits, token), token)
+                    ? previous : await Task.Run(() => ArkiveModEditSnapshot.LoadAsync(_arkiveModEdits, token,
                     WaitForBackgroundCheckTurnAsync), token);
                 await WaitForBackgroundCheckTurnAsync(token);
                 if (refreshes != _modListRefreshes)
@@ -402,7 +413,7 @@ public partial class MainWindow
                     : null;
                 var bound = library.Mods.SelectMany(mod => mod.Bindings).Select(binding => binding.EditId)
                     .ToHashSet(StringComparer.OrdinalIgnoreCase);
-                var index = await WorkingFileIndex.BuildAsync(read.Snapshot, read.ReadStartUtc, _projectRoot, LaunchCacheVersion,
+                var index = await WorkingFileIndex.BuildAsync(read.Snapshot, read.ReadStartUtc, _projectRoot, WorkingVersion,
                     sha, bound, _backgroundCheckCancellation.Token);
                 WorkingFileIndex.Save(_projectRoot, index);
                 Log($"Working-file index saved: entries={index.Entries.Count}, unsettled={index.Entries.Count(entry => !entry.Settled)}, " +
@@ -432,7 +443,7 @@ public partial class MainWindow
                 try
                 {
                     ArkiveModListMemory.Save(root, ArkiveModListMemory.Remember(statuses, authoringPending, outsideCount, sha,
-                        LaunchCacheVersion, root));
+                        RowsVersion, root));
                 }
                 catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
                 {

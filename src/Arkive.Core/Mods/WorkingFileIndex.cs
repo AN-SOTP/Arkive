@@ -119,7 +119,7 @@ public static class WorkingFileIndex
             if (!File.Exists(path)) return null;
             var document = JsonSerializer.Deserialize<WorkingFileIndexDocument>(File.ReadAllBytes(path), JsonOptions);
             return document is { FormatVersion: FormatVersion, Entries: not null, MissingIds: not null } &&
-                   document.ArkiveVersion == arkiveVersion &&
+                   LaunchCacheCompatibility.Accepts(document.ArkiveVersion, arkiveVersion, "working-status:1") &&
                    SameFolder(document.DataRoot, dataRoot) &&
                    document.Entries.All(ValidEntry)
                 ? document
@@ -369,6 +369,39 @@ public static class WorkingFileIndex
         (stamp.Exists
             ? stamp.Length >= 0 && stamp.WriteTicks >= 0 && stamp.WriteTicks <= DateTime.MaxValue.Ticks
             : stamp.Length == 0 && stamp.WriteTicks == 0);
+
+    // A cached background pass is display-only. Verify the inventory as well as all dependencies:
+    // an edit created by the CLI since the last launch has no stamp to check.
+    public static bool IsCurrent(WorkingFileIndexDocument index, ArkiveModEditWorkspaces workspaces, CancellationToken token)
+    {
+        if (index.MissingIds.Count != 0) return false;
+        var known = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var entry in index.Entries)
+        {
+            token.ThrowIfCancellationRequested();
+            if (!entry.Settled || entry.Files.Count == 0 || !entry.Files[0].Exists ||
+                !known.Add(FullPath(entry.Files[0].Path, index.DataRoot)) ||
+                !entry.Files.All(f => Unchanged(f, index.DataRoot))) return false;
+        }
+        bool Same(string path, string name, SearchOption search = SearchOption.AllDirectories)
+        {
+            if (!Directory.Exists(path)) return true;
+            foreach (var file in Directory.EnumerateFiles(path, name, search))
+            {
+                token.ThrowIfCancellationRequested();
+                if (!known.Remove(file)) return false;
+            }
+            return true;
+        }
+        return Same(workspaces.Textures.RootDirectory, GuidedTextureModWorkspace.ManifestFileName)
+            && Same(workspaces.SkeletalMeshEdits.RootDirectory, SkeletalMeshEditWorkspaceStore.ManifestFileName)
+            && Same(workspaces.StaticMeshEdits.RootDirectory, StaticMeshEditWorkspaceStore.ManifestFileName)
+            && Same(workspaces.MaterialEdits.RootDirectory, MaterialInstanceEditWorkspaceStore.DocumentFileName)
+            && Same(workspaces.ParticleEdits.RootDirectory, Particles.ParticleEffectEditWorkspaceStore.DocumentFileName)
+            && Same(workspaces.PhysicsEdits.RootDirectory, Physics.PhysicsAssetEditWorkspaceStore.DocumentFileName)
+            && (workspaces.InterfaceMovies == null || Same(workspaces.InterfaceMovies.RootDirectory, InterfaceMovieEditWorkspaceStore.ManifestFileName))
+            && Same(AnimationEdit.Root(workspaces), "*.json", SearchOption.TopDirectoryOnly) && known.Count == 0;
+    }
 
     internal static bool Unchanged(WorkingFileStamp stamp, string dataRoot)
     {

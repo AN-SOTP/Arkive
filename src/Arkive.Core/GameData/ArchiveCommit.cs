@@ -5,8 +5,35 @@ namespace Arkive.Core.GameData;
 
 internal static class ArchiveCommit
 {
-    internal static void Replace(string staged, string archive, string statePath, string state)
+    private static readonly AsyncLocal<Mods.ApplyTransaction?> Current = new();
+    internal static IDisposable Prepare(Mods.ApplyTransaction transaction)
     {
+        var previous = Current.Value;
+        Current.Value = transaction;
+        return new Scope(previous);
+    }
+    private sealed class Scope(Mods.ApplyTransaction? previous) : IDisposable
+    {
+        public void Dispose() => Current.Value = previous;
+    }
+
+    internal static void Restore(string staged, string archive, string statePath, string expected)
+    {
+        if (Current.Value is { } tx) tx.Stage(staged, archive, statePath, null, expected);
+        else
+        {
+            File.Move(staged, archive, true);
+            File.Delete(statePath);
+        }
+    }
+
+    internal static void Replace(string staged, string archive, string statePath, string state, string? expected = null)
+    {
+        if (Current.Value is { } tx && expected != null)
+        {
+            tx.Stage(staged, archive, statePath, state, expected);
+            return;
+        }
         Directory.CreateDirectory(Path.GetDirectoryName(statePath)!);
         var pending = statePath + ".pending";
         File.WriteAllText(statePath + ".tmp", state);

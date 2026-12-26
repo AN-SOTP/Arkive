@@ -292,7 +292,7 @@ internal static class LaunchSmokeTests
         : SmokeTestPrerequisiteResult.Available;
 
     /// <summary>The app built beside these tests (same configuration), or null.</summary>
-    private static string? AppExecutable()
+    internal static string? AppExecutable()
     {
         var output = new DirectoryInfo(AppContext.BaseDirectory.TrimEnd(Path.DirectorySeparatorChar));
         var bin = output.Parent;

@@ -43,6 +43,7 @@ public sealed class ArkiveCacheCleanup
     public ArkiveCacheCleanup(string dataRoot) => _cacheRoot = Path.Combine(Path.GetFullPath(dataRoot), "cache");
 
     public TimeSpan UnusedAge { get; init; } = DefaultUnusedAge;
+    public long BudgetBytes { get; init; } = long.MaxValue;
 
     /// <summary>Notes that a cache entry was used now, so a clean-up keeps it another <see cref="DefaultUnusedAge"/>.</summary>
     public static void MarkUsed(string entryPath)
@@ -58,14 +59,27 @@ public sealed class ArkiveCacheCleanup
     public ArkiveCacheCleanupPlan Plan(CancellationToken cancellationToken = default)
     {
         var items = new List<ArkiveCacheItem>();
+        var recent = new List<ArkiveCacheItem>();
         var sizes = new List<ArkiveCacheSize>();
         foreach (var (name, folder, _, _) in Caches)
         {
             cancellationToken.ThrowIfCancellationRequested();
             var entries = Entries(folder).Select(path => Measure(name, path)).OfType<ArkiveCacheItem>().ToArray();
             var old = entries.Where(Old).ToArray();
+            if (BudgetBytes < long.MaxValue)
+                recent.AddRange(entries.Where(i => !Old(i) && DateTime.UtcNow - i.LastUsedUtc > TimeSpan.FromDays(1)));
             items.AddRange(old);
             sizes.Add(new ArkiveCacheSize(name, entries.Length, entries.Sum(entry => entry.Bytes), old.Length, old.Sum(entry => entry.Bytes)));
+        }
+        if (sizes.Sum(s => s.Bytes) - items.Sum(i => i.Bytes) > BudgetBytes)
+        {
+            var excess = sizes.Sum(s => s.Bytes) - items.Sum(i => i.Bytes) - BudgetBytes;
+            foreach (var item in recent.OrderBy(i => i.LastUsedUtc))
+            {
+                if (excess <= 0) break;
+                items.Add(item);
+                excess -= item.Bytes;
+            }
         }
         return new ArkiveCacheCleanupPlan(items, sizes);
     }
@@ -79,7 +93,8 @@ public sealed class ArkiveCacheCleanup
         {
             cancellationToken.ThrowIfCancellationRequested();
             // Only an entry of a known cache, checked again just before it goes.
-            if (!allowed.Contains(item.Path) || Measure(item.Cache, item.Path) is not { } now || !Old(now)) continue;
+            if (!allowed.Contains(item.Path) || Measure(item.Cache, item.Path) is not { } now ||
+                now != item || !Old(now) && !(BudgetBytes < long.MaxValue && DateTime.UtcNow - now.LastUsedUtc > TimeSpan.FromDays(1))) continue;
             try
             {
                 if (Directory.Exists(item.Path)) Directory.Delete(item.Path, recursive: true);
@@ -97,9 +112,10 @@ public sealed class ArkiveCacheCleanup
     {
         var (_, _, nested, keep) = Caches.Single(cache => cache.Folder == folder);
         var root = Path.Combine(_cacheRoot, folder);
-        if (!Directory.Exists(root)) yield break;
+        if (!Directory.Exists(root) || Linked(root) || Linked(_cacheRoot)) yield break;
         foreach (var path in Directory.EnumerateFileSystemEntries(root))
         {
+            if (Linked(path)) continue;
             var name = Path.GetFileName(path);
             if (keep.Contains(name, StringComparer.OrdinalIgnoreCase)) continue;
             if (!nested.Contains(name, StringComparer.OrdinalIgnoreCase))
@@ -112,10 +128,13 @@ public sealed class ArkiveCacheCleanup
         }
     }
 
+    private static bool Linked(string path) => File.GetAttributes(path).HasFlag(FileAttributes.ReparsePoint);
+
     private static ArkiveCacheItem? Measure(string cache, string path)
     {
         try
         {
+            if (Linked(path)) return null;
             if (File.Exists(path))
             {
                 var file = new FileInfo(path);
@@ -127,6 +146,7 @@ public sealed class ArkiveCacheCleanup
             var newest = directory.LastWriteTimeUtc;
             foreach (var entry in directory.EnumerateFileSystemInfos("*", SearchOption.AllDirectories))
             {
+                if (entry.Attributes.HasFlag(FileAttributes.ReparsePoint)) return null;
                 if (entry.LastWriteTimeUtc > newest) newest = entry.LastWriteTimeUtc;
                 if (entry is FileInfo file) bytes += file.Length;
             }

@@ -132,7 +132,7 @@ public static class PackageInstallMemo
             if (!File.Exists(path)) return null;
             var document = JsonSerializer.Deserialize<PackageInstallMemoDocument>(File.ReadAllBytes(path), JsonOptions);
             return document is { FormatVersion: FormatVersion, Entries: not null } &&
-                   document.ArkiveVersion == arkiveVersion &&
+                   LaunchCacheCompatibility.Accepts(document.ArkiveVersion, arkiveVersion, "package-status:1") &&
                    WorkingFileIndex.SameFolder(document.DataRoot, dataRoot) &&
                    (document.GameDirectory is null
                        ? gameDirectory is null

@@ -394,6 +394,7 @@ static int Run(string[] arguments)
             BossAttacksCommand.Name => BossAttacksCommand.Run(target, ReadTextOption(arguments, "--class"), ReadTextOption(arguments, "--cache"),
                 ReadTextOption(arguments, "--out"), arguments.Contains("--check", StringComparer.OrdinalIgnoreCase),
                 arguments.Contains("--warnings", StringComparer.OrdinalIgnoreCase), arguments.Contains("--difficulties", StringComparer.OrdinalIgnoreCase)),
+            "arkive-recover" => ArkiveRecover(target, arguments.Contains("--confirm", StringComparer.OrdinalIgnoreCase), json),
             "arkive-apply" => ArkiveApply(
                 target, arguments.Contains("--confirm", StringComparer.OrdinalIgnoreCase), json),
             "arkive-update" => ArkiveUpdate(target, ReadTextOption(arguments, "--mod"), ReadTextOption(arguments, "--package"), json),
@@ -3462,12 +3463,25 @@ static int ArkivePlan(string projectRoot, bool json, string? dumpPath)
     return plan.CanApply ? 0 : 1;
 }
 
+static int ArkiveRecover(string projectRoot, bool confirmed, bool json)
+{
+    var service = CreateModEnvironment(projectRoot).Apply;
+    var pending = service.RecoveryPending;
+    if (pending && confirmed) service.RecoverAsync().GetAwaiter().GetResult();
+    var message = !pending ? "No interrupted Apply." : confirmed ? "Previous deployment recovered."
+        : "Interrupted Apply. Close the game and run arkive-recover with --confirm to restore the previous deployment.";
+    if (json) WriteJson(new { service.RecoveryPending, message });
+    else Console.WriteLine(message);
+    return service.RecoveryPending ? 1 : 0;
+}
+
 static int ArkiveApply(string projectRoot, bool confirmed, bool json)
 {
     if (!confirmed)
         throw new ArgumentException(
             "arkive-apply restores, rebuilds, and installs game packages. Review arkive-plan first, then pass --confirm.");
     var environment = CreateModEnvironment(projectRoot);
+    if (environment.Apply.RecoveryPending) throw new InvalidOperationException("Run arkive-recover before applying.");
     environment.Authoring.ScanAsync().GetAwaiter().GetResult();
     var plan = environment.Apply.PlanAsync().GetAwaiter().GetResult();
     if (!json) PrintModPlan(plan, environment.Limitations);
@@ -4860,6 +4874,7 @@ static void PrintUsage()
     Console.WriteLine("  arkive working-files-cleanup <Arkive-project-root> [--dry-run] [--report FILE] [--min-age-hours N] [--json]");
     Console.WriteLine("  arkive arkive-release <Arkive-project-root> --mod ID|NAME [--dry-run] [--json]   (delete a disabled mod's working files)");
     Console.WriteLine("  arkive arkive-apply <Arkive-project-root> --confirm [--json]");
+    Console.WriteLine("  arkive arkive-recover <Arkive-project-root> [--confirm] [--json]");
     Console.WriteLine("  arkive arkive-update <Arkive-project-root> --mod ID|NAME [--package NAME.upk] [--json]");
     Console.WriteLine("  arkive client-update-check-all <Arkive-project-root> [--out DIR] [--state-root DIR] [--json]");
     Console.WriteLine("  arkive catalog <package.upk> [--filter TEXT] [--json]");

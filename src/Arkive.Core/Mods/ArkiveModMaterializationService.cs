@@ -464,6 +464,30 @@ public sealed class ArkiveModMaterializationService
         CancellationToken cancellationToken)
     {
         var export = check.Export!;
+        var folder = _services.SkeletalMeshReconnaissanceStore.PackageDirectory(asset.Target.PackageAlias);
+        var source = await FindOriginalAsync(folder, check.PackagePath, check.PackageSha256!,
+            export.ExportIndex, export.ObjectName, cancellationToken).ConfigureAwait(false);
+        if (source == null)
+            source = await ExportOriginalAsync(asset, check, cancellationToken).ConfigureAwait(false);
+        using var timing = ArkiveModApplyTimings.Measure("setup.mesh-register-preflight");
+        var registration = await _edits.SkeletalMeshEdits.RegisterAsync(
+            source, files[ArkiveModFileFormat.GlbRole], asset.DisplayName, cancellationToken).ConfigureAwait(false);
+        if (registration.Preflight.Readiness == SkeletalMeshEditReadiness.Refused ||
+            registration.Preflight.ErrorCount != 0)
+        {
+            await _edits.SkeletalMeshEdits.DeleteAsync(registration.Entry, cancellationToken).ConfigureAwait(false);
+            Refuse("AMM021",
+                $"{asset.DisplayName} failed SkeletalMesh preflight on this client: " +
+                FirstError(registration.Preflight.Issues.Select(issue => (issue.Severity.ToString(), issue.Message))));
+        }
+        await _edits.SkeletalMeshEdits.SetIncludedAsync(registration.Entry, false, cancellationToken).ConfigureAwait(false);
+        return (registration.Entry.Manifest.EditId, registration.Entry.ManifestPath);
+    }
+
+    private async Task<SkeletalMeshEditableWorkspaceEntry> ExportOriginalAsync(
+        ArkiveModFileAsset asset, ArkiveModTargetCheck check, CancellationToken cancellationToken)
+    {
+        var export = check.Export!;
         var timing = ArkiveModApplyTimings.Measure("setup.mesh-recon");
         var report = await _services.SkeletalMeshReconnaissance.InspectAsync(
             new SkeletalMeshReconnaissanceRequest(
@@ -490,20 +514,32 @@ public sealed class ArkiveModMaterializationService
         var source = new SkeletalMeshEditableWorkspaceEntry(
             editable.OutputDirectory, editable.ManifestPath, editable.GlbPath, editable.Manifest,
             GlbExists: true, GlbLengthMatches: true, IsCurrentSchema: true);
-        timing = ArkiveModApplyTimings.Measure("setup.mesh-register-preflight");
-        var registration = await _edits.SkeletalMeshEdits.RegisterAsync(
-            source, files[ArkiveModFileFormat.GlbRole], asset.DisplayName, cancellationToken).ConfigureAwait(false);
-        timing.Dispose();
-        if (registration.Preflight.Readiness == SkeletalMeshEditReadiness.Refused ||
-            registration.Preflight.ErrorCount != 0)
+        return source;
+    }
+
+    internal static async Task<SkeletalMeshEditableWorkspaceEntry?> FindOriginalAsync(
+        string folder, string package, string hash, int index, string name, CancellationToken token)
+    {
+        if (!Directory.Exists(folder)) return null;
+        var entries = await new SkeletalMeshEditableWorkspaceStore(folder).LoadAsync(token).ConfigureAwait(false);
+        foreach (var item in entries.Entries)
         {
-            await _edits.SkeletalMeshEdits.DeleteAsync(registration.Entry, cancellationToken).ConfigureAwait(false);
-            Refuse("AMM021",
-                $"{asset.DisplayName} failed SkeletalMesh preflight on this client: " +
-                FirstError(registration.Preflight.Issues.Select(issue => (issue.Severity.ToString(), issue.Message))));
+            var source = item.Manifest;
+            if (!item.IsCurrentSchema || !item.GlbExists || !item.GlbLengthMatches || source.GlbInspectionErrors != 0 ||
+                string.IsNullOrWhiteSpace(source.SourcePackagePath) ||
+                source.NativeExportIndex != index || source.ObjectName != name ||
+                !string.Equals(source.SourcePackageSha256, hash, StringComparison.OrdinalIgnoreCase) ||
+                !ArkiveModEditSnapshot.SamePath(source.SourcePackagePath, package) ||
+                !File.Exists(source.ReconnaissanceJsonPath)) continue;
+            try
+            {
+                await using var file = File.OpenRead(item.GlbPath);
+                var bytes = await System.Security.Cryptography.SHA256.HashDataAsync(file, token).ConfigureAwait(false);
+                if (Convert.ToHexString(bytes).Equals(source.GlbSha256, StringComparison.OrdinalIgnoreCase)) return item;
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
         }
-        await _edits.SkeletalMeshEdits.SetIncludedAsync(registration.Entry, false, cancellationToken).ConfigureAwait(false);
-        return (registration.Entry.Manifest.EditId, registration.Entry.ManifestPath);
+        return null;
     }
 
     private async Task<(string EditId, string ManifestPath)> MaterializeStaticMeshAsync(
@@ -725,13 +761,13 @@ public sealed class ArkiveModMaterializationService
 
     public async Task<MaterialInstanceEditEntry> EnsureCandidateAsync(
         MaterialInstanceEditEntry material,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default, string? verifiedOriginal = null)
     {
         if (!string.IsNullOrWhiteSpace(material.Document.LatestCandidateManifestPath) &&
             File.Exists(material.Document.LatestCandidateManifestPath))
             return material;
-        var candidate = await _services.MaterialEdit.BuildCandidateAsync(
-            material.DocumentPath, _services.MaterialCandidateRoot, cancellationToken).ConfigureAwait(false);
+        var candidate = await _services.MaterialEdit.BuildCandidateFromAsync(
+            material.DocumentPath, _services.MaterialCandidateRoot, verifiedOriginal, cancellationToken).ConfigureAwait(false);
         return await _edits.MaterialEdits.RecordCandidateAsync(material, candidate, cancellationToken)
             .ConfigureAwait(false);
     }

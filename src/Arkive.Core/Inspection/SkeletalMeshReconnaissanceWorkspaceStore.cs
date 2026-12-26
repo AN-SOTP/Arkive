@@ -21,6 +21,8 @@ public sealed class SkeletalMeshReconnaissanceWorkspaceStore
 
     public string RootDirectory { get; }
 
+    internal string PackageDirectory(string alias) => Path.Combine(RootDirectory, Safe(alias));
+
     public async Task<SkeletalMeshReconnaissanceEntry> SaveAsync(
         SkeletalMeshReconnaissanceReport report,
         CancellationToken cancellationToken = default)

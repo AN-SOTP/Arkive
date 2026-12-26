@@ -147,6 +147,11 @@ public interface IModPackageExternalValidator
 public sealed class UmodelModPackageExternalValidator : IModPackageExternalValidator
 {
     private readonly UmodelBridge _bridge;
+    private Dictionary<string, UmodelListResult>? _catalogues;
+    internal UmodelModPackageExternalValidator ForSingleBuild() => new(_bridge)
+    {
+        _catalogues = new(StringComparer.OrdinalIgnoreCase)
+    };
 
     public UmodelModPackageExternalValidator(UmodelBridge bridge) =>
         _bridge = bridge ?? throw new ArgumentNullException(nameof(bridge));
@@ -179,7 +184,11 @@ public sealed class UmodelModPackageExternalValidator : IModPackageExternalValid
     {
         var watch = Stopwatch.StartNew();
         var diagnostics = new List<string>();
-        var list = await _bridge.ListAsync(packagePath, cancellationToken).ConfigureAwait(false);
+        if (_catalogues == null || !_catalogues.TryGetValue(packagePath, out var list))
+        {
+            list = await _bridge.ListAsync(packagePath, cancellationToken).ConfigureAwait(false);
+            _catalogues?.Add(packagePath, list);
+        }
         diagnostics.AddRange(list.Diagnostics);
         var target = list.Assets.FirstOrDefault(asset =>
             asset.ObjectName.Equals(objectName, StringComparison.OrdinalIgnoreCase) &&

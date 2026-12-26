@@ -107,10 +107,9 @@ public partial class MainWindow
     /// <returns>True when Arkive is closing to install the update.</returns>
     private async Task<bool> OfferApplicationUpdateAtStartupAsync()
     {
-        StatusText.Text = "Checking for a newer Arkive…";
         Log($"Startup update check: {await CheckApplicationUpdatesAsync(interactive: false, TimeSpan.FromSeconds(8))}");
-        StatusText.Text = string.Empty;
-        if (_availableApplicationUpdate is not { } release || !InstalledWithSetup) return false;
+        if (_applicationUpdateCancellation.IsCancellationRequested || !IsVisible ||
+            _availableApplicationUpdate is not { } release || !InstalledWithSetup || !ModLibraryIdle) return false;
         if (ArkiveDialog.Show(this,
                 $"Arkive {release.Version.ToString(3)} is available (you have {ArkiveReleasePolicy.CurrentVersion.ToString(3)}).\n\n" +
                 "Install it now? Arkive closes, installs the update and opens again. Your mods, drafts and backups are kept.\n\n" +

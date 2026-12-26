@@ -145,5 +145,5 @@ internal static class ArkiveModTestFixture
             .GetAwaiter().GetResult();
     }
 
-    private static string Sha(string path) => Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(path)));
+    internal static string Sha(string path) => Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(path)));
 }

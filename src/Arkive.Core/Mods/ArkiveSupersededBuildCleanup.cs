@@ -495,6 +495,14 @@ public sealed class ArkiveSupersededBuildCleanup
         return bytes;
     }
 
+    internal static (uint Volume, uint High, uint Low)? FileId(string path)
+    {
+        if (!OperatingSystem.IsWindows()) return null;
+        using var handle = File.OpenHandle(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+        return GetFileInformationByHandle(handle, out var info) && info.NumberOfLinks > 1
+            ? (info.VolumeSerialNumber, info.FileIndexHigh, info.FileIndexLow) : null;
+    }
+
     private static bool SameFile(string left, string right)
     {
         if (!OperatingSystem.IsWindows() || Path.GetFullPath(left).Equals(Path.GetFullPath(right), StringComparison.OrdinalIgnoreCase))

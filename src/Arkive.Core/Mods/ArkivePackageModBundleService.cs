@@ -20,6 +20,7 @@ public sealed record ArkivePackageModBundleRequest(
     string CompositionId,
     IReadOnlyList<ArkiveModAsset> Assets)
 {
+    internal string? InstallTarget { get; init; }
     public bool PreviewOnly { get; init; }
 
     public int VariableSizeMeshCount { get; init; }
@@ -178,7 +179,10 @@ public sealed class ArkivePackageModBundleService
         }
 
         var externalResults = new List<ModExternalValidationResult>(assets.Length);
-        var packageRoot = Path.GetDirectoryName(sourcePath)!;
+        var targetPath = request.InstallTarget ?? sourcePath;
+        var packageRoot = Path.GetDirectoryName(targetPath)!;
+        var validator = _externalValidator is UmodelModPackageExternalValidator umodel
+            ? umodel.ForSingleBuild() : _externalValidator;
         foreach (var asset in assets)
         {
             if (asset.PixelFormat == ParticleSystemValuesFormat)
@@ -219,7 +223,7 @@ public sealed class ArkivePackageModBundleService
             }
             try
             {
-                var result = await _externalValidator.ValidateInPackageRootAsync(
+                var result = await validator.ValidateInPackageRootAsync(
                         payloadPath, packageRoot, asset.ClassName, asset.ObjectName, cancellationToken)
                     .ConfigureAwait(false);
                 // The game resolves another package's material by that package's name; UModel, loading the mesh from
@@ -349,7 +353,7 @@ public sealed class ArkivePackageModBundleService
         watch.Stop();
         var readiness = new ModDeploymentReadinessManifest(
             ArkiveModBundleService.CurrentManifestSchemaVersion, auditId, DateTimeOffset.UtcNow,
-            modId, ArkiveModBundleService.BundleManifestFileName, sourcePath, sourcePath,
+            modId, ArkiveModBundleService.BundleManifestFileName, targetPath, targetPath,
             proposedBackupPath, payloadPath, sourceHashAfter, payloadHash,
             sourceInfo.Length, payloadInfo.Length, sourceInfo.Length, availableBackupBytes,
             sourceSummary.PackageGuid, payloadSummary.PackageGuid, payloadSummary.FileVersion,

@@ -341,15 +341,44 @@ public partial class MainWindow
             var hasMods = _arkiveModLibraryManifest.Mods.Any(mod => mod.Enabled);
             if (!hasMods) await RecordGameBuildAsync();
             if (!hasMods && undone.Count == 0) return;
+            if (hasMods && _backgroundCheck != null) await _backgroundCheck;
+            if (_backgroundCheckCancellation.IsCancellationRequested) return;
 
+            var assessment = "";
+            if (hasMods && ModLibraryIdle && !_arkiveModApply.RecoveryPending)
+            {
+                var before = _arkiveModLibrary.Sha256Of(_arkiveModLibraryManifest);
+                var refresh = _modListRefreshes;
+                ModLibraryStatusText.Text = "Game update detected · Checking installed components…";
+                try
+                {
+                    var plan = await Task.Run(() => _arkiveModApply.CheckUpdateAsync(_backgroundCheckCancellation.Token));
+                    if (!ModLibraryIdle || refresh != _modListRefreshes || build != await CurrentGameBuildAsync() ||
+                        before != _arkiveModLibrary.Sha256Of(await _arkiveModLibrary.LoadAsync())) return;
+                    RememberUpdateReport(plan);
+                    var eligible = ArkiveModApplyService.CompatibleRepairs(plan).Packages.Count;
+                    assessment = plan.CanApply && !plan.HasChanges ? "No enabled components need reapplying." :
+                        $"{eligible:N0} file(s) eligible for repair · {plan.ModsNeedingClientUpdate.Count:N0} mod(s) need rebasing · " +
+                        $"{plan.BlockingProblems.Count:N0} blocker(s).";
+                    await RefreshArkiveModsAsync("game update", installRead: InstallStateRead.Recheck);
+                    ModLibraryStatusText.Text = assessment;
+                }
+                catch (OperationCanceledException) { return; }
+                catch (Exception ex) when (ArkiveModApplyService.IsOperational(ex))
+                {
+                    assessment = "Automatic verification incomplete. Run Check after game update.";
+                    Log($"Automatic game update check stopped: {ex.Message}");
+                }
+            }
             var text = "Lost Ark has been updated since you last used Arkive. Updates can replace the game files Arkive changes.\n\n" +
+                       (assessment.Length > 0 ? assessment + "\n\n" : "") +
                        (hasMods
                            ? "Mods: check installed packages and archives. Review missing changes with Repair all. Use Rebase mods for assets the update changed.\n\n"
                            : string.Empty) +
                        (undone.Count == 0 ? string.Empty :
                            "The update also put back the game's own:\n" + string.Join("\n", undone.Select(line => $"  • {line}")) + "\n\n");
             var message = hasMods
-                ? text + "Check your mods now? Choose No to be reminded the next time you start Arkive."
+                ? text + "Run the full compatibility check now? Choose No to be reminded the next time you start Arkive."
                 : text.TrimEnd();
             if (ArkiveDialog.Show(this, message, "Lost Ark was updated", hasMods ? MessageBoxButton.YesNo : MessageBoxButton.OK,
                     MessageBoxImage.Information, showArtwork: true) != MessageBoxResult.Yes) return;
