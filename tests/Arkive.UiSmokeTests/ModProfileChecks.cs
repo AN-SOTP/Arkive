@@ -42,6 +42,9 @@ internal static class ModProfileChecks
         await save;
         Check(row == gallery.Items[0], "Saving moved the tile.");
         Console.WriteLine($"PASS: {count} mods, {first:F1} ms first toggle, {timer.ElapsedMilliseconds} ms including save");
+        if (typeof(MainWindow).GetField("_backgroundCheck", System.Reflection.BindingFlags.Instance |
+            System.Reflection.BindingFlags.NonPublic)!.GetValue(window) is Task background) await background;
+        await CheckLibraryLayoutAsync(window, gallery, shots);
         if (shots != null)
         {
             window.Width = 2470;
@@ -79,6 +82,100 @@ internal static class ModProfileChecks
                 foreach (var item in Descendants<T>(child)) yield return item;
             }
         }
+    }
+
+    private static async Task CheckLibraryLayoutAsync(MainWindow window, ListBox gallery, string? shots)
+    {
+        var tabs = window.ModLibraryDetailTabs;
+        var previous = tabs.SelectedItem;
+        var pending = window.ModLibraryPendingText;
+        var hidden = window.ModHiddenChangesButton;
+        var progress = window.ModLibraryProgressBar;
+        var original = (pending.Text, pending.Visibility, hidden.Content, hidden.Visibility, window.ModLibraryStatusText.Text, progress.Visibility);
+        var conflicts = window.ModLibraryConflictsGrid;
+        var plan = window.ModLibraryPlanGrid;
+        var oldConflicts = conflicts.ItemsSource;
+        var oldPlan = plan.ItemsSource;
+        var startWidth = window.Width;
+        var startHeight = window.Height;
+        gallery.SelectedIndex = 0;
+        gallery.ScrollIntoView(gallery.Items[0]);
+        await Task.Delay(100);
+        void ShowWarnings()
+        {
+            pending.Visibility = hidden.Visibility = progress.Visibility = Visibility.Visible;
+            hidden.Content = "33 hidden mods have pending changes.";
+            pending.Text = "25 game file(s) were changed outside this Arkive (another Arkive data folder, another tool or a game patch). Restore them with More actions → Restore from another Arkive folder… or Steam’s Verify integrity before applying.";
+            window.ModLibraryStatusText.Text = "Verifying mod files, installed packages and archives…";
+        }
+        object Row(string type, object value) => Activator.CreateInstance(typeof(MainWindow).GetNestedType(type,
+            System.Reflection.BindingFlags.NonPublic)!, value)!;
+        conflicts.ItemsSource = Enumerable.Range(1, 40).Select(i => Row("ModConflictRow", new ArkiveModPairConflict(
+            $"other-{i}", $"Palette {i} · Balanced Profile", 1234, true,
+            ["Outfit colours (pc_wr_av_197)"], "Tie — give one mod a higher priority"))).ToArray();
+        plan.ItemsSource = Enumerable.Range(1, 80).Select(i => Row("ModPlanRow", new ArkiveModPackagePlan(
+            $"LONG_PACKAGE_NAME_{i}.upk", $"pc_wr_av_{i}", null, null, ArkiveModPackageAction.Restore,
+            false, null, [], [], "Restore the verified original."))).ToArray();
+        foreach (var width in new[] { 1440, 2100, 2470, 980, 1260 })
+        {
+            window.Width = width;
+            window.Height = width == 980 ? 680 : 930;
+            ShowWarnings();
+            await Task.Delay(100);
+            window.UpdateLayout();
+            var tile = (ListBoxItem)gallery.ItemContainerGenerator.ContainerFromIndex(0);
+            var search = window.ModLibrarySearchTextBox;
+            Check(Math.Abs(tile.TranslatePoint(new(), window).X - search.TranslatePoint(new(), window).X) < 2,
+                $"Gallery and search left edges differ at {width}.");
+            var last = tile;
+            for (int i = 1; gallery.ItemContainerGenerator.ContainerFromIndex(i) is ListBoxItem next &&
+                next.TranslatePoint(new(), tile).Y < 1; i++) last = next;
+            var right = last.TranslatePoint(new Point(last.ActualWidth, 0), window.CompactToggle).X;
+            Check(Math.Abs(right - window.CompactToggle.ActualWidth) < 2,
+                $"Gallery and toolbar right edges differ at {width}: {right} vs {window.CompactToggle.ActualWidth}.");
+            var status = (StackPanel)VisualTreeHelper.GetParent(pending);
+            var actions = window.ModFooterActions;
+            var bottom = actions.TranslatePoint(new Point(0, actions.ActualHeight), window.WorkspaceContent).Y;
+            Check(bottom <= window.ResultsRow.ActualHeight + 1,
+                $"Footer actions outside the viewport at {width}: {bottom} / {window.ResultsRow.ActualHeight}.");
+            var barBottom = progress.TranslatePoint(new Point(0, progress.ActualHeight), window.WorkspaceContent).Y;
+            Check(progress.IsVisible && barBottom <= window.ResultsRow.ActualHeight + 1,
+                $"Progress bar outside the viewport at {width}: {barBottom} / {window.ResultsRow.ActualHeight}.");
+            Check(status.Parent == window.ModFooter && window.ModFooter.ActualHeight + 1 >= status.ActualHeight,
+                $"Footer {window.ModFooter.ActualHeight} vs {status.ActualHeight}, {status.Parent?.GetType().Name} at {width}");
+            foreach (var (tab, table) in new[] { (window.ModSavedAssetsTab, window.ModLibraryAssetsGrid),
+                (window.ModLibraryConflictsTab, conflicts), (window.ModLibraryPlanTab, plan) })
+            {
+                tabs.SelectedItem = tab;
+                table.SelectedIndex = 0;
+                window.UpdateLayout();
+                await window.Dispatcher.InvokeAsync(() => window.UpdateLayout(), System.Windows.Threading.DispatcherPriority.ApplicationIdle);
+                var columns = table.Columns.Where(c => c.Visibility == Visibility.Visible).ToArray();
+                string info = $"{table.Name} at {width}: {table.ActualWidth} x {table.ActualHeight} " +
+                    string.Join(" ", columns.Select(c => $"{c.Header}:{c.ActualWidth:F0}"));
+                Check(table.IsVisible && table.ActualHeight > 35 &&
+                    columns.Sum(c => c.ActualWidth) <= table.ActualWidth + 1 && columns.All(c => c.ActualWidth >= 62), info);
+                var expander = ((DockPanel)table.Parent).Children.OfType<Expander>().Single();
+                Check(expander.DataContext == table.SelectedItem &&
+                    !string.IsNullOrWhiteSpace(expander.DataContext?.GetType().GetProperty("FullDetails")?.GetValue(expander.DataContext) as string),
+                    "Missing selected row details: " + info);
+                if (shots != null && (width is 1440 or 980 && table == plan || width == 2100 && table == conflicts))
+                {
+                    ShowWarnings();
+                    progress.Value = .7;
+                    Capture(window, shots, $"{table.Name}-{width}.png");
+                    progress.Value = 0;
+                }
+            }
+        }
+        (pending.Text, pending.Visibility, hidden.Content, hidden.Visibility, window.ModLibraryStatusText.Text, progress.Visibility) = original;
+        conflicts.ItemsSource = oldConflicts;
+        plan.ItemsSource = oldPlan;
+        tabs.SelectedItem = previous;
+        window.Width = startWidth;
+        window.Height = startHeight;
+        window.UpdateLayout();
+        Console.WriteLine("PASS: gallery inset, non-scrolling warnings, inspector columns and selected details across five sizes.");
     }
 
     private static async Task CheckSavedViewerAsync(MainWindow window, string root)

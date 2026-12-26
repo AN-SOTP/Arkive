@@ -87,13 +87,17 @@ public partial class MainWindow
         OpenActionsMenu(anchor, ModLibraryRowMenu);
     }
 
-    private void ModAssets_SizeChanged(object sender, SizeChangedEventArgs e)
+    private void ModInspectorTable_SizeChanged(object sender, SizeChangedEventArgs e)
     {
         // The inspector docks to the right or below. Keep the useful columns readable in
         // both; the details disclosure always contains every field, even without a mouse.
-        ReadOnlySpan<int> widths = [0, 0, 552, 752, 920, 398, 1110, 1010, 1240];
         var grid = (DataGrid)sender;
-        for (int i = 2; i < grid.Columns.Count; i++)
+        ReadOnlySpan<int> widths = grid == ModLibraryAssetsGrid
+            ? [0, 0, 552, 752, 920, 398, 1110, 1010, 1240]
+            : grid == ModLibraryConflictsGrid
+                ? [0, 560, 470, 390, 0, 690]
+                : [0, 0, 492, 660, 830];
+        for (int i = 0; i < grid.Columns.Count; i++)
             grid.Columns[i].Visibility = e.NewSize.Width >= widths[i] ? Visibility.Visible : Visibility.Collapsed;
     }
 

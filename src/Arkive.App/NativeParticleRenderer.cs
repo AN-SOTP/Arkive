@@ -114,7 +114,7 @@ public sealed partial class NativeParticleRenderer : IDisposable
         private NativeSceneCompositor? _compositor;
         private sealed record Pipeline(ID3D11VertexShader VS, ID3D11PixelShader PS, ID3D11InputLayout Layout,
             IReadOnlyDictionary<uint, uint[]> SamplerSlots);
-        private readonly Dictionary<(byte[] Vertex, byte[] Pixel), Pipeline> _pipelines = [];
+        private readonly Dictionary<(byte[] Vertex, byte[] Pixel, bool InstanceStream), Pipeline> _pipelines = [];
         private readonly Dictionary<SamplerDescription, ID3D11SamplerState> _samplers = [];
         private readonly Dictionary<string, ID3D11BlendState> _blends = [];
         internal static readonly Lazy<Task> SceneWarmup = NativeShaders.Warmup(SceneShader,
@@ -475,7 +475,8 @@ public sealed partial class NativeParticleRenderer : IDisposable
                     !material.Shaders.ContainsKey(id)) continue;
                 try
                 {
-                    if (Program(material, id, factory, distortion) is { } pair) PipelineFor(pair);
+                    if (Program(material, id, factory, distortion) is { } pair)
+                        PipelineFor(pair, factory == "fparticleinstancedmeshvertexfactory");
                 }
                 catch (Exception e) when (e is IOException or InvalidDataException or ArgumentException or SharpGen.Runtime.SharpGenException)
                 {
@@ -484,17 +485,24 @@ public sealed partial class NativeParticleRenderer : IDisposable
             }
         }
 
-        private Pipeline PipelineFor((byte[] Vertex, byte[] Pixel, DxbcStageParameter[] Inputs) pair)
+        private Pipeline PipelineFor((byte[] Vertex, byte[] Pixel, DxbcStageParameter[] Inputs) pair, bool instanceStream)
         {
-            if (_pipelines.TryGetValue((pair.Vertex, pair.Pixel), out var pipeline)) return pipeline;
+            var key = (pair.Vertex, pair.Pixel, instanceStream);
+            if (_pipelines.TryGetValue(key, out var pipeline)) return pipeline;
             var slots = DxbcGlslTranslator.SamplerSlots(DxbcDisassembler.Disassemble(pair.Pixel));
-            var layout = device.CreateInputLayout(pair.Inputs.Select((p, i) => new InputElementDescription(p.Name,
-                (uint)p.Index, Format.R32G32B32A32_Float, (uint)i * 16, 0)).ToArray(), pair.Vertex);
+            var layout = device.CreateInputLayout(pair.Inputs.Select((p, i) =>
+            {
+                var slot = instanceStream ? NativeParticleGroup.InstanceSlot(p) : -1;
+                return slot < 0
+                    ? new InputElementDescription(p.Name, (uint)p.Index, Format.R32G32B32A32_Float, (uint)i * 16, 0)
+                    : new InputElementDescription(p.Name, (uint)p.Index, Format.R32G32B32A32_Float, (uint)slot * 16,
+                        1, InputClassification.PerInstanceData, 1);
+            }).ToArray(), pair.Vertex);
             ID3D11VertexShader? vs = null;
             try
             {
                 vs = device.CreateVertexShader(pair.Vertex);
-                return _pipelines[(pair.Vertex, pair.Pixel)] = new(vs, device.CreatePixelShader(pair.Pixel), layout, slots);
+                return _pipelines[key] = new(vs, device.CreatePixelShader(pair.Pixel), layout, slots);
             }
             catch
             {
@@ -550,12 +558,14 @@ public sealed partial class NativeParticleRenderer : IDisposable
             var count = mesh == null ? 6 : mesh.Indices.Length > 0 ? mesh.Indices.Length : mesh.VertexCount;
             var total = g.Ribbon ? g.RibbonVertexCount() : (long)g.Count * count;
             ParticleGeometry? geometry = null;
-            bool reuseMesh = g.LocalMesh && !g.MeshAtlas;
+            bool reuseMesh = g.Mesh && !g.MeshAtlas;
             if (reuseMesh) _frameMeshes.TryGetValue((mesh!, inputs), out geometry);
             var upload = reuseMesh ? geometry == null ? mesh!.VertexCount : 0 : total;
             var passes = modulate ? 2 : 1;
-            if (count is < 3 or > 120000 || upload > _verticesLeft || total * passes > _submittedLeft ||
-                draws * passes > _drawsLeft) return "draw limit";
+            if (count is < 3 or > 120000) return $"mesh size ({count})";
+            if (upload > _verticesLeft) return "vertex upload limit";
+            if (total * passes > _submittedLeft) return "triangle submission limit";
+            if (draws * passes > _drawsLeft) return "draw limit";
             _verticesLeft -= upload;
             _submittedLeft -= total * passes;
             _drawsLeft -= draws * passes;
@@ -569,7 +579,7 @@ public sealed partial class NativeParticleRenderer : IDisposable
             var transform = NativeParticleFrame.Matrix(g.Matrix) * world;
             var cull = mesh != null && !material.TwoSided;
             if (!cull) context.RSSetState(_raster);
-            var pipeline = PipelineFor(pair);
+            var pipeline = PipelineFor(pair, g.InstanceStream);
             if (bindings == null || !ReferenceEquals(bindings.Shader, shader) ||
                 !ReferenceEquals(bindings.Program, pipeline) || !ReferenceEquals(bindings.Camera, camera))
             {
@@ -615,7 +625,11 @@ public sealed partial class NativeParticleRenderer : IDisposable
                         ? _mirrored ??= device.CreateRasterizerState(RasterizerDescription.CullBack)
                         : _front ??= device.CreateRasterizerState(RasterizerDescription.CullFront));
                 }
-                if (drawConstants.Length != 0)
+                // Keep the per-particle draw order, pixel parameters and mirrored culling.
+                // Only the instance stream changes; geometry is shared across emitters.
+                if (g.InstanceStream)
+                    context.IASetVertexBuffer(1, Buffer(drawConstants, BindFlags.VertexBuffer, 1), NativeParticleGroup.InstanceVectors * 16);
+                else if (drawConstants.Length != 0)
                     context.VSSetConstantBuffer(0, Buffer(drawConstants, BindFlags.ConstantBuffer));
                 if (mesh != null || g.Decal)
                 {
@@ -634,7 +648,12 @@ public sealed partial class NativeParticleRenderer : IDisposable
                 if (geometry?.Indices is { } ib) context.IASetIndexBuffer(ib, Format.R32_UInt, 0);
                 void Submit()
                 {
-                    if (geometry?.Indices != null) context.DrawIndexed((uint)count, 0, 0);
+                    if (g.InstanceStream)
+                    {
+                        if (geometry?.Indices != null) context.DrawIndexedInstanced((uint)count, 1, 0, 0, 0);
+                        else context.DrawInstanced((uint)count, 1, 0, 0);
+                    }
+                    else if (geometry?.Indices != null) context.DrawIndexed((uint)count, 0, 0);
                     else context.Draw((uint)(streamed ? total : geometry == null ? data.Length / inputs.Length : count), 0);
                 }
                 Submit();

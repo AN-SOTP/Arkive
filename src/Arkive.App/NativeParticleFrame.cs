@@ -372,6 +372,17 @@ public sealed record NativeParticleGroup(string Material, string Factory, float[
 
     internal bool LocalMesh => Mesh && Factory == "flocalvertexfactory";
 
+    // The instanced factory reads colour, origin and three transformed basis vectors
+    // separately. Atlas particles still need per-particle UVs in the vertex stream.
+    internal const int InstanceVectors = 5;
+    internal bool InstanceStream => Mesh && Instanced && !MeshAtlas;
+    internal static int InstanceSlot(DxbcStageParameter input) => input switch
+    {
+        { Name: "COLOR", Index: 1 } => 0,
+        { Name: "TEXCOORD", Index: >= 1 and <= 4 } => input.Index,
+        _ => -1
+    };
+
     private Vector2 AtlasUv(int start, Vector2 uv)
     {
         var grid = new Vector2(Frames[0], Frames[1]);
@@ -403,7 +414,18 @@ public sealed record NativeParticleGroup(string Material, string Factory, float[
         var basis = Matrix4x4.CreateScale(NonZero(scale.X), NonZero(scale.Y), NonZero(scale.Z)) * placement;
         if (!Matrix4x4.Invert(basis, out var inverse)) return [];
         var normalTransform = Matrix4x4.Transpose(inverse);
-        if (LocalMesh)
+        if (InstanceStream)
+        {
+            constants = [
+                Row(Instances, start + 4), new(world.Translation, 0),
+                new(world.M11, world.M12, world.M13, 0),
+                new(world.M21, world.M22, world.M23, 0),
+                new(world.M31, world.M32, world.M33, 0)
+            ];
+            if (!prepareVertices) return [];
+            world = normalTransform = basis = Matrix4x4.Identity;
+        }
+        else if (LocalMesh)
         {
             // The local factory takes positions through LocalToWorld, but the camera ray through
             // WorldToLocal before projecting it onto the original (unscaled) tangent frame.
@@ -420,7 +442,7 @@ public sealed record NativeParticleGroup(string Material, string Factory, float[
             world = normalTransform = basis = Matrix4x4.Identity;
         }
         var data = mesh.Vertices;
-        bool expand = (!LocalMesh || MeshAtlas) && mesh.Indices.Length > 0;
+        bool expand = MeshAtlas && mesh.Indices.Length > 0;
         var count = expand ? mesh.Indices.Length : mesh.VertexCount;
         var vertices = new Vector4[count * inputs.Length];
         var at = 0;

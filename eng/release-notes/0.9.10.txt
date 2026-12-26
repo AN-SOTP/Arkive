@@ -1,0 +1,14 @@
+Arkive 0.9.10 fixes two Boss Attacks preview issues with Belgardin and makes the Mod Library easier to use at different window sizes.
+
+### Boss Attacks
+
+- **Belgardin · Boundary Slash:** The coffin no longer appears inside Belgardin during the four attack stages. Arkive now checks how the prop moves relative to the whole model, so it can distinguish a stowed prop from one the attack uses.
+- **Belgardin · Spiral Charge:** Fixed a switch from D3D11 to WebGL during the left turn that could produce bright red, green and blue bursts. The renderer now reuses mesh geometry for repeated particles such as flying rocks, preserving their individual placement and colour without raising the safety limits. Checked both regular and empowered variants.
+
+### Mod Library
+
+- **Delete confirmation:** The dialog lists the mods that will be deleted, flags unsaved edits and explains what happens to working files. Removed the misleading per-row delete icons, selection highlights and stray divider. Only the final Delete button confirms removal.
+- **Gallery:** Smaller cards line up with the search bar and toolbar, with space for the scrollbar.
+- **Inspector:** Assets, Conflicts and Apply Plan now show the columns that fit. Select a row and expand its details below the table to see all fields.
+- **Footer:** Warnings and progress no longer sit in a separate scrolling area. On narrow layouts, the action buttons move below the messages.
+- **Popup headings:** Adjusted the weight and rendering of category labels such as Mod Library for more even lettering.

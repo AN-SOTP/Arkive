@@ -112,12 +112,23 @@ public partial class MainWindow : Window
 
     private void ModChrome_SizeChanged(object sender, SizeChangedEventArgs e)
     {
+        if (sender == ModFooter)
+        {
+            bool stack = e.NewSize.Width < 800;
+            Grid.SetRow(ModFooterActions, stack ? 1 : 0);
+            Grid.SetColumn(ModFooterActions, stack ? 0 : 1);
+            Grid.SetColumnSpan(ModFooterActions, stack ? 2 : 1);
+            Grid.SetColumnSpan(ModFooterStatus, stack ? 2 : 1);
+            ModFooterActions.Margin = new Thickness(0, stack ? 8 : 0, 0, 0);
+        }
         if (!_wideInspector) ScaleModPaneMinimums();
     }
 
     private void ScaleModPaneMinimums()
     {
-        var height = ModLibraryPaneGrid.ActualHeight - ModLibraryPaneGrid.RowDefinitions[0].ActualHeight
+        // A grid at its own row minima can be larger than the visible workspace.
+        // Use the viewport too, otherwise the footer can extend under the status bar.
+        var height = Math.Min(ResultsRow.ActualHeight, ModLibraryPaneGrid.ActualHeight) - ModLibraryPaneGrid.RowDefinitions[0].ActualHeight
             - ModLibraryPaneGrid.RowDefinitions[4].ActualHeight;
         ScaleWorkflowPaneMinimums(height, ModLibraryModsRow, ModLibraryDetailsRow, 120, 140);
     }

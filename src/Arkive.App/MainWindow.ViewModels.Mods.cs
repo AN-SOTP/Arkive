@@ -315,6 +315,9 @@ public partial class MainWindow : Window
         public string Objects => string.Join(", ", Conflict.SharedObjects);
 
         public string Outcome => Conflict.Outcome;
+
+        public string FullDetails =>
+            $"{OtherMod} · {OtherState} · Priority: {OtherPriority}\nOutcome: {Outcome}\nShared assets ({SharedCount}): {Objects}";
     }
 
     private sealed record ModPlanRow(ArkiveModPackagePlan Plan)
@@ -332,6 +335,9 @@ public partial class MainWindow : Window
         public string Setup => Plan.Setups.Count == 0 ? "—" : $"{Plan.Setups.Count:N0} asset(s)";
 
         public string Reason => Plan.Reason;
+
+        public string FullDetails =>
+            $"{Package}\nAction: {Action}\nAssets and winning mods: {Contributors}\nSetup: {Setup}\nReason: {Reason}";
     }
 
     private static string? ExistingDirectory(string? path) =>

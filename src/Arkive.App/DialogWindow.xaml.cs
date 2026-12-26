@@ -170,14 +170,10 @@ internal partial class DialogWindow : Window
 
     internal void Rows(IEnumerable<DialogRow> rows, int spacing = 12)
     {
-        var list = new ListBox
+        var list = new ItemsControl
         {
-            ItemsSource = rows, ItemContainerStyle = (Style)FindResource("PlanRow"), MaxHeight = 255,
-            BorderThickness = new Thickness(0), Padding = new Thickness(0), FontSize = 14
+            ItemsSource = rows, Style = (Style)FindResource("PlanRows"), MaxHeight = 255, FontSize = 14
         };
-        list.SetResourceReference(BackgroundProperty, "SurfaceAltBrush");
-        ScrollViewer.SetHorizontalScrollBarVisibility(list, ScrollBarVisibility.Disabled);
-        VirtualizingPanel.SetScrollUnit(list, ScrollUnit.Pixel);
         var box = Add(new Border
         {
             Child = list, CornerRadius = new CornerRadius(5), BorderThickness = new Thickness(1), Padding = new Thickness(2)

@@ -758,7 +758,7 @@
                 </ScrollViewer>
             </DockPanel>
         </Border>
-        <Grid x:Name="WorkspaceContent" Margin="0">
+        <Grid x:Name="WorkspaceContent" Margin="0" SizeChanged="ModChrome_SizeChanged">
             <Grid.RowDefinitions>
                 <RowDefinition x:Name="ResultsRow" Height="*" MinHeight="300" />
                 <RowDefinition x:Name="ValidationSplitterRow" Height="0" />
@@ -4259,16 +4259,24 @@
                                     <RowDefinition x:Name="ModLibraryDetailsRow" Height="*" MinHeight="140" />
                                     <RowDefinition Height="Auto"/>
                                 </Grid.RowDefinitions>
-                                <DockPanel Grid.Row="4" Margin="21,10,10,10" SizeChanged="ModChrome_SizeChanged">
-                                    <WrapPanel DockPanel.Dock="Right" VerticalAlignment="Center" MaxWidth="420">
+                                <Grid x:Name="ModFooter" Grid.Row="4" Margin="21,10,12,10" SizeChanged="ModChrome_SizeChanged"
+                                      MinHeight="{Binding ActualHeight, ElementName=ModFooterStatus}">
+                                    <Grid.RowDefinitions>
+                                        <RowDefinition Height="Auto"/>
+                                        <RowDefinition Height="Auto"/>
+                                    </Grid.RowDefinitions>
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*"/>
+                                        <ColumnDefinition Width="Auto"/>
+                                    </Grid.ColumnDefinitions>
+                                    <WrapPanel x:Name="ModFooterActions" Grid.Column="1" HorizontalAlignment="Right" VerticalAlignment="Center" MaxWidth="420">
                                         <Button x:Name="ModLibraryRebaseButton" Content="Rebase mods" Visibility="Collapsed" Click="ModLibraryRebaseButton_Click"
                                                 ToolTip="Set up the mods the game update changed against the updated game files. No game file is changed until you choose Apply changes." />
                                         <Button x:Name="ModLibraryPreviewButton" Tag="{StaticResource Icon.play}" ContentTemplate="{StaticResource IconCaption}" Content="Preview changes" Click="ModLibraryPreviewButton_Click" />
                                         <Button x:Name="ModLibraryApplyButton" Tag="{StaticResource Icon.arrow}" ContentTemplate="{StaticResource IconCaption}" Content="Apply changes" Style="{StaticResource PrimaryButtonStyle}" Click="ModLibraryApplyButton_Click"
                                                 ToolTip="Save pending edits, review the plan, then rebuild and apply the enabled mods." />
                                     </WrapPanel>
-                                    <ScrollViewer MaxHeight="95" VerticalScrollBarVisibility="Auto">
-                                        <StackPanel>
+                                    <StackPanel x:Name="ModFooterStatus" Margin="0,0,10,0" VerticalAlignment="Center">
                                     <Button x:Name="ModHiddenChangesButton" Visibility="Collapsed" HorizontalAlignment="Left"
                                             Style="{StaticResource IconAction}" Padding="0,2" Margin="0,0,0,3"
                                             Foreground="{DynamicResource WarningTextBrush}" Click="ShowAllModChanges_Click"
@@ -4292,9 +4300,8 @@
                                                Text="The mod library has not been loaded yet." />
                                     <ProgressBar x:Name="ModLibraryProgressBar" Height="8"
                                                  Minimum="0" Maximum="1" Value="0" Margin="0,7,0,0" />
-                                        </StackPanel>
-                                    </ScrollViewer>
-                                </DockPanel>
+                                    </StackPanel>
+                                </Grid>
                                 <StackPanel Margin="21,15,18,12" SizeChanged="ModChrome_SizeChanged">
                                     <DockPanel Margin="0,0,0,11">
                                     <WrapPanel DockPanel.Dock="Right">
@@ -4721,14 +4728,33 @@
                                             <DataGridTextColumn Header="File" Binding="{Binding FileName}" Width="220" MinWidth="220" Visibility="Collapsed" IsReadOnly="True" />
                                         </DataGrid.Columns>
                                     </DataGrid>
-                                    <ListBox x:Name="ModGallery" Grid.Row="1" Visibility="Collapsed" Background="Transparent" BorderThickness="0"
+                                    <ListBox x:Name="ModGallery" Grid.Row="1" Margin="21,0,0,0" Visibility="Collapsed" Background="Transparent" BorderThickness="0"
                                              Padding="0" SelectionMode="Extended" IsSynchronizedWithCurrentItem="False"
-                                             ItemContainerStyle="{StaticResource LibraryTile}" ScrollViewer.CanContentScroll="True"
+                                             ScrollViewer.CanContentScroll="True"
                                              ScrollViewer.HorizontalScrollBarVisibility="Disabled" ScrollViewer.VerticalScrollBarVisibility="Auto"
                                              SelectionChanged="ModGallery_SelectionChanged" PreviewMouseRightButtonDown="ModGallery_RightClick"
                                              PreviewKeyDown="ModLibraryGrid_PreviewKeyDown" AutomationProperties.Name="Mod gallery">
+                                        <ListBox.ItemContainerStyle>
+                                            <Style TargetType="ListBoxItem" BasedOn="{StaticResource LibraryTile}">
+                                                <Setter Property="Margin" Value="0,0,0,10"/>
+                                            </Style>
+                                        </ListBox.ItemContainerStyle>
+                                        <!-- Let the scrollbar occupy the toolbar's right gutter, not a second inset. -->
+                                        <ListBox.Template>
+                                            <ControlTemplate TargetType="ListBox">
+                                                <ScrollViewer x:Name="Scroller" CanContentScroll="True" HorizontalScrollBarVisibility="Disabled"
+                                                              VerticalScrollBarVisibility="Auto" Background="{TemplateBinding Background}">
+                                                    <ItemsPresenter x:Name="Items" Margin="0,0,18,0"/>
+                                                </ScrollViewer>
+                                                <ControlTemplate.Triggers>
+                                                    <Trigger SourceName="Scroller" Property="ComputedVerticalScrollBarVisibility" Value="Visible">
+                                                        <Setter TargetName="Items" Property="Margin" Value="0"/>
+                                                    </Trigger>
+                                                </ControlTemplate.Triggers>
+                                            </ControlTemplate>
+                                        </ListBox.Template>
                                         <ListBox.ItemsPanel>
-                                            <ItemsPanelTemplate><local:MusicCoverPanel TileWidth="246" ScaleHeight="True"/></ItemsPanelTemplate>
+                                            <ItemsPanelTemplate><local:MusicCoverPanel TileWidth="228" ScaleHeight="True" ColumnGap="10"/></ItemsPanelTemplate>
                                         </ListBox.ItemsPanel>
                                         <ListBox.ItemTemplate>
                                             <DataTemplate>
@@ -4981,7 +5007,7 @@
                                                           CanUserResizeColumns="True" SelectionMode="Extended" SelectionUnit="FullRow"
                                                           SelectionChanged="ModLibraryAssetsGrid_SelectionChanged"
                                                           MouseDoubleClick="ModLibraryAssetsGrid_MouseDoubleClick"
-                                                          SizeChanged="ModAssets_SizeChanged" GridLinesVisibility="Horizontal" HeadersVisibility="Column">
+                                                          SizeChanged="ModInspectorTable_SizeChanged" GridLinesVisibility="Horizontal" HeadersVisibility="Column">
                                                     <DataGrid.RowStyle>
                                                         <Style TargetType="DataGridRow" BasedOn="{StaticResource {x:Type DataGridRow}}">
                                                             <Setter Property="ToolTip" Value="{Binding FullDetails}"/>
@@ -5002,19 +5028,28 @@
                                             </DockPanel>
                                         </TabItem>
                                         <TabItem x:Name="ModLibraryConflictsTab" Header="Conflicts">
-                                            <DataGrid x:Name="ModLibraryConflictsGrid" IsReadOnly="True"
-                                                      AutoGenerateColumns="False" CanUserAddRows="False"
-                                                      CanUserResizeColumns="True" GridLinesVisibility="Horizontal"
-                                                      HeadersVisibility="Column">
-                                                <DataGrid.Columns>
-                                                    <DataGridTextColumn Header="Other mod" Binding="{Binding OtherMod}" Width="240" />
-                                                    <DataGridTextColumn Header="State" Binding="{Binding OtherState}" Width="85" />
-                                                    <DataGridTextColumn Header="Priority" Binding="{Binding OtherPriority}" Width="70" />
-                                                    <DataGridTextColumn Header="Shared" Binding="{Binding SharedCount}" Width="65" />
-                                                    <DataGridTextColumn Header="Outcome" Binding="{Binding Outcome}" Width="280" />
-                                                    <DataGridTextColumn Header="Shared assets" Binding="{Binding Objects}" Width="*" />
-                                                </DataGrid.Columns>
-                                            </DataGrid>
+                                            <DockPanel Margin="10,6,10,4">
+                                                <Expander Header="Selected conflict details" DockPanel.Dock="Bottom" Margin="0,4,0,0"
+                                                          DataContext="{Binding SelectedItem, ElementName=ModLibraryConflictsGrid}"
+                                                          IsEnabled="{Binding HasItems, ElementName=ModLibraryConflictsGrid}">
+                                                    <ScrollViewer VerticalScrollBarVisibility="Auto" MaxHeight="124">
+                                                        <TextBlock Text="{Binding FullDetails}" TextWrapping="Wrap" Margin="8,4,10,6"/>
+                                                    </ScrollViewer>
+                                                </Expander>
+                                                <DataGrid x:Name="ModLibraryConflictsGrid" IsReadOnly="True"
+                                                          AutoGenerateColumns="False" CanUserAddRows="False"
+                                                          CanUserResizeColumns="True" GridLinesVisibility="Horizontal"
+                                                          SizeChanged="ModInspectorTable_SizeChanged" HeadersVisibility="Column">
+                                                    <DataGrid.Columns>
+                                                        <DataGridTextColumn Header="Other mod" Binding="{Binding OtherMod}" Width="1.2*" MinWidth="92" ElementStyle="{StaticResource AssetName}"/>
+                                                        <DataGridTextColumn Header="State" Binding="{Binding OtherState}" Width="76" MinWidth="76" Visibility="Collapsed" ElementStyle="{StaticResource CellDetail}"/>
+                                                        <DataGridTextColumn Header="Priority" Binding="{Binding OtherPriority}" Width="72" MinWidth="72" Visibility="Collapsed" ElementStyle="{StaticResource CellDetail}"/>
+                                                        <DataGridTextColumn Header="Shared" Binding="{Binding SharedCount}" Width="67" MinWidth="67" Visibility="Collapsed" ElementStyle="{StaticResource CellDetail}"/>
+                                                        <DataGridTextColumn Header="Outcome" Binding="{Binding Outcome}" Width="1.35*" MinWidth="94" ElementStyle="{StaticResource CellDetail}"/>
+                                                        <DataGridTextColumn Header="Shared assets" Binding="{Binding Objects}" Width="*" MinWidth="114" Visibility="Collapsed" ElementStyle="{StaticResource CellDetail}"/>
+                                                    </DataGrid.Columns>
+                                                </DataGrid>
+                                            </DockPanel>
                                         </TabItem>
                                         <TabItem Header="Details">
                                             <ScrollViewer VerticalScrollBarVisibility="Auto">
@@ -5054,18 +5089,27 @@
                                             </ScrollViewer>
                                         </TabItem>
                                         <TabItem x:Name="ModLibraryPlanTab" Header="Apply Plan">
-                                            <DataGrid x:Name="ModLibraryPlanGrid" IsReadOnly="True"
-                                                      AutoGenerateColumns="False" CanUserAddRows="False"
-                                                      CanUserResizeColumns="True" GridLinesVisibility="Horizontal"
-                                                      HeadersVisibility="Column">
-                                                <DataGrid.Columns>
-                                                    <DataGridTextColumn Header="Package" Binding="{Binding Package}" Width="280" />
-                                                    <DataGridTextColumn Header="Action" Binding="{Binding Action}" Width="200" />
-                                                    <DataGridTextColumn Header="Assets and winning mods" Binding="{Binding Contributors}" Width="360" />
-                                                    <DataGridTextColumn Header="Setup" Binding="{Binding Setup}" Width="85" />
-                                                    <DataGridTextColumn Header="Reason" Binding="{Binding Reason}" Width="*" />
-                                                </DataGrid.Columns>
-                                            </DataGrid>
+                                            <DockPanel Margin="10,6,10,4">
+                                                <Expander Header="Selected package details" DockPanel.Dock="Bottom" Margin="0,4,0,0"
+                                                          DataContext="{Binding SelectedItem, ElementName=ModLibraryPlanGrid}"
+                                                          IsEnabled="{Binding HasItems, ElementName=ModLibraryPlanGrid}">
+                                                    <ScrollViewer VerticalScrollBarVisibility="Auto" MaxHeight="124">
+                                                        <TextBlock Text="{Binding FullDetails}" TextWrapping="Wrap" Margin="8,4,10,6"/>
+                                                    </ScrollViewer>
+                                                </Expander>
+                                                <DataGrid x:Name="ModLibraryPlanGrid" IsReadOnly="True"
+                                                          AutoGenerateColumns="False" CanUserAddRows="False"
+                                                          CanUserResizeColumns="True" GridLinesVisibility="Horizontal"
+                                                          SizeChanged="ModInspectorTable_SizeChanged" HeadersVisibility="Column">
+                                                    <DataGrid.Columns>
+                                                        <DataGridTextColumn Header="Package" Binding="{Binding Package}" Width="1.15*" MinWidth="92" ElementStyle="{StaticResource AssetName}"/>
+                                                        <DataGridTextColumn Header="Action" Binding="{Binding Action}" Width="*" MinWidth="94" ElementStyle="{StaticResource CellDetail}"/>
+                                                        <DataGridTextColumn Header="Assets and winning mods" Binding="{Binding Contributors}" Width="1.6*" MinWidth="180" Visibility="Collapsed" ElementStyle="{StaticResource CellDetail}"/>
+                                                        <DataGridTextColumn Header="Setup" Binding="{Binding Setup}" Width="86" MinWidth="86" Visibility="Collapsed" ElementStyle="{StaticResource CellDetail}"/>
+                                                        <DataGridTextColumn Header="Reason" Binding="{Binding Reason}" Width="1.15*" MinWidth="96" Visibility="Collapsed" ElementStyle="{StaticResource CellDetail}"/>
+                                                    </DataGrid.Columns>
+                                                </DataGrid>
+                                            </DockPanel>
                                         </TabItem>
                                     </TabControl>
                                     </DockPanel>

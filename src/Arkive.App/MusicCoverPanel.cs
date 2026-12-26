@@ -13,6 +13,7 @@ public sealed class MusicCoverPanel : VirtualizingPanel, IScrollInfo
         typeof(MusicCoverPanel), new FrameworkPropertyMetadata(156d, FrameworkPropertyMetadataOptions.AffectsMeasure));
     public double TileWidth { get => (double)GetValue(TileWidthProperty); set => SetValue(TileWidthProperty, value); }
     public bool ScaleHeight { get; set; }
+    public double ColumnGap { get; set; }
     private double TileHeight => ScaleHeight ? Math.Round(189 + (TileWidth - 182) * .68) : 191;
     private int _columns = 1;
     private int _first;
@@ -53,7 +54,7 @@ public sealed class MusicCoverPanel : VirtualizingPanel, IScrollInfo
                     InsertInternalChild(i - start, child);
                     generator.PrepareItemContainer(child);
                 }
-                child.Measure(new Size(ViewportWidth / _columns, TileHeight));
+                child.Measure(new Size(Math.Max(0, (ViewportWidth + ColumnGap) / _columns - ColumnGap), TileHeight));
             }
         }
         return new Size(ViewportWidth, ViewportHeight);
@@ -61,12 +62,12 @@ public sealed class MusicCoverPanel : VirtualizingPanel, IScrollInfo
 
     protected override Size ArrangeOverride(Size finalSize)
     {
-        double width = finalSize.Width / _columns;
+        double pitch = (finalSize.Width + ColumnGap) / _columns;
         for (int i = 0; i < InternalChildren.Count; i++)
         {
             int index = _first + i;
-            InternalChildren[i].Arrange(new Rect(index % _columns * width, index / _columns * TileHeight - _offset,
-                width, TileHeight));
+            InternalChildren[i].Arrange(new Rect(index % _columns * pitch, index / _columns * TileHeight - _offset,
+                Math.Max(0, pitch - ColumnGap), TileHeight));
         }
         return finalSize;
     }

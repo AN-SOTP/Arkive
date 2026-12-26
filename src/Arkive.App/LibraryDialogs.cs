@@ -48,10 +48,10 @@ internal static class LibraryDialogs
         dialog.Note("Danger", unsaved == 0 ? "This removes the mod files" :
             one ? "Unsaved edits will be lost" : $"Unsaved edits will be lost in {unsaved:N0} of {mods.Length:N0} mods",
             "Use Share / export first if you want to keep a copy.", "trash");
-        dialog.Rows(mods.Select(m => new DialogRow("file", m.Name, m.Unsaved ? "Unsaved edits" : "Delete",
-            "trash", m.File, "Danger")).Append(new DialogRow("Workshop", "Drafts and working files", "Delete", "trash",
-                "Includes edited textures, meshes, materials and effects. Any unsaved changes to these files will be lost.", "Danger")).ToArray());
-        dialog.Hint("Arkive keeps working files used by other mods or drafts.");
+        dialog.Rows(mods.Select(m => new DialogRow("file", m.Name, m.Unsaved ? "Unsaved edits" : "",
+            Detail: m.File, Tone: "Danger")).ToArray());
+        dialog.Hint("Associated drafts and working files will also be deleted, including unsaved edits. " +
+            "Arkive keeps working files used by other mods or drafts.", "Workshop");
         return dialog.Confirm(one ? "Delete mod" : $"Delete {mods.Length:N0} mods", "trash", destructive: true);
     }
 

@@ -164,6 +164,31 @@ internal static class DialogChecks
             Theme("Echidna");
             Check(!Inspect(() => LibraryDialogs.Delete(host, [("Moonlight outfit", @"mods\Moonlight outfit.arkive", true)]),
                 d => CaptureDialog(d, "delete")), "Closing deleted a mod.");
+            Check(!Inspect(() => LibraryDialogs.Delete(host, [
+                ("Moonlight outfit · Balanced", @"mods\Moonlight outfit - Balanced.arkive", false),
+                ("Moonlight outfit · Alternate", @"mods\Moonlight outfit - Alternate.arkive", true)]), d =>
+            {
+                CaptureDialog(d, "delete-pair");
+                Check(!Descendants<ListBox>(d.Body).Any(), "A deletion summary allowed selection.");
+                var rows = Descendants<ItemsControl>(d.Body).Single();
+                Check(rows.Items.Count == 2 && !Descendants<Button>(rows).Any(b => b.IsVisible) &&
+                      !Descendants<TextBlock>(rows).Any(b => b.Text == "Delete") &&
+                      Descendants<TextBlock>(rows).Any(b => b.Text == "Unsaved edits") &&
+                      Descendants<ScrollViewer>(rows).Single().ScrollableHeight == 0, "Misleading actions or clipped summary.");
+                Check(d.Actions.Children.OfType<Button>().Single(b => b.IsDefault).Content as string == "Cancel",
+                    "Delete should default to Cancel.");
+            }), "Closing deleted multiple mods.");
+            Check(!Inspect(() => LibraryDialogs.Delete(host, Enumerable.Range(1, 100)
+                .Select(i => ($"Outfit {i}", $"mods/Outfit {i}.arkive", false)).ToArray()), d =>
+            {
+                var list = Descendants<ItemsControl>(d.Body).Single();
+                var scroll = Descendants<ScrollViewer>(list).Single();
+                Check(scroll.ScrollableHeight > 0 && list.ItemContainerGenerator.ContainerFromIndex(99) == null,
+                    "Long mod lists should scroll and virtualise.");
+                scroll.ScrollToBottom();
+                d.UpdateLayout();
+                Check(list.ItemContainerGenerator.ContainerFromIndex(99) != null, "Last mod not reachable.");
+            }), "Closing deleted a long list.");
             var share = () => LibraryDialogs.Share(host, "Moonlight outfit", "Moonlight outfit.arkive");
             Check(Inspect(share, d => CaptureDialog(d, "share")) == MessageBoxResult.Cancel, "Closing shared a mod.");
             Check(Inspect(share, d =>

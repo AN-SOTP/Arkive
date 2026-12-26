@@ -304,6 +304,30 @@ internal static class ParticlePreviewChecks
             throw new InvalidOperationException("Particle mesh UV channel order changed.");
     }
 
+    private static void CheckInstancedMesh()
+    {
+        var instances = new float[2 * NativeParticleGroup.Stride];
+        instances[12] = instances[13] = instances[14] = instances[18] = 1;
+        var i = NativeParticleGroup.Stride;
+        instances[i] = 2;
+        instances[i + 5] = .75f;
+        instances[i + 12] = -2;
+        instances[i + 13] = 3;
+        instances[i + 14] = instances[i + 18] = 1;
+        var group = new NativeParticleGroup("rock", "fparticleinstancedmeshvertexfactory", [], 0, instances, [], 0, [], [], 0, [], [1, 1], false);
+        var mesh = new NativeParticleMesh(new float[60], [0, 1, 2, 2, 1, 0]);
+        mesh.Vertices[0] = 1;
+        DxbcStageParameter[] layout = [new("POSITION", 0, 0, 0, 0, 0), new("COLOR", 1, 1, 0, 0, 0), new("TEXCOORD", 4, 2, 0, 0, 0)];
+        var transform = Matrix4x4.CreateTranslation(0, 2, 3);
+        var vertices = group.MeshVertices(mesh, transform, layout, 0, out var first);
+        var reused = group.MeshVertices(mesh, transform, layout, 1, out var second, prepareVertices: false);
+        Program.Check(group.InstanceStream && vertices.Length == 3 * layout.Length && vertices[0] == new Vector4(1, 0, 0, 1)
+            && reused.Length == 0 && first[1] == new Vector4(0, 2, 3, 0) && second[1] == new Vector4(2, 2, 3, 0)
+            && second[0].Y == .75f && second[2].X == -2 && second[3].Y == 3 && second[4].Z == 1
+            && layout.Select(NativeParticleGroup.InstanceSlot).SequenceEqual([-1, 0, 4])
+            && !(group with { MeshAtlas = true }).InstanceStream, "Instanced particles must reuse indexed geometry and retain placement and colour.");
+    }
+
     private static void CheckParticleActor()
     {
         static float[] Matrices(params Matrix4x4[] matrices) =>
@@ -393,6 +417,7 @@ internal static class ParticlePreviewChecks
             throw new InvalidOperationException("Particle light tint lost its hue or fade.");
         CheckMeshSections();
         CheckAtlasMesh();
+        CheckInstancedMesh();
         CheckRibbonSheets();
         CheckParticleActor();
         CheckParticleLimits();

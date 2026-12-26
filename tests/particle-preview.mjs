@@ -1264,6 +1264,23 @@ const { createSkillPreview, distributeSockets, resolvePartVisibility } = await i
   assert.deepEqual(stages[0].initialHidden, [3]);
   assert.deepEqual(stages.filter(s => s.parkedParts?.includes(3)).map(s => s.anim), ['Att_Zero', 'Att_Parked']);
 }
+{
+  // A moving pelvis can be counter-animated to keep a prop stationary at
+  // idle height. Preserve the active stages and independently animated part.
+  const root = new THREE.Bone(), parent = new THREE.Bone(), mount = new THREE.Bone();
+  root.add(parent); parent.add(mount);
+  const prop = { partIndex: 3, root: { parent: mount }, propIdle: 'idle_battle_1', clips: new Map([['Att_Open', {}]]) };
+  const track = (...position) => ({ position, positions: position.length / 3, rotations: 1, rotation: [0, 0, 0, 1] });
+  const clip = (x = 0, end = x, y = -1) => ({
+    frames: 3, bones: [[root], [parent], [mount]],
+    tracks: [track(0, 0, 0, 1, 0, 0, 0, 0, 0), track(0, 2, 0), track(x, y, 0, end - 1, y, 0, x, y, 0)]
+  });
+  const clips = new Map([['Idle_Battle_1', clip()], ['Att_Slash', clip(-.14)], ['Turn_L', clip()],
+    ['Att_Lift', clip(0, 1)], ['Att_Open', clip()], ['Att_High', clip(0, 0, 1)], ['Att_Aside', clip(1)]]);
+  const stages = [...clips.keys()].map(anim => ({ anim, duration: 1 }));
+  resolvePartVisibility(stages, [prop], clips, []);
+  assert.deepEqual(stages.filter(s => s.parkedParts?.includes(3)).map(s => s.anim), ['Att_Slash', 'Turn_L']);
+}
 const { alignFixedWarnings, groundFan, exampleTurn, sampleProjectile, tracePath, projectileFrame } = await import(new URL('boss-projectiles.js', viewer));
 {
   const step = {}, hit = { id: 430630203, area: { origin: 0, shape: 'fan', angle: 300 } };
@@ -1470,7 +1487,8 @@ frame(1.25);
 assert.equal(player.flash.w, 0);
 player.weapons = [];
 
-const storm = createSkillPreview({ world: root, model: () => parent, $: () => ({}), requestRender() {},
+const previewControl = () => ({ addEventListener() {} });
+const storm = createSkillPreview({ world: root, model: () => parent, $: previewControl, requestRender() {},
   animation: { begin() {}, end() {} } });
 const frost = window.arkiveSkills;
 const snow = emitter('snow', 1);
@@ -1529,7 +1547,7 @@ wave(0);
   boss.add(wrist, prop);
   const calls = [], status = {};
   const test = createSkillPreview({ world: root, model: () => boss, scene: () => ({}),
-    $: id => id === 'skillStatus' ? status : {}, requestRender() {},
+    $: id => id === 'skillStatus' ? status : previewControl(), requestRender() {},
     animation: {
       begin() {}, end() {},
       async load(url, bones, info) {
@@ -1573,7 +1591,7 @@ wave(0);
   const test = createSkillPreview({ world: root, model: () => boss,
     scene: () => ({ sockets: [{ name: 'wp_3', bone: 'bip001-l-forearm' }] }),
     socketOffset: () => new THREE.Vector3(), rotator: () => new THREE.Quaternion(),
-    $: () => ({}), requestRender() {},
+    $: previewControl, requestRender() {},
     animation: {
       begin() {}, end() {}, pose() {}, posePart() {},
       async load() { return { frames: 2, rate: 1, bones: [[off]], tracks: [{ positions: 1, position: [.7, 0, 0] }] }; },
@@ -1612,7 +1630,7 @@ wave(0);
   assert.equal(wing.visible, false);
 }
 let resolveClip;
-const delayed = createSkillPreview({ world: root, model: () => parent, $: () => ({}), requestRender() {},
+const delayed = createSkillPreview({ world: root, model: () => parent, $: previewControl, requestRender() {},
   animation: { begin() {}, end() {}, load: () => new Promise(resolve => { resolveClip = resolve; }) } });
 const delayedPlayer = window.arkiveSkills.player;
 const attack = { type: 'skill', name: 'first', animations: { list: [{ name: 'first' }] }, systems: {},

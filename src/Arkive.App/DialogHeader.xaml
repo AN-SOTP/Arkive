@@ -46,7 +46,8 @@
                     <StackPanel x:Name="Category" Orientation="Horizontal" Margin="0,0,0,5" Visibility="Collapsed">
                         <Path x:Name="Symbol" Style="{StaticResource LineIcon}" Width="14" Height="14"
                               Margin="0,0,9,0" Stroke="{DynamicResource InfoTextBrush}"/>
-                        <TextBlock x:Name="CategoryName" FontSize="11" FontWeight="Bold" Foreground="{DynamicResource InfoTextBrush}"/>
+                        <TextBlock x:Name="CategoryName" FontSize="12" FontWeight="SemiBold" Foreground="{DynamicResource InfoTextBrush}"
+                                   TextOptions.TextFormattingMode="Ideal" TextOptions.TextRenderingMode="Grayscale"/>
                     </StackPanel>
                     <TextBlock x:Name="TitleText" VerticalAlignment="Center" FontSize="15" FontWeight="SemiBold"
                                ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}"

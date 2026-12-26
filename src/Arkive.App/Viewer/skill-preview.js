@@ -1094,12 +1094,40 @@ function hiddenPart(stage, local, index) {
   return hidden;
 }
 
+// A prop can be keyed on every frame just to cancel its moving parents. Look at
+// the whole bone chain, without posing or changing the live skeleton. A missing
+// parent track is inconclusive, not evidence that the prop should be hidden.
+function fixedPropAnchor(clip, bone) {
+  if (!bone?.isBone || !(clip?.frames > 1)) return null;
+  const chain = [];
+  for (let node = bone; node?.isBone; node = node.parent) {
+    const track = clip.tracks[clip.bones.findIndex(group => group?.includes(node))];
+    if (!track?.position || !track.rotation) return null;
+    chain.push(track);
+  }
+  if (chain.length < 2) return null;
+  const p = new THREE.Vector3(), q = new THREE.Quaternion(), offset = new THREE.Vector3();
+  const anchor = new THREE.Vector3();
+  for (let i = 0; i < clip.frames; i++) {
+    p.set(0, 0, 0);
+    for (const t of chain) {
+      q.fromArray(t.rotation, t.rotations > 1 ? i * 4 : 0).normalize();
+      offset.fromArray(t.position, t.positions > 1 ? i * 3 : 0);
+      p.applyQuaternion(q).add(offset);
+    }
+    if (!i) anchor.copy(p);
+    else if (!(anchor.distanceToSquared(p) <= .001 ** 2)) return null;
+  }
+  return anchor;
+}
+
 export function resolvePartVisibility(stages, weapons, clips, stances, equipment) {
   const mounts = [...new Set(weapons.filter(w => w.partIndex >= 0).map(w => w.root.parent))];
   if (!mounts.length) return;
   const track = (clip, bone) => clip?.tracks?.[clip.bones.findIndex(group => group?.includes(bone))];
   const props = weapons.filter(w => w.propIdle).map(w =>
-    ({ weapon: w, idle: track(clips.get('Idle_Battle_1'), w.root.parent) }));
+    ({ weapon: w, idle: track(clips.get('Idle_Battle_1'), w.root.parent),
+      anchor: fixedPropAnchor(clips.get('Idle_Battle_1'), w.root.parent) }));
   function grip(clip) {
     if (!clip?.tracks) return null;
     const tracks = mounts.map(bone => track(clip, bone));
@@ -1125,13 +1153,19 @@ export function resolvePartVisibility(stages, weapons, clips, stances, equipment
     stage.initialHidden = match?.hidden ?? inferred ?? (alternate ? previous ?? (stage.anim ? idle?.hidden : null) : null);
     // Independent props can be parked at the origin or on the idle's first key. A held
     // pose elsewhere, a moving mount or a matching part clip still belongs to the attack.
-    if (/^att_/i.test(stage.anim) && !match && !inferred) for (const { weapon, idle } of props) {
+    if (/^(att|turn)_/i.test(stage.anim) && !match && !inferred) for (const { weapon, idle, anchor } of props) {
       const mount = track(clips.get(stage.anim), weapon.root.parent);
       if (!mount || !idle || !(idle.positions > 1 || idle.rotations > 1)) continue;
       (stage.trackedParts ??= []).push(weapon.partIndex);
-      if (mount.positions !== 1 || mount.rotations !== 1 || weapon.clips.get(stage.anim)) continue;
-      if (Math.hypot(...mount.position) < .02 ||
-          mount.position.every((value, i) => Math.abs(value - idle.position[i]) < .001))
+      if (weapon.clips.get(stage.anim)) continue;
+      const fixed = mount.positions === 1 && mount.rotations === 1;
+      const parked = fixed && (Math.hypot(...mount.position) < .02 ||
+          mount.position.every((value, i) => Math.abs(value - idle.position[i]) < .001));
+      // Root motion can shift the parked position slightly between sections.
+      // Only infer a stowed prop near the centreline at the idle parking height.
+      const at = !fixed && anchor && Math.hypot(anchor.x, anchor.z) < .001 && anchor.y > 0
+        ? fixedPropAnchor(clips.get(stage.anim), weapon.root.parent) : null;
+      if (parked || (at && Math.abs(at.y - anchor.y) < .001 && at.distanceTo(anchor) < anchor.y * .2))
         (stage.parkedParts ??= []).push(weapon.partIndex);
     }
     if (alternate && (stage.initialHidden || cues.length)) {
