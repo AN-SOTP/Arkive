@@ -26,7 +26,7 @@ public sealed record PhysicsAssetEditDocument(
     DateTimeOffset UpdatedAt)
 {
     /// <summary>Identifies what the edit writes: changes whenever any patched value does.</summary>
-    public string ContentSha256 => ParticleEffects.ContentSha256(Patches);
+    public string ContentSha256 => OutfitMotion.ContentHash(Fit, Patches);
 }
 
 public sealed record PhysicsAssetEditEntry(string DirectoryPath, string DocumentPath, PhysicsAssetEditDocument Document);

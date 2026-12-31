@@ -246,6 +246,8 @@ public partial class MainWindow
         _modsChecking = false;
         ModLibraryCheckingText.Visibility = Visibility.Collapsed;
         UpdateModLibraryActionState();
+        // Tweaks may have been opened while the manifest and game folder were still loading.
+        if (TweaksTab.IsSelected && !_tweaksBusy) RefreshTweaks();
     }
 
     /// <summary>Records a launch moment: the session log line, the measuring run's mark and its Mods tab dump.</summary>

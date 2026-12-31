@@ -48,6 +48,14 @@ public sealed record ParticleShaderSet(
     public IReadOnlyDictionary<string, string>? VertexPrograms { get; init; }
     public IReadOnlyDictionary<string, string>? DistortionFactories { get; init; }
     public IReadOnlyDictionary<string, string>? DistortionVertices { get; init; }
+
+    // Lit mesh particles are geometry. Only a complete surface program can
+    // run in the depth-writing pass, before the scene is available to sample.
+    public bool CanDrawSurface(string factory) =>
+        (BlendMode.Equals("blend_masked", StringComparison.OrdinalIgnoreCase) ||
+         BlendMode.Equals("blend_opaque", StringComparison.OrdinalIgnoreCase)) &&
+        Factories.TryGetValue(factory, out var id) && Shaders.TryGetValue(id, out var shader) &&
+        shader.WritesSurface && !shader.Samplers.Values.Any(ParticleShaderPlanner.IsSceneTexture);
 }
 
 /// <summary>Builds an effect material's <see cref="ParticleShaderSet"/> from the game's shader cache.</summary>

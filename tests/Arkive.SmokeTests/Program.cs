@@ -67,7 +67,7 @@ try
 {
     if (filter == "--deployment-benchmark")
     {
-        DeploymentBenchmark.Run();
+        DeploymentBenchmark.Run(large: args.Contains("--large"));
         return 0;
     }
     foreach (var group in groups)

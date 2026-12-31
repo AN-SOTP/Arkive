@@ -256,6 +256,9 @@ internal static class ZoneViewerChecks
             Check(grid.SelectedItems.Count == 2 && grid.SelectedItems.Contains(mesh) && grid.SelectedItems.Contains(own),
                 "Clicking a piece of the 3D map did not select its mesh and material in the list.");
             var browser = Find<Microsoft.Web.WebView2.Wpf.WebView2>("MapBrowser");
+            var sides = await browser.CoreWebView2.ExecuteScriptAsync(
+                "[arkiveMap.heights(.8, -.2).length, arkiveMap.heights(3.2, -.2).length]");
+            Check(sides == "[1,0]", $"The map should pick the mirrored front and ignore the back of the second panel ({sides}).");
             var accent = ((System.Windows.Media.SolidColorBrush)Application.Current.FindResource("AccentBrush")).Color;
             var actual = await browser.CoreWebView2.ExecuteScriptAsync(
                 "getComputedStyle(document.documentElement).getPropertyValue('--accent').trim()");
@@ -329,17 +332,18 @@ internal static class ZoneViewerChecks
         Directory.CreateDirectory(directory);
         using (var data = new BinaryWriter(File.Create(Path.Combine(directory, ZoneMapScene.DataFileName))))
         {
-            foreach (var value in new float[] { 0, 0, 0, 1, 0, 0, 0, 1, 0 }) data.Write(value);
+            foreach (var value in new float[] { 0, 0, 0, 1, 0, 0, 0, 1, -1 }) data.Write(value);
             foreach (var value in new[] { 0f, 0f, 1f, 0f, 0f, 1f }) data.Write((Half)value);
             foreach (var value in new ushort[] { 0, 1, 2, 0 }) data.Write(value);
-            for (var instance = 0; instance < 2; instance++)
-                foreach (var value in new float[] { 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, instance * 3, 0, 0, 1 }) data.Write(value);
+            // Reflect the first panel in X, the second in Y. Only the first faces up.
+            foreach (var value in new float[] { -1,0,0,0, 0,1,0,0, 0,0,1,0, 1,0,0,1 }) data.Write(value);
+            foreach (var value in new float[] { 1,0,0,0, 0,-1,0,0, 0,0,1,0, 3,0,0,1 }) data.Write(value);
         }
         var scene = new ZoneMapScene(ZoneMapScene.CurrentVersion, mapKey, [2, 0, 0], 10,
             [new ZoneSceneMesh("bg_fixture_stone.fixture_rock_sm", new ZoneSceneRange(0, 3), null, new ZoneSceneRange(36, 3),
                 new ZoneSceneRange(48, 3), [new ZoneSceneSection(0, 3, 0)], ["lv_fixture_ed_01_ps.fogvolumemi_0"])],
             [],
-            [new ZoneSceneMaterial("lv_fixture_ed_01_ps.fogvolumemi_0", -1, [1, 1, 1], -1, [0, 0, 0], 1, false, [0.8f, 0.5f, 0.3f])],
+            [new ZoneSceneMaterial("lv_fixture_ed_01_ps.fogvolumemi_0", -1, [1, 1, 1], -1, [0, 0, 0], 1, false, [0.8f, 0.5f, 0.3f]) { CullBackFaces = true }],
             [new ZoneSceneBatch(0, [0], new ZoneSceneRange(56, 2))], [],
             [new ZoneSceneEnvironment("fixture", [2, 0, 0], [-10, -10, -10], [10, 10, 10], [-0.4f, -1, -0.3f], [1, 1, 1], 1, [0.5f, 0.5f, 0.55f], [0.5f, 0.55f, 0.65f],
                 0.02f, 0.2f, 0, 0.5f, null, [0, 0, 0], [1, 1, 1], [1, 1, 1], 0)], 0, 2, 0);

@@ -32,6 +32,9 @@ public sealed record ArkivePackageModBundleRequest(
 
     /// <summary>Imports the composition added to the package's import table (after all of its own).</summary>
     public int AddedImports { get; init; }
+    internal string? VerifiedHelperPayloadHash { get; init; }
+    internal bool ControlledHelpers { get; init; }
+    internal bool AnatomicalHelpers { get; init; }
 
     /// <summary>Rebuild each expected sequence from the baseline before approving the composed package.</summary>
     public IReadOnlyDictionary<int, AnimationRecipe> Animations { get; init; } = new Dictionary<int, AnimationRecipe>();
@@ -141,6 +144,15 @@ public sealed class ArkivePackageModBundleService
 
         var sourceSummary = _reader.Read(sourcePath);
         var payloadSummary = _reader.Read(payloadPath);
+        var extraExports = 0;
+        if (request.VerifiedHelperPayloadHash is { } helperHash)
+        {
+            if (helperHash != payloadHash || request.RequiredSourcePackageSha256 != Meshes.OutfitHelperRig.ControllerPackage)
+                Refuse("CPB011", "Unverified extra spring package.");
+            extraExports = (request.ControlledHelpers ? Meshes.OutfitHelperRig.Controlled.Length :
+                request.AnatomicalHelpers ? Meshes.OutfitHelperRig.Anatomical.Length :
+                Meshes.OutfitHelperRig.Helpers.Length) * 2;
+        }
         var summaryIdentity = sourceSummary.PackageGuid == payloadSummary.PackageGuid &&
                               sourceSummary.FileVersion == payloadSummary.FileVersion &&
                               sourceSummary.LicenseeVersion == payloadSummary.LicenseeVersion &&
@@ -148,7 +160,7 @@ public sealed class ArkivePackageModBundleService
                               sourceSummary.CookerVersion == payloadSummary.CookerVersion &&
                               sourceSummary.NameCount + request.AddedNames == payloadSummary.NameCount &&
                               sourceSummary.ImportCount + request.AddedImports == payloadSummary.ImportCount &&
-                              sourceSummary.ExportCount == payloadSummary.ExportCount &&
+                              sourceSummary.ExportCount + extraExports == payloadSummary.ExportCount &&
                               sourceSummary.CompressedChunks.Count == payloadSummary.CompressedChunks.Count;
         if (!summaryIdentity)
             Refuse("CPB011", "The combined payload did not retain package identity and catalogue shape.");

@@ -45,7 +45,8 @@ internal ref struct NativeFrameReader(ReadOnlySpan<byte> data)
         bool sockets = (version & 256) != 0;
         bool resolve2x = (version & 512) != 0;
         bool fans = (version & 1024) != 0;
-        version &= ~(16 | 32 | 64 | 128 | 256 | 512 | 1024);
+        bool turns = (version & 2048) != 0;
+        version &= ~(16 | 32 | 64 | 128 | 256 | 512 | 1024 | 2048);
         if (version is not (1 or 3 or 5 or 7 or 13 or 15)) throw new InvalidDataException("Unknown particle frame version.");
         if (export && (version & 2) == 0) throw new InvalidDataException("Export requires a native scene.");
         var output = export ? (NativeOutput)Count(6) : NativeOutput.Live;
@@ -93,6 +94,13 @@ internal ref struct NativeFrameReader(ReadOnlySpan<byte> data)
                 if ((version & 2) == 0 || !float.IsFinite(fan.X + fan.Y + fan.Z) ||
                     !(fan.W > MathF.PI / 2 && fan.W < MathF.PI)) throw new InvalidDataException("Invalid ground effect fan.");
                 groups[i].Fan = fan;
+            }
+            if (turns && groups[i].Mesh)
+            {
+                var turn = new Quaternion(Float(), Float(), Float(), Float());
+                if (turn.LengthSquared() is not (>= .999f and <= 1.001f))
+                    throw new InvalidDataException("Invalid particle mesh orientation.");
+                groups[i].MeshTurn = Quaternion.Normalize(turn);
             }
             if ((version & 4) == 0) continue;
             groups[i].Depth = Float();
@@ -172,7 +180,7 @@ internal ref struct NativeFrameReader(ReadOnlySpan<byte> data)
             overlays[i] = new(kind, vertices);
         }
         var lights = Floats(Count(32) * 8);
-        var mode = Count(0x70FF);
+        var mode = Count(0x1F0FF);
         if ((mode >> 8 & 31) > 16) throw new InvalidDataException("Invalid shader output.");
         if ((mode >> 2 & 7) > 5) throw new InvalidDataException("Invalid material mode.");
         var backdrop = Count(2);
@@ -181,6 +189,8 @@ internal ref struct NativeFrameReader(ReadOnlySpan<byte> data)
         var colour = Floats(3);
         if (!float.IsFinite(blur) || blur is < 0 or > 1 || !sun.All(float.IsFinite) || !colour.All(float.IsFinite))
             throw new InvalidDataException("Invalid scene lighting.");
+        var orbit = (mode & 0x10000) != 0 ? Float() : 0;
+        if (!float.IsFinite(orbit) || orbit is < 0 or > 100000) throw new InvalidDataException("Invalid camera distance.");
         Vector3? grade = null;
         if ((mode & 0x4000) != 0)
         {
@@ -192,10 +202,11 @@ internal ref struct NativeFrameReader(ReadOnlySpan<byte> data)
         {
             Flags = (mode >> 2 & 31) | ((mode & 0x2000) != 0 ? NativeLighting.Legacy : 0),
             Channel = mode >> 8 & 31,
+            Creator = (mode & 0x8000) != 0,
             Grade = grade,
             Map = (mode & 128) == 0 ? null : ReadMapOptions()
         };
-        return new(ground, background, streams, sections, poses, overlays, lights, lighting);
+        return new(ground, background, streams, sections, poses, overlays, lights, lighting) { OrbitDistance = orbit };
     }
 
     private NativeProbe? ReadMap(bool environment = false)
@@ -241,6 +252,7 @@ internal sealed record NativeLighting(int Mode, int Background, float Blur, floa
     public const int Width = 768, Height = 1024;
     public int Flags { get; init; }
     public int Channel { get; init; }
+    public bool Creator { get; init; }
     public Vector3? Grade { get; init; }
     public NativeMapOptions? Map { get; init; }
 }
@@ -252,4 +264,7 @@ internal sealed record NativeOverlay(int Kind, float[] Vertices)
     public const int Ground = 5;
 }
 internal sealed record NativeSceneFrame(float Ground, float[] Background, float[][] Streams, NativeSection[] Sections,
-    NativePose?[] Poses, NativeOverlay[] Overlays, float[] Lights, NativeLighting Lighting);
+    NativePose?[] Poses, NativeOverlay[] Overlays, float[] Lights, NativeLighting Lighting)
+{
+    public float OrbitDistance { get; init; }
+}

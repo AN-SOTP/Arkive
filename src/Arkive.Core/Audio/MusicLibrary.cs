@@ -305,25 +305,10 @@ public sealed class MusicLibrary
                     ? (intro.Parts.Skip(intro.CycleStart).Any(part => part.Source == id) ? "Loop" : "Intro") : "Clip";
                 versions.Add(new($"{label} · {id}", sound, [new(id)]));
             }
-            var title = isActivity ? RaidMusic.Title(sound.Name) ?? MusicActivities.Label(sound.Name, album, stage) : Pretty(sound.Name);
+            var title = isActivity ? MusicActivities.Label(sound.Name, album, stage, links) : Pretty(sound.Name);
             if (links.Length > 0)
             {
-                if (isActivity && sound.Name.Contains("_scene_") &&
-                    sound.Name is not (MusicActivities.SwordScene or MusicActivities.SwordBattle) &&
-                    links.Select(r => r.Scene).OfType<string>().Distinct().ToArray() is [var replay] &&
-                    !title.Contains(replay, StringComparison.OrdinalIgnoreCase))
-                {
-                    title = replay + (sound.Name switch
-                    {
-                        "bgm_death_03_m07_scene_to3rdphase_3rdphaseintro" => " · Phase 3 with intro",
-                        _ when sound.Name.EndsWith("_musicstart") => " · Music start",
-                        _ when sound.Name.EndsWith("_end") => " · Ending",
-                        _ when sound.Name.EndsWith("_normal") => " · Normal ending",
-                        _ when sound.Name.EndsWith("_battlemusicstart") => " · Battle start",
-                        _ => ""
-                    });
-                }
-                else if (!isActivity && group is "Areas" or "Islands & ocean")
+                if (!isActivity && group is "Areas" or "Islands & ocean")
                 {
                     title = MusicLocation.Title(sound.Name, links) ?? title;
                     if (sound.Set == "s_music_global" && sound.Name.StartsWith("bgm_global_niatown_") &&

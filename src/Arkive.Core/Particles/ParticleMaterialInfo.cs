@@ -68,6 +68,41 @@ public sealed record ParticleMaterialInfo(string? TexturePath, bool Additive, fl
         return textures.TryGetValue("emissive_tex", out var emissive) && !IsEditorLabel(emissive) ? emissive : "null";
     }
 
+    private static void AddSetting(Dictionary<string, float> scalars, string name, float value)
+    {
+        // Settings are numbered by group in many masters ("37.power"); the name after the number is what matters.
+        var key = name.Contains('.') && char.IsDigit(name[0]) ? name[(name.IndexOf('.') + 1)..] : name;
+        string? role = key switch
+        {
+            _ when key.Contains("fres") && key.Contains("pow") => "fresnelPower",
+            _ when key.Contains("fres") && key.Contains("str") => "fresnelStrength",
+            _ when key.Contains("distort") => "distortion",
+            "main_tex_power" or "power" or "main_pow" or "map_pow" or "tex_power" => "power",
+            "alpha_strength" or "alpha_str" or "opacity" or "str" or "main_str" => "strength",
+            _ => null,
+        };
+        if (role is not null) scalars.TryAdd(role, value);
+    }
+
+    /// <summary>Simple preview controls when a particle uses the cooked material reader.</summary>
+    public static ParticleMaterialInfo FromSource(ParticleMaterialLayer leaf, Viewer.MaterialInstanceDescription material)
+    {
+        var settings = new Dictionary<string, float>(StringComparer.OrdinalIgnoreCase);
+        foreach (var (key, value) in leaf.Scalars) AddSetting(settings, key.ToLowerInvariant(), value);
+        var tint = leaf.Vectors.FirstOrDefault(pair => pair.Key.Contains("color", StringComparison.OrdinalIgnoreCase)).Value;
+        string? Shape(IReadOnlyDictionary<string, string> names)
+        {
+            foreach (var key in ShapeNames)
+                foreach (var (parameter, texture) in names)
+                    if (parameter.Contains(key, StringComparison.OrdinalIgnoreCase) && Usable(texture)) return texture;
+            return names.Values.FirstOrDefault(Usable);
+        }
+        bool Usable(string name) => name.Length > 0 && !name.Equals("null", StringComparison.OrdinalIgnoreCase) && !IsEditorLabel(name);
+        var shape = Shape(leaf.Textures) ?? Shape(material.Textures) ?? material.ReferencedTextures?.FirstOrDefault(Usable);
+        return new(shape, material.BlendMode.Contains("Additive", StringComparison.OrdinalIgnoreCase),
+            tint is { Length: >= 3 } ? tint[..3] : null) { Scalars = settings };
+    }
+
     public static ParticleMaterialInfo Read(IReadOnlyList<string> exportedFiles, string material)
     {
         var pngs = exportedFiles.Where(path => path.EndsWith(".png", StringComparison.OrdinalIgnoreCase) && !IsEditorLabel(path)).ToArray();
@@ -98,18 +133,7 @@ public sealed record ParticleMaterialInfo(string? TexturePath, bool Additive, fl
             {
                 if (!float.TryParse(match.Groups["value"].Value, NumberStyles.Float, CultureInfo.InvariantCulture, out var value) || !float.IsFinite(value)) continue;
                 var name = match.Groups["name"].Value.ToLowerInvariant();
-                // Settings are numbered by group in many masters ("37.power"); the name after the number is what matters.
-                var key = name.Contains('.') && char.IsDigit(name[0]) ? name[(name.IndexOf('.') + 1)..] : name;
-                string? role = key switch
-                {
-                    _ when key.Contains("fres") && key.Contains("pow") => "fresnelPower",
-                    _ when key.Contains("fres") && key.Contains("str") => "fresnelStrength",
-                    _ when key.Contains("distort") => "distortion",
-                    "main_tex_power" or "power" or "main_pow" or "map_pow" or "tex_power" => "power",
-                    "alpha_strength" or "alpha_str" or "opacity" or "str" or "main_str" => "strength",
-                    _ => null,
-                };
-                if (role is not null) scalars.TryAdd(role, value);
+                AddSetting(scalars, name, value);
             }
         }
         // Otherwise the first texture UModel lists for the material.

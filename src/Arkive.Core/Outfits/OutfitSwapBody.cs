@@ -194,7 +194,7 @@ public sealed class OutfitSwapBody
         return Unit(_cornerNormals[triangle * 3] * u + _cornerNormals[triangle * 3 + 1] * v + _cornerNormals[triangle * 3 + 2] * w);
     }
 
-    private (float U, float V, float W) Barycentric(int triangle, Vector3 point)
+    internal (float U, float V, float W) Barycentric(int triangle, Vector3 point)
     {
         Vector3 a = _corners[triangle * 3], b = _corners[triangle * 3 + 1], c = _corners[triangle * 3 + 2];
         Vector3 ab = b - a, ac = c - a, ap = point - a;

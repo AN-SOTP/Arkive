@@ -173,6 +173,13 @@ public sealed class ArkiveModAuthoringService
             [])
         {
             Mesh = new ArkiveModMeshData(
+                manifest.SwimwearCustom ? Meshes.SwimwearRig.CustomRoute :
+                manifest.SwimwearMotion ? Meshes.SwimwearRig.Route :
+                manifest.AnatomicalHelpers ? Meshes.OutfitHelperRig.AnatomicalRoute :
+                manifest.ControlledProbes ? Meshes.OutfitHelperRig.ControlledRoute :
+                manifest.MotionProbes ? Meshes.OutfitHelperRig.ProbeRoute :
+                manifest.StrongOutfitHelpers ? Meshes.OutfitHelperRig.StrongRoute :
+                manifest.OutfitHelpers ? Meshes.OutfitHelperRig.Route :
                 manifest.Preflight.Readiness == SkeletalMeshEditReadiness.ReadyForTopologyCompilation
                     ? "TopologyReplacement"
                     : "TopologyPreserving",
@@ -266,12 +273,13 @@ public sealed class ArkiveModAuthoringService
     private static ArkiveModCapturedAsset CapturePhysics(ArkiveModLocalEdit edit, Physics.PhysicsAssetEditEntry physics, string assetId)
     {
         var document = physics.Document;
-        if (document.Patches.Count == 0)
+        if (document.Patches.Count == 0 && document.Fit.Motion?.Independent == null)
             Refuse("AUT046", $"{document.DisplayName} changes nothing in {document.AssetObjectName}.");
         var descriptor = new ArkiveModFileAsset(
             assetId, UnifiedPackageAssetKind.PhysicsAsset, document.DisplayName,
             new ArkiveModAssetTarget(
-                document.PackageAlias, PhysicalName(document.SourcePackagePath), "physicsasset",
+                document.PackageAlias, PhysicalName(document.SourcePackagePath),
+                document.Fit.Motion is null ? "physicsasset" : Physics.OutfitMotion.GroupClass,
                 document.AssetObjectName, document.AssetExportIndex, document.SourcePackageSha256.ToUpperInvariant(),
                 document.AssetExportSha256.ToUpperInvariant()),
             [])
@@ -477,7 +485,8 @@ public sealed class ArkiveModAuthoringService
         {
             var local = validated[index];
             progress?.Report(new ArkiveModSaveProgress(ArkiveModSaveStage.Collecting, index, validated.Length));
-            if (skippedMeshes is not null && ArkiveModEditCheck.Read(local) is { Passed: false } check)
+            if (skippedMeshes is not null && local.Entry is not SkeletalMeshEditWorkspaceEntry { Manifest.AnatomicalHelpers: true } &&
+                ArkiveModEditCheck.Read(local) is { Passed: false } check)
             {
                 skippedMeshes.Add($"{local.DisplayName}: {check.Problems.FirstOrDefault() ?? "failed the mesh check"}");
                 continue;

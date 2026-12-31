@@ -382,6 +382,18 @@ static int Run(string[] arguments)
                 ReadTextOption(arguments, "--color") ?? throw new ArgumentException("arkive-particle-tint requires --color R,G,B."),
                 ReadTextOption(arguments, "--name") ?? throw new ArgumentException("arkive-particle-tint requires --name TEXT."),
                 json),
+            "outfit-restore-motion" => RestoreOutfitMotion(target,
+                ReadTextOption(arguments, "--stock") ?? throw new ArgumentException("Specify --stock STOCK.glb."),
+                ReadTextOption(arguments, "--out") ?? throw new ArgumentException("Specify --out OUTPUT.glb."),
+                ReadTextOption(arguments, "--lower-reference")),
+            "arkive-outfit-motion" => ArkiveOutfitMotion(target,
+                ReadTextOption(arguments, "--package") ?? throw new ArgumentException("Specify --package FILE.upk."),
+                new BodyMotionSettings(ReadIntegerOption(arguments, "--chest") ?? 100, ReadIntegerOption(arguments, "--hips") ?? 100)
+                {
+                    ChestStiffness = ReadIntegerOption(arguments, "--chest-stiffness") ?? 100,
+                    HipsStiffness = ReadIntegerOption(arguments, "--hip-stiffness") ?? 100,
+                    HipsDamping = ReadIntegerOption(arguments, "--hip-damping") ?? 100,
+                }, json),
             "arkive-physics-mod" => ArkivePhysicsMod(
                 target,
                 ReadTextOption(arguments, "--package") ?? throw new ArgumentException("arkive-physics-mod requires --package FILE.upk."),
@@ -3372,6 +3384,61 @@ static int ArkiveParticleTint(string projectRoot, IReadOnlyList<string> packages
 /// Creates a mod (disabled) holding only a physics asset fitted to the pieces reshaped with --set, the same physics
 /// Simple upscale's Match physics saves. For testing the physics path on a scratch client without reshaping meshes.
 /// </summary>
+static int RestoreOutfitMotion(string replacement, string stock, string output, string? lowerReference)
+{
+    if (!output.EndsWith(".glb", StringComparison.OrdinalIgnoreCase)) throw new ArgumentException("Expected a GLB output.");
+    var result = OutfitMotionTransfer.RestoreMissing(File.ReadAllBytes(stock), File.ReadAllBytes(replacement),
+        true, true, lowerReference: lowerReference == null ? null : File.ReadAllBytes(lowerReference));
+    using var file = new FileStream(output, FileMode.CreateNew, FileAccess.Write);
+    file.Write(result.Glb);
+    Console.WriteLine($"Restored motion on {result.ChestVertices} chest and {result.HipVertices} hip vertices.");
+    return 0;
+}
+
+static int ArkiveOutfitMotion(string projectRoot, string package, BodyMotionSettings settings, bool json)
+{
+    if (!settings.Valid || !settings.Changed)
+        throw new ArgumentException("Choose at least one non-default response, stiffness or hip damping value (50–200%).");
+    var (chest, hips) = settings;
+    var env = CreateModEnvironment(projectRoot);
+    var file = Path.GetFullPath(package);
+    var clean = env.Apply.ResolveCleanPackageAsync(file).GetAwaiter().GetResult();
+    var provider = ChunkProtectionProviderFactory.CreateWesternGlobal();
+    using var source = File.OpenRead(clean);
+    var hash = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(source));
+    var alias = Arkive.Core.Discovery.LostArkPackageName.GetDisplayName(file);
+    var edits = new List<PhysicsAssetEditEntry>();
+    var captured = new List<ArkiveModCapturedAsset>();
+    try
+    {
+        foreach (var group in new[] { OutfitMotionResolver.Chest, OutfitMotionResolver.Hips })
+        {
+            var binding = new OutfitMotionBinding(0, alias, group, group == OutfitMotionResolver.Chest, []);
+            if (!binding.Changed(settings)) continue;
+            var motion = binding.Recipe(settings);
+            var report = motion.Inspect(clean, hash, group, provider);
+            var edit = env.Context.Edits.PhysicsEdits.CreateAsync(report, alias, group,
+                new BodyPhysicsFit([]) { Motion = motion }).GetAwaiter().GetResult();
+            edits.Add(edit);
+            var local = new ArkiveModLocalEdit(UnifiedPackageAssetKind.PhysicsAsset, edit.Document.EditId,
+                edit.DocumentPath, group, clean, group, false, edit);
+            captured.Add(ArkiveModAuthoringService.CaptureAsync(local).GetAwaiter().GetResult());
+        }
+        var mod = env.Authoring.CreateModAsync(new ArkiveModMetadata(
+            $"Wavewear motion - Chest {chest} - Hips {hips}", "0.1.0", "Arkive",
+            "Experimental shared 237 spring settings across compatible outfits and classes, not just Karami. " +
+            $"Response changes travel and stiffness. Stiffness: breast {settings.ChestStiffness}%, hips {settings.HipsStiffness}%. Hip damping {settings.HipsDamping}%."),
+            captured, ArkiveModOrigin.Created, enabled: false).GetAwaiter().GetResult();
+        if (json) WriteJson(new { mod.ModId, mod.FileName, chest, hips });
+        else Console.WriteLine($"Created {mod.FileName} (disabled).");
+        return 0;
+    }
+    finally
+    {
+        foreach (var edit in edits) env.Context.Edits.PhysicsEdits.DeleteAsync(edit).GetAwaiter().GetResult();
+    }
+}
+
 static int ArkivePhysicsMod(string projectRoot, string package, string objectName, IReadOnlyList<string> glbs,
     IReadOnlyList<string> settings, string name, bool json)
 {

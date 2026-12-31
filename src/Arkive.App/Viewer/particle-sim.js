@@ -173,6 +173,13 @@ export function ueRotator(values, perTurn = 360) {
     .multiply(new THREE.Quaternion().setFromAxisAngle(AXIS_X, -roll));
 }
 
+// An attached effect adds the action's rotator to the socket's relative
+// rotator in the bone frame. In particular, a 90-degree socket roll must
+// not redirect a yaw correction into the already-rolled particle frame.
+export function attachedTurn(socket, turn) {
+  return ueRotator(socket.map((value, index) => value * (360 / 65536) + (turn[index] ?? 0)));
+}
+
 // The values a skill passes to an effect it starts, by name. As in the game they reach only the effect settings that
 // read a parameter of that name (a particle parameter distribution); nothing else is scaled. 0 is a value like any
 // other (a Scale of 0 switches an emitter's particles off).
@@ -186,7 +193,8 @@ export function effectParameters(parameters) {
 // viewer's X, Y and Z axes (see ueRotator for the signs).
 const meshTurns = (v) => new THREE.Vector3(-v[0], -v[2], v[1]).multiplyScalar(Math.PI * 2);
 
-// The native frame packs shared geometry once; per-emitter clones would consume the budget repeatedly.
+// WebGL bakes the type-data turn into each distinct orientation. A native
+// frame instead sends the original mesh once and the turn with each draw.
 const meshRotations = new WeakMap();
 function rotatedMesh(source, { pitch = 0, yaw = 0, roll = 0 }) {
   if (!pitch && !yaw && !roll) return source;
@@ -197,6 +205,27 @@ function rotatedMesh(source, { pitch = 0, yaw = 0, roll = 0 }) {
     rotations.set(key, source.clone().applyQuaternion(ueRotator([pitch, yaw, roll])));
   }
   return rotations.get(key);
+}
+
+// glTF primitives can reference different ranges of the same large attribute
+// buffers. Merging four whole copies for a material override quadruples the
+// vertex count. Retain each primitive's range, including seams and all UVs.
+export function particleSection(source) {
+  const indices = source.index?.array;
+  const count = source.attributes.position?.count;
+  if (!indices?.length || !count || Object.keys(source.morphAttributes).length ||
+      Object.values(source.attributes).some(a => a.isInterleavedBufferAttribute || a.count !== count))
+    return source.clone();
+  let first = count, last = -1;
+  for (const i of indices) { first = Math.min(first, i); last = Math.max(last, i); }
+  if (first < 0 || last >= count || (first === 0 && last === count - 1)) return source.clone();
+  const section = new THREE.BufferGeometry();
+  for (const [key, a] of Object.entries(source.attributes)) {
+    const values = a.array.slice(first * a.itemSize, (last + 1) * a.itemSize);
+    section.setAttribute(key, new THREE.BufferAttribute(values, a.itemSize, a.normalized));
+  }
+  section.setIndex(new THREE.BufferAttribute(indices.map(i => i - first), 1));
+  return section;
 }
 
 const NO_PARAMETERS = {};
@@ -220,11 +249,26 @@ export class EffectAssets {
     this.gltfLoader = new GLTFLoader().setCrossOrigin('anonymous');
   }
 
+  // A complete skill has its own material and mesh names. Preserve URL-based
+  // caches, but never resolve the next skill against the previous bindings.
+  replace(batch) {
+    this.textures = {};
+    this.meshes = {};
+    this.prelude = '';
+    this.add(batch);
+  }
+
   add({ textures, meshes, prelude }) {
     Object.assign(this.textures, textures ?? {});
     Object.assign(this.meshes, meshes ?? {});
     if (prelude) this.prelude = prelude;
     this.listeners.forEach((listener) => listener());
+  }
+
+  key(items, name, alias) {
+    if (!name || !alias) return name;
+    const qualified = (name + '@' + alias).toLowerCase();
+    return Object.hasOwn(items, qualified) ? qualified : name;
   }
 
   // The approximation's texture: sRGB colour, flipped as three.js flips images.
@@ -276,9 +320,9 @@ export class EffectAssets {
         gltf.scene.updateMatrixWorld(true);
         gltf.scene.traverse((node) => {
           if (!node.isMesh) return;
-          const geometry = node.geometry.clone();
+          const geometry = particleSection(node.geometry);
           geometry.applyMatrix4(node.matrixWorld);
-          // UModel's glTF is in metres; particles size meshes in Unreal units (centimetres).
+          // glTF positions are in metres; particles size meshes in Unreal units (centimetres).
           geometry.scale(100, 100, 100);
           geometries.push(geometry);
         });
@@ -353,10 +397,16 @@ const SPRITE_VERTEX = `
     vec4 center = modelViewMatrix * vec4(center3, 1.0);
     float unit = length(modelMatrix[0].xyz);
     center.xyz -= center.xyz * (iSize.w * unit / max(length(center.xyz), 1e-6));
+    // Some strips lock their plane but use the projected velocity for the long axis.
+    // The pivot shifts along that same axis. Retain the spin for a stationary particle.
+    if (alignMode > 3.5) {
+      vec2 motion = vec2(dot(iVel, lockU), dot(iVel, lockV));
+      if (dot(motion, motion) > 1e-12) rotation = -atan(motion.x, motion.y);
+    }
     float s0 = sin(rotation), c0 = cos(rotation);
     vec2 scaled = corner * abs(iSize.xy);
     vec2 turned = vec2(c0 * scaled.x - s0 * scaled.y, s0 * scaled.x + c0 * scaled.y);
-    if (alignMode > 2.5) {
+    if (alignMode > 2.5 && alignMode < 3.5) {
       // Turns about a locked axis (lockU) to face the camera as far as it can.
       vec3 axis = normalize((modelViewMatrix * vec4(lockU, 0.0)).xyz);
       vec3 side = cross(axis, normalize(-center.xyz));
@@ -552,7 +602,57 @@ const scratch = { color: [0, 0, 0], scale: [0, 0, 0], size: [0, 0, 0], m: [0, 0,
 scratch.delta = new THREE.Vector3();
 scratch.transform = new THREE.Matrix3();
 scratch.view = new THREE.Matrix4();
-const euler = new THREE.Euler(), quat = new THREE.Quaternion();
+const euler = new THREE.Euler(), quat = new THREE.Quaternion(), heading = new THREE.Quaternion();
+
+// Cascade's mesh type data is independent of the sprite billboard plane.
+// A mesh can face the eye, or keep its X axis on an axis or velocity and
+// turn a different axis towards the eye. UE Y is viewer Z, UE Z is viewer Y.
+function meshAlignment(type, alignment) {
+  if (!type) return null;
+  const axis = { epal_x: AXIS_X, epal_y: AXIS_Z, epal_z: AXIS_Y,
+    epal_negative_x: AXIS_X, epal_negative_y: AXIS_Z, epal_negative_z: AXIS_Y }[type.axislockoption];
+  const lock = axis && type.axislockoption.includes('negative') ? axis.clone().negate() : axis;
+  if (type.bcamerafacing) {
+    const key = type.camerafacingoption ?? 'xaxisfacing_noup';
+    return { lock: key.startsWith('lockedaxis_') ? lock ?? AXIS_X : null,
+      travel: key.startsWith('velocityaligned_'), free: key === 'xaxisfacing_noup',
+      side: /y(axisfacing|up)$/.test(key), negative: key.includes('negative'),
+      spin: type.bapplyparticlerotationasspin };
+  }
+  if (lock) return { lock, free: true };
+  if (alignment !== 'psa_typespecific') return null;
+  return { tangent: type.meshalignment === 'psma_meshfacecamerawithspin',
+    upright: type.meshalignment === 'psma_meshfacecamerawithlockedaxis' };
+}
+
+const meshEye = new THREE.Vector3(), toEye = new THREE.Vector3(), basis = new THREE.Matrix4();
+const forward = new THREE.Vector3(), up = new THREE.Vector3(), side = new THREE.Vector3();
+function faceMesh(rule, positions, index, particle) {
+  toEye.fromArray(positions, index).subVectors(meshEye, toEye);
+  if (toEye.lengthSq() < 1e-16) toEye.copy(AXIS_X);
+  toEye.normalize();
+  forward.copy(rule.lock ?? (rule.travel ? particle.vel : toEye));
+  if (rule.upright) forward.y = 0;
+  if (forward.lengthSq() < 1e-16) forward.copy(AXIS_X);
+  forward.normalize();
+  if (rule.free) {
+    if (forward.x < -.999999) heading.set(0, 1, 0, 0);
+    else heading.setFromUnitVectors(AXIS_X, forward);
+  } else {
+    up.copy(rule.lock || rule.travel ? toEye : AXIS_Y);
+    if (Math.abs(up.dot(forward)) > .999999) up.copy(Math.abs(forward.y) < .99 ? AXIS_Y : AXIS_Z);
+    if (rule.negative) up.negate();
+    side.crossVectors(forward, up).normalize();
+    up.crossVectors(side, forward);
+    heading.setFromRotationMatrix(rule.side ? basis.makeBasis(forward, side.negate(), up) :
+      basis.makeBasis(forward, up, side));
+  }
+  quat.premultiply(heading);
+  if (particle.rot) {
+    const axis = rule.tangent ? side : rule.free || rule.spin || rule.upright ? forward : toEye;
+    quat.premultiply(heading.setFromAxisAngle(axis, particle.rot));
+  }
+}
 
 function directed(v, positive, negative) {
   if (positive === false) return negative === false ? 0 : -Math.abs(v);
@@ -611,9 +711,11 @@ class Emitter {
       ? new THREE.Vector2(0.5 - value(required, 'offsetcenterx', 0.5), value(required, 'offsetcentery', 0.5) - 0.5)
       : new THREE.Vector2();
     const alignment = value(required, 'screenalignment', 'psa_square');
-    this.materialName = model.material;
+    this.velocityMesh = alignment === 'psa_velocity';
+    this.materialKey = this.materialName = model.material;
     this.meshName = model.mesh;
     this.isMesh = !!model.mesh;
+    this.meshFacing = this.isMesh && meshAlignment(this.module('typedatamesh')?.values, alignment);
     this.ribbon = !this.isMesh && this.module('typedataribbon')?.values;
     if (this.ribbon && !this.localSpace && effect.parent &&
         (this.ribbon.bclipsourcesegement ?? this.ribbon.bclipsourcesegment) === false)
@@ -656,6 +758,15 @@ class Emitter {
     const colorModule = model.modules.find((module) => /^particlemodulecolor(_seeded)?$/.test(module.class));
     this.initialColor = colorModule ? [0, 0, 0] : WHITE;
     this.allowFlip = value(required, 'ballowimageflipping', false);
+    // Some velocity strips store a negative length and a pivot near the
+    // opposite end. The size is made positive at spawn when image flipping
+    // is disabled. Mirror the pivot as well, without changing the UVs.
+    if (alignment === 'psa_velocity' && this.offsetCenter && !this.allowFlip) {
+      const size = model.modules.find(m => m.class === 'particlemodulesize' || m.class === 'particlemodulesize_seeded')
+        ?.values?.startsize;
+      if (size?.chunkSize === 3 && size.dimensions === 3 && size.values?.length === 8 &&
+          size.values[3] < 0 && size.values[3] === size.values[6]) this.pivotOffset.y *= -1;
+    }
     const overLifeModule = model.modules.find((module) => module.class === 'particlemodulecoloroverlife');
     this.clampStartAlpha = colorModule?.values?.bclampalpha !== false;
     this.clampLifeAlpha = overLifeModule?.values?.bclampalpha !== false;
@@ -665,8 +776,26 @@ class Emitter {
       epal_negative_x: [[0, 0, -1], [0, 1, 0]], epal_negative_y: [[-1, 0, 0], [0, 1, 0]], epal_negative_z: [[1, 0, 0], [0, 0, -1]],
     };
     const AXES = { epal_rotate_x: [1, 0, 0], epal_rotate_y: [0, 0, 1], epal_rotate_z: [0, 1, 0] };
-    if (PLANES[lock] && !this.isDecal) { [this.lockU, this.lockV] = PLANES[lock]; this.alignMode = 2; }
+    if (PLANES[lock] && !this.isDecal) {
+      [this.lockU, this.lockV] = PLANES[lock];
+      this.alignMode = alignment === 'psa_velocity' ? 4 : 2;
+      // The paired beam cards have an upright and a ground layer. When an
+      // end-pivoted upright card travels exactly along its own face normal,
+      // projecting its velocity gives zero and the authored spin sends it
+      // sideways. Keep it upright and span the travel axis (as in RPTM 06).
+      if (this.alignMode === 4 && this.localSpace && this.lockV[1] === 1 && Math.abs(this.pivotOffset.y) === .5) {
+        const velocity = model.modules.find(m => m.class === 'particlemodulevelocity' || m.class === 'particlemodulevelocity_seeded')
+          ?.values?.startvelocity;
+        const a = velocity?.values;
+        if (velocity?.dimensions === 3 && velocity.chunkSize === 3 && a?.length === 8 &&
+            a[2] === a[5] && a[3] === a[6] && a[4] === 0 && a[7] === 0) {
+          if (this.lockU[2] && a[2] && !a[3]) this.lockU = [this.lockU[2], 0, 0];
+          else if (this.lockU[0] && a[3] && !a[2]) this.lockU = [0, 0, this.lockU[0]];
+        }
+      }
+    }
     else if (AXES[lock]) { this.lockU = AXES[lock]; this.alignMode = 3; }
+    this.planar = this.alignMode === 2 || this.alignMode === 4;
     this.cameraOffsets = model.modules.filter(m => m.class.includes('cameraoffset') && m.values.cameraoffset);
     this.onGround = this.module('locationonground');
     this.collision = this.module('particlemodulecollision')?.values;
@@ -691,7 +820,7 @@ class Emitter {
     }
     if (this.collision || this.killHeight) this.plane = new THREE.Plane();
     // Glows locked flat on the ground sit a little above the preview's floor, as decals do.
-    if (this.onGround && this.alignMode === 2) this.lift = Math.max(this.lift, 1);
+    if (this.onGround && this.planar) this.lift = Math.max(this.lift, 1);
     this.squareSprites = !this.isDecal && (alignment === 'psa_square' || alignment === 'psa_typespecific');
     this.cylinder = this.module('locationprimitivecylinder') ?? this.module('circlesurface');
     const info = this.cylinder?.values.randomseedinfo;
@@ -832,10 +961,11 @@ class Emitter {
         ? [this.primitiveRandom(), this.primitiveRandom(), this.primitiveRandom()] : rnd());
       location[0] += offset[0]; location[1] += offset[1]; location[2] += offset[2];
     }
-    let rotation = 0;
+    let rotation = 0, spriteTurns = 0;
     for (const { table } of this.lists.startrotation) {
       const turn = this.value(table, time, rnd());
       if (Array.isArray(turn)) rotation = Array.isArray(rotation) ? rotation.map((v, i) => v + turn[i]) : turn;
+      else if (this.meshFacing) spriteTurns += turn;
       else if (!Array.isArray(rotation)) rotation += turn;
     }
     const spin = t.startrotationrate ? this.value(t.startrotationrate, time, rnd()) : 0;
@@ -846,7 +976,7 @@ class Emitter {
       vel: this.lists.startvelocity.length ? toThree(this.value(this.lists.startvelocity[0].table, time, rnd())) : new THREE.Vector3(),
       color: t.startcolor ? this.value(t.startcolor, time, rnd()) : this.initialColor,
       alpha: t.startalpha ? this.startAlpha(this.value(t.startalpha, time, rnd())) : 1,
-      rot: Array.isArray(rotation) ? 0 : rotation * Math.PI * 2,
+      rot: (this.meshFacing ? spriteTurns : Array.isArray(rotation) ? 0 : rotation) * Math.PI * 2,
       rotRate: Array.isArray(spin) ? 0 : spin * Math.PI * 2,
       meshRot: Array.isArray(rotation) ? meshTurns(rotation) : new THREE.Vector3(0, rotation * Math.PI * 2, 0),
       meshRotRate: Array.isArray(spin) ? meshTurns(spin) : new THREE.Vector3(),
@@ -1345,12 +1475,15 @@ class Emitter {
     if (!this.visible) return 'Hidden';
     if (this.isMesh && !this.drawMesh) return 'Mesh unavailable';
     if (!this.shaderId) return 'Approximation';
-    return this.effect.assets.textures[this.materialName].shader.exactVariant ? 'Game shader' : 'Nearest shader';
+    return this.effect.assets.textures[this.materialKey].shader.exactVariant ? 'Game shader' : 'Nearest shader';
   }
 
   orderForView(camera) {
-    if (!this.geometry.instanceCount) return;
+    if (this.nativePlan || (!this.geometry.instanceCount && !this.distortionCount)) return;
     const transform = scratch.view.multiplyMatrices(camera.matrixWorldInverse, this.object.matrixWorld);
+    const face = this.drawMesh && this.meshFacing && transform.determinant() !== 0;
+    if (face) meshEye.setFromMatrixPosition(basis.copy(transform).invert());
+    if (!this.viewSorted) return this.write(true, this.particles, face);
     const depth = this.sortMode === 'psortmode_viewprojdepth';
     const list = this.viewOrder ??= [];
     list.length = this.particles.length;
@@ -1360,10 +1493,10 @@ class Emitter {
       p.distance = depth ? -pos.z : pos.lengthSq();
     }
     list.sort((a, b) => b.distance - a.distance);
-    this.write(true, list);
+    this.write(true, list, face);
   }
 
-  write(show = true, ordered = this.particles) {
+  write(show = true, ordered = this.particles, face = false) {
     this.nativeVisible = show && (this.visible || (this.isLight || !!this.distortion) && this.model.enabled) && this.nativeAlive;
     if (this.nativePlan) {
       this.geometry.instanceCount = this.lightCount = this.distortionCount = 0;
@@ -1430,6 +1563,11 @@ class Emitter {
         // Unreal sizes are X, Y, Z with Z up.
         this.scales[i3] = size[0]; this.scales[i3 + 1] = size[2]; this.scales[i3 + 2] = size[1];
         quat.setFromEuler(euler.set(p.meshRot.x, p.meshRot.y, p.meshRot.z, 'YZX'));
+        if (face) faceMesh(this.meshFacing, positions, i4, p);
+        else if (this.velocityMesh && p.vel.lengthSq() > 1e-16) {
+          const { x, y, z } = p.vel;
+          quat.premultiply(heading.setFromEuler(euler.set(0, -Math.atan2(z, x), Math.atan2(y, Math.hypot(x, z)), 'YZX')));
+        }
         this.quats[i4] = quat.x; this.quats[i4 + 1] = quat.y; this.quats[i4 + 2] = quat.z; this.quats[i4 + 3] = quat.w;
       } else {
         positions[i4 + 3] = p.rot;
@@ -1550,7 +1688,10 @@ class Emitter {
     geometry.boundingSphere = new THREE.Sphere(new THREE.Vector3(), Infinity);
     // A mesh emitter's type data turns its mesh (pitch, yaw, roll in degrees) before particles place it.
     const turn = this.module('typedatamesh')?.values;
+    this.meshSource = meshGeometry;
     if (meshGeometry && turn) meshGeometry = rotatedMesh(meshGeometry, turn);
+    this.meshTurn = meshGeometry !== this.meshSource
+      ? ueRotator([turn.pitch ?? 0, turn.yaw ?? 0, turn.roll ?? 0]).toArray() : null;
     this.meshGeometry = meshGeometry;
     const base = meshGeometry ?? (this.ribbon ? ribbonStrip : QUAD);
     geometry.index = base.index;
@@ -1571,7 +1712,8 @@ class Emitter {
     this.material = this.createMaterial();
     this.object = new THREE.Mesh(geometry, this.material);
     this.object.frustumCulled = false;
-    if (this.viewSorted && !this.isTrail) this.object.userData.prepareParticles = camera => this.orderForView(camera);
+    if ((this.viewSorted || (this.drawMesh && this.meshFacing)) && !this.isTrail)
+      this.object.userData.prepareParticles = camera => this.orderForView(camera);
     this.object.layers.set(EFFECTS_LAYER);
     (this.localSpace || !this.effect.parent ? this.effect.group : this.effect.worldGroup).add(this.object);
     this.applyAssets();
@@ -1581,7 +1723,7 @@ class Emitter {
   // local factory, beams and trails with theirs, and sprites with the one for their flipbook and dynamic parameters.
   pickShader(distortion = false, screen = false) {
     const assets = this.effect.assets;
-    const set = assets?.textures[this.materialName ?? '']?.shader;
+    const set = assets?.textures[this.materialKey ?? '']?.shader;
     const factories = distortion ? set?.distortionFactories : set?.factories;
     if (!factories || this.isLight || (!distortion && !screen && this.isDistortion)) return null;
     let names;
@@ -1592,13 +1734,17 @@ class Emitter {
       const dynamic = this.hasDynamic ? 'dynamicparameter' : '';
       const subUv = this.interpolation !== 'psuvim_none' ? 'subuv' : '';
       names = this.isTrail ? [`fparticlebeamtrail${dynamic}vertexfactory`, 'fparticlebeamtrailvertexfactory'] : [];
-      if (this.offsetCenter) names.push(`fparticle${subUv}offsetcenter${dynamic}vertexfactory`,
-        `fparticle${subUv}offsetcentervertexfactory`, `fparticleoffsetcenter${dynamic}vertexfactory`, 'fparticleoffsetcentervertexfactory');
+      if (this.offsetCenter) {
+        // Some shaders declare a dynamic input even when the emitter only
+        // uses defaults. A plain dynamic factory loses the off-centre pivot.
+        names.push(`fparticle${subUv}offsetcenter${dynamic}vertexfactory`, `fparticle${subUv}offsetcentervertexfactory`,
+          `fparticle${subUv}offsetcenterdynamicparametervertexfactory`, `fparticleoffsetcenter${dynamic}vertexfactory`,
+          'fparticleoffsetcentervertexfactory', 'fparticleoffsetcenterdynamicparametervertexfactory');
+      }
       names.push(`fparticle${subUv}${dynamic}vertexfactory`, `fparticle${subUv}offsetcenter${dynamic}vertexfactory`);
       // A material can require a dynamic input even when the emitter supplies only its
       // defaults. Keep both flipbook UVs and the frame blend before trying a plain sprite.
       if (subUv && !dynamic) {
-        if (this.offsetCenter) names.push('fparticlesubuvoffsetcenterdynamicparametervertexfactory');
         names.push('fparticlesubuvdynamicparametervertexfactory', 'fparticlesubuvoffsetcenterdynamicparametervertexfactory');
       }
       names.push(`fparticle${dynamic}vertexfactory`, `fparticleoffsetcenter${dynamic}vertexfactory`, 'fparticlevertexfactory',
@@ -1629,7 +1775,7 @@ class Emitter {
     const vertexShader = this.drawMesh ? MESH_VERTEX : this.ribbon ? ribbonVertex(COMMON_VARYINGS) : SPRITE_VERTEX;
     if (picked) {
       const assets = this.effect.assets;
-      const blend = BLEND[(picked.set.blendMode ?? '').toLowerCase()] ?? (assets.textures[this.materialName]?.blend === 'additive' ? 'additive' : 'translucent');
+      const blend = BLEND[(picked.set.blendMode ?? '').toLowerCase()] ?? (assets.textures[this.materialKey]?.blend === 'additive' ? 'additive' : 'translucent');
       const uniforms = { ...shared, flipUv: { value: 0 } };
       for (const [name, values] of Object.entries(picked.shader.constantBuffers)) {
         const vectors = [];
@@ -1657,7 +1803,7 @@ class Emitter {
       const sceneColour = Object.values(picked.shader.samplers).includes('scene:colour');
       if (sceneColour && !this.drawMesh && !this.ribbon && !decal) defines.ARK_COPY_SPRITE = 1;
       if (sceneTexture && uniforms.ark_cb1?.value.length === 4) {
-        if (!this.drawMesh && !this.ribbon && !decal && this.alignMode === 2) defines.ARK_WORLD_POSITION = 1;
+        if (!this.drawMesh && !this.ribbon && !decal && this.planar) defines.ARK_WORLD_POSITION = 1;
         else uniforms.ark_cb1.value.forEach((row, i) => row.set(0, 0, 0, 0).setComponent(i, 1));
       }
       const attributes = this.geometry.attributes;
@@ -1691,33 +1837,43 @@ class Emitter {
   applyAssets() {
     const assets = this.effect.assets;
     if (!assets) return;
+    this.materialKey = assets.key(assets.textures, this.materialName, this.model.materialPackage);
+    const meshKey = assets.key(assets.meshes, this.meshName, this.model.meshPackage);
     // Requested once: a mesh already loaded calls back at once, and its renderer applies the assets again.
-    if (this.isMesh && !this.meshRequested && assets.meshes[this.meshName ?? '']) {
+    if (this.isMesh && !this.meshRequested && assets.meshes[meshKey ?? '']) {
       this.meshRequested = true;
       this.meshPending = true;
       const override = this.module('typedatamesh')?.values.boverridematerial && !this.module('meshmaterial');
-      assets.mesh(this.meshName, (geometry, sections) => {
+      assets.mesh(meshKey, (geometry, sections) => {
         this.meshPending = false;
         if (!geometry || this.drawMesh || this.disposed) return;
         this.buildRenderer(geometry);
         if (!sections || !this.model.meshMaterials?.length || override) return;
         this.parts = [];
         for (let i = 1; i < Math.min(sections.length, 64); i++) {
-          const slot = this.model.meshMaterials[i];
-          const material = slot?.name ?? this.model.meshFallback?.name;
-          if (!material) continue;
-          const model = { ...this.model, material };
+          const slot = this.model.meshMaterials[i] ?? this.model.meshFallback;
+          if (!slot?.name) continue;
+          const model = { ...this.model, material: slot.name, materialPackage: slot.package };
           this.parts.push(new Emitter(model, this.effect, sections[i]));
         }
         this.effect.drawList = null;
       }, override);
     }
-    const found = assets.textures[this.materialName ?? ''];
+    const found = assets.textures[this.materialKey ?? ''];
     if (!found) return;
     const master = found.shader?.materialMap ?? '';
     const post = this.screenEffect || POST_MATERIAL.test(this.materialName) || POST_MATERIAL.test(master);
     if (post || /distort/i.test(master)) this.isDistortion = true;
-    const offset = this.isDistortion && this.pickShader(true);
+    // Some heat shimmers have no distortion tag. Their additive pass writes
+    // an unmasked quad while only the offset program reads the noise texture.
+    // Test the actual programs for this vertex factory. Both can have texture
+    // bindings in the metadata even when the base program never samples them.
+    const unmasked = !this.isDistortion && found.shader?.blendMode?.toLowerCase() === 'blend_additive' &&
+      found.shader.distortionFactories && this.pickShader();
+    const offset = (this.isDistortion || unmasked) && this.pickShader(true);
+    if (unmasked && offset?.factory === unmasked.factory && offset.shader.zeroOffset === false &&
+        unmasked.shader.function && !/\bark_gt\d+\b/.test(unmasked.shader.function) &&
+        /\bark_gt\d+\b/.test(offset.shader.function)) this.isDistortion = true;
     if (post && !offset && Object.values(this.pickShader(false, true)?.shader.samplers ?? {}).includes('scene:colour')) {
       this.isDistortion = false;
       this.visible = this.model.enabled;
@@ -1763,7 +1919,7 @@ class Emitter {
     uniforms.coverage.value = found.blend === 'additive' ? 0 : 1;
     // Mesh particles draw a texture only once their mesh (and so its UVs) is loaded.
     if (this.isMesh && !this.drawMesh) return;
-    assets.texture(this.materialName, (texture) => {
+    assets.texture(this.materialKey, (texture) => {
       if (this.shaderId || !this.material.uniforms.map) return;
       this.material.uniforms.map.value = texture;
       this.material.uniforms.hasMap.value = 1;

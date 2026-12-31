@@ -2,8 +2,9 @@
 // describes it. Each stage plays its animation; each effect the skill starts appears at its time, follows its socket
 // (or bone) and takes the colour, size and other values the skill hands it.
 import * as THREE from 'three';
+import { stepTime } from './playback-tools.js';
 import { groundFan, projectileFrame, sampleProjectile, tracePath } from './boss-projectiles.js';
-import { ParticleEffect, EffectAssets, ueRotator as rotator } from './particle-sim.js';
+import { ParticleEffect, EffectAssets, attachedTurn, ueRotator as rotator } from './particle-sim.js';
 
 const escapeHtml = (text) => String(text ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
 
@@ -22,7 +23,7 @@ export function createSkillPreview(context) {
   const panel = $('tab-skills');
   const ui = { offer: null, loadingOffer: false, classFile: '', skill: 0, branch: 0, effectSet: DEFAULT_SET, progress: null, ground: true };
   const assets = new EffectAssets();
-  const player = { data: null, clips: new Map(), time: 0, playing: false, speed: 1, loop: true, effects: [], fired: new Set(), last: 0, stages: [], weapons: [], bodyParts: [],
+  const player = { data: null, clips: new Map(), time: 0, playing: false, paused: false, speed: 1, loop: true, effects: [], fired: new Set(), last: 0, stages: [], weapons: [], bodyParts: [],
     warm: null, frames: 0, sets: [], ground: null, revision: 0 };
   let settled;
   assets.onGeometry = () => { player.revision++; requestRender(); };
@@ -33,6 +34,7 @@ export function createSkillPreview(context) {
   function plays(notify) {
     if (player.data?.fullAction && !$('actionVfx').checked) return false;
     if (notify.post && !external.post) return false;
+    if (!external.substitutions && player.data?.substitutions?.[notify.system]) return false;
     return !isOptional(notify.group) || notify.group.toLowerCase() === ui.effectSet;
   }
   // Another page (Boss Attacks, which shows the viewer in a frame) can drive the skill instead of the viewer's own
@@ -42,6 +44,15 @@ export function createSkillPreview(context) {
     on: document.documentElement.classList.contains('embedded'),
     time: 0,
     solo: null,
+    substitutions: true,
+    setSubstitutions(enabled) {
+      if (external.substitutions === enabled) return;
+      external.substitutions = enabled;
+      if (player.data?.substitutions?.[external.solo?.system]) external.solo = null;
+      settled = null;
+      if (player.playing) restart();
+      requestRender();
+    },
     setPost(enabled) {
       if (!!external.post === enabled) return;
       external.post = enabled;
@@ -127,6 +138,7 @@ export function createSkillPreview(context) {
         `<option value="${index}"${index === ui.branch ? ' selected' : ''}>${index + 1}. ${escapeHtml(name)}</option>`).join('')}</select></label>` : ''}
       <div class="skill-row">
         <button id="skillPlay">${player.playing ? 'Stop' : 'Play skill'}</button>
+        ${player.playing && !external.on ? `<button id="skillPause" title="When paused, step one frame with ← / →">${player.paused ? 'Play' : 'Pause'}</button>` : ''}
         <label class="field">Speed <select id="skillSpeed">${[0.1, 0.25, 0.5, 1].map((v) =>
           `<option value="${v}"${v === player.speed ? ' selected' : ''}>${v}×</option>`).join('')}</select></label>
         <label class="field"><input type="checkbox" id="skillLoop"${player.loop ? ' checked' : ''}> Loop</label>
@@ -152,8 +164,15 @@ export function createSkillPreview(context) {
     $('skillGround')?.addEventListener('change', (e) => { ui.ground = e.target.checked; updateGround(player.time); requestRender(); });
     $('skillSpeed').addEventListener('change', (e) => { player.speed = Number(e.target.value); });
     $('skillLoop').addEventListener('change', (e) => { player.loop = e.target.checked; });
-    $('skillSet')?.addEventListener('change', (e) => { ui.effectSet = e.target.value; restart(); renderTimeline(); });
+    $('skillSet')?.addEventListener('change', (e) => {
+      ui.effectSet = e.target.value;
+      const time = player.time;
+      restart();
+      if (player.playing && player.paused) seek(time);
+      renderTimeline();
+    });
     $('skillPlay').addEventListener('click', () => { if (player.playing) stop(); else play(); });
+    $('skillPause')?.addEventListener('click', togglePause);
     $('skillAddOne').addEventListener('click', () => post({ type: 'addSkillEffects', classFile: ui.classFile, skill: ui.skill }));
     $('skillAddAll').addEventListener('click', () => post({ type: 'addSkillEffects', classFile: ui.classFile, skill: null }));
     $('skillRecolour').addEventListener('click', () => post({ type: 'recolourModel', classFile: ui.classFile }));
@@ -188,7 +207,7 @@ export function createSkillPreview(context) {
     if (!element || !player.data) return;
     element.innerHTML = player.stages.map((stage, index) => `<div><b>${index + 1}. ${escapeHtml(stage.anim ?? 'no animation')}</b>
       ${stage.duration.toFixed(2)} s</div>` + stage.notifies.filter(plays).map((notify) =>
-      `<div>&nbsp;&nbsp;${notify.start.toFixed(2)} s · ${escapeHtml(notify.system.split('.').pop())}${notify.socket ? ` @ ${escapeHtml(notify.socket)}` : ''}</div>`).join('')).join('');
+      `<div>&nbsp;&nbsp;${notify.start.toFixed(2)} s · ${escapeHtml(notify.system.split('.').pop())}${player.data.substitutions?.[notify.system] ? ` (substitute · ${escapeHtml(player.data.substitutions[notify.system].asset)})` : ''}${notify.socket ? ` @ ${escapeHtml(notify.socket)}` : ''}</div>`).join('')).join('');
   }
 
   // ---- Playback ----
@@ -331,18 +350,22 @@ export function createSkillPreview(context) {
         object.quaternion.copy(rotator(holder.socket.rotation, 65536));
       }
     }
-    if (holder && notify.actorAligned && notify.attach) {
-      // Keep the beam on the moving socket, but do not inherit wrist pitch, roll or yaw.
-      // Its offset and any authored rotation are in the caster's frame.
+    if (holder && notify.actorAligned) {
+      // Keep the socket position in the caster's frame. Free placements sample it
+      // once, while attached ones follow the bone without inheriting its turn.
       const socket = object.position.clone();
       const bone = parent;
       parent = root;
       object.quaternion.identity();
       object.position.set(0, 0, 0);
-      object.userData.followSocket = (offset) => {
-        bone.updateWorldMatrix(true, false);
-        root.worldToLocal(object.position.copy(socket).applyMatrix4(bone.matrixWorld)).add(offset);
-      };
+      if (notify.attach) {
+        object.userData.followSocket = (offset) => {
+          bone.updateWorldMatrix(true, false);
+          root.worldToLocal(object.position.copy(socket).applyMatrix4(bone.matrixWorld)).add(offset);
+        };
+      } else {
+        object.position.copy(root.worldToLocal(bone.localToWorld(socket)));
+      }
     }
     parent.add(object);
     parent.updateWorldMatrix(true, false);
@@ -360,9 +383,13 @@ export function createSkillPreview(context) {
       const frame = parent.getWorldQuaternion(new THREE.Quaternion()).invert().multiply(root.getWorldQuaternion(new THREE.Quaternion()));
       object.position.add(new THREE.Vector3(x, z, y).multiplyScalar(units).applyQuaternion(frame));
     }
-    // The effect's own turn (pitch, yaw, roll in degrees) within that frame: a giant sword laid along the small one
-    // it grows from, a slash tipped over. The offsets above are not turned by it.
-    if (notify.rotation?.some((value) => value)) object.quaternion.multiply(rotator(notify.rotation, 360));
+    // The turn does not rotate the positional offsets. A free effect, a
+    // bone without a socket or an actor-aligned track keeps its own frame.
+    if (notify.rotation?.some(value => value)) {
+      if (notify.attach && !notify.actorAligned && holder?.socket?.rotation) {
+        object.quaternion.copy(attachedTurn(holder.socket.rotation, notify.rotation));
+      } else object.quaternion.multiply(rotator(notify.rotation, 360));
+    }
     object.scale.set(units * effectScale[0], units * effectScale[2], units * effectScale[1]);
     if (object.userData.followSocket) {
       object.userData.actorOffset = object.position.clone();
@@ -415,7 +442,7 @@ export function createSkillPreview(context) {
       $('actionVfxGroup').hidden = !Object.keys(data.systems).length;
       external.setTime(0);
     }
-    assets.add({ textures: data.assets?.items, meshes: data.assets?.meshes, prelude: data.assets?.prelude });
+    assets.replace({ textures: data.assets?.items, meshes: data.assets?.meshes, prelude: data.assets?.prelude });
     prewarm(data);
     let at = 0;
     // Stages with neither an animation nor effects are the game waiting on the player (a held key, a follow-up press);
@@ -507,15 +534,51 @@ export function createSkillPreview(context) {
   function replay() {
     restart();
     player.playing = true;
+    player.paused = false;
     if (!player.data.fullAction) animation.begin();
     render();
+    if (!external.on && $('animationPlay')) $('animationPlay').textContent = 'Pause';
+  }
+
+  function togglePause() {
+    if (!player.playing || external.on) return;
+    // Keep playing=true: the skill still owns the skeleton and native scene.
+    player.paused = !player.paused;
+    player.last = 0;
+    for (const id of ['skillPause', 'animationPlay']) {
+      const button = $(id);
+      if (button) button.textContent = player.paused ? 'Play' : 'Pause';
+    }
   }
 
   // ---- Where the monster stands ----
   // An attack's animations move the monster by its root bone (a dash, a leap back). Each stage's clip starts again
   // from the origin, so the model is moved to where the stage before left it, turned the way it was left facing:
   // one flat move and turn per stage, worked out once the clips are loaded.
-  const clipTime = (stage, clip, local) => Math.min(Math.max(0, local) * (stage.rate || 1), Math.max(0, (clip.frames - 1.01) / clip.rate));
+  // Stage duration and notify timestamps arrive in playback seconds. Convert
+  // those seconds back to clip time just once, for the pose and root motion.
+  function repeats(stage, period) {
+    if (!stage.loop || !(period > 0)) return 0;
+    const count = Math.floor((stage.duration - .0001) / period);
+    return count > 0 && count <= 4096 ? count : 0;
+  }
+
+  // The shared animation sampler wraps at frames - 1. Stay just inside
+  // that boundary so repeated root movement loses less than one millionth of a key per cycle.
+  const lastSample = clip => Math.max(0, (clip.frames - 1 - 1e-7) / clip.rate);
+  const periodOf = (stage, clip) => (clip.frames - 1) / (clip.rate * (stage.rate || 1));
+  function clipTime(stage, clip, local) {
+    const t = Math.min(Math.max(0, local), stage.duration);
+    const period = periodOf(stage, clip);
+    const count = repeats(stage, period);
+    const offset = count ? Math.min(count, Math.floor(t / period)) * period : 0;
+    return Math.min((t - offset) * (stage.rate || 1), lastSample(clip));
+  }
+
+  function moveAt(move, local) {
+    if (!move?.cycles || local < move.period) return move;
+    return move.cycles[Math.min(move.cycles.length, Math.floor(local / move.period)) - 1];
+  }
   const rootOf = (clip) => clip?.bones?.find(Boolean)?.[0] ?? null;
 
   // The flat part of a transform: its move along the ground and its turn about the upright.
@@ -549,16 +612,28 @@ export function createSkillPreview(context) {
         continue;
       }
       // The root bone's place in the world with the model at the origin.
-      const rootAt = (local) => {
-        animation.posePart(clip, clipTime(stage, clip, local));
+      const rootAt = (sample) => {
+        animation.posePart(clip, sample);
         bone.updateWorldMatrix(true, false);
         return bone.matrixWorld.clone();
       };
       const begins = rootAt(0);
       origin ??= begins;
       if (leftAt) move = flat(leftAt.clone().multiply(begins.clone().invert()));
-      motion.push(move);
-      leftAt = flatMatrix(move).multiply(rootAt(stage.duration));
+      const period = periodOf(stage, clip);
+      const count = repeats(stage, period);
+      if (count) {
+        // Join the next opening key to the previous closing key in the
+        // ground plane. The vertical channel belongs to the clip itself.
+        const delta = rootAt(lastSample(clip)).multiply(begins.clone().invert());
+        const cycles = [];
+        motion.push({ ...move, cycles, period });
+        for (let i = 0; i < count; i++) {
+          move = flat(flatMatrix(move).multiply(delta));
+          cycles.push(move);
+        }
+      } else motion.push(move);
+      leftAt = flatMatrix(move).multiply(rootAt(clipTime(stage, clip, stage.duration)));
     }
     return { motion, origin };
   }
@@ -572,7 +647,7 @@ export function createSkillPreview(context) {
     const stage = player.stages[index];
     const clip = stage.anim ? player.clips.get(stage.anim) : null;
     const bone = rootOf(clip);
-    const move = player.motion?.[index];
+    const move = moveAt(player.motion?.[index], time - stage.begins);
     if (!clip || !bone || !move) return still;
     placeModel(null);
     animation.posePart(clip, clipTime(stage, clip, time - stage.begins));
@@ -750,6 +825,7 @@ export function createSkillPreview(context) {
   }
 
   function loopAgain() {
+    animation?.resetSprings?.();
     player.revision++;
     for (const item of player.effects) item.effect.deactivate();
     player.fired = new Set();
@@ -758,6 +834,7 @@ export function createSkillPreview(context) {
   }
 
   function restart() {
+    animation?.resetSprings?.();
     player.revision++;
     for (const { effect, anchor } of player.effects) { effect.dispose(); anchor.removeFromParent(); }
     player.effects = [];
@@ -769,6 +846,7 @@ export function createSkillPreview(context) {
   function stop() {
     if (!player.playing) return;
     player.playing = false;
+    player.paused = false;
     restart();
     updateGround(-10);
     placeModel(null);
@@ -822,7 +900,9 @@ export function createSkillPreview(context) {
     const stages = summon.stages.map((stage, index) => {
       const begins = end;
       end += stage.duration;
-      const world = base.clone().multiply(flatMatrix(motion[index])).scale(scale);
+      const placement = move => base.clone().multiply(flatMatrix(move)).scale(scale);
+      const move = motion[index];
+      const world = { matrix: placement(move), period: move.period, cycles: move.cycles?.map(m => ({ matrix: placement(m) })) };
       return { ...stage, clip: clips.get(stage.anim), begins, end, world };
     });
     const bones = bonesIn(root, true);
@@ -838,7 +918,8 @@ export function createSkillPreview(context) {
       animation.posePart(stage.clip, clipTime(stage, stage.clip, time - stage.begins));
       root.updateWorldMatrix(true, false);
       bone.updateWorldMatrix(false, false);
-      const now = flat(stage.world.clone().multiply(root.matrixWorld.clone().invert()).multiply(bone.matrixWorld));
+      const world = moveAt(stage.world, time - stage.begins).matrix;
+      const now = flat(world.clone().multiply(root.matrixWorld.clone().invert()).multiply(bone.matrixWorld));
       const began = flat(base.clone().multiply(origin));
       return { x: at.x + (now.position.x - began.position.x) * 100,
         y: at.y + (now.position.z - began.position.z) * 100, angle: at.angle - (now.yaw - began.yaw) * 180 / Math.PI };
@@ -856,7 +937,7 @@ export function createSkillPreview(context) {
       const local = stage ? time - stage.begins : 0;
       actor.root.visible = !!stage?.clip && !stage.hidden?.some(h => local >= h.start && local < h.end);
       // The native scene shares a model root, but a summon stays where the caster was when it appeared.
-      actor.root.matrix.copy(owner.matrixWorld).invert().multiply((stage ?? actor.stages.at(-1)).world);
+      actor.root.matrix.copy(owner.matrixWorld).invert().multiply(moveAt((stage ?? actor.stages.at(-1)).world, local).matrix);
       actor.root.matrixWorldNeedsUpdate = true;
       if (stage?.clip) animation.posePart(stage.clip, clipTime(stage, stage.clip, local));
     }
@@ -888,7 +969,7 @@ export function createSkillPreview(context) {
 
   function tick(now) {
     requestAnimationFrame(tick);
-    if (!player.playing || !player.data) return;
+    if (!player.playing || !player.data || player.paused) return;
     if (player.data.fullAction) {
       const time = animation.actionTime();
       if (time == null) {
@@ -909,7 +990,11 @@ export function createSkillPreview(context) {
     if (!Number.isFinite(t)) return;
     if (external.on && settled?.revision === player.revision && t === player.time &&
         settled.solo === external.solo && settled.flash === external.flash) return;
-    if (external.on && (t < player.time - 1e-6 || t > player.time + 0.5)) {
+    seek(t);
+  }
+
+  function seek(t) {
+    if (t < player.time - 1e-6 || t > player.time + 0.5) {
       restart();
       // Recreate the recent trail at its historical socket poses, without rendering intermediate frames.
       // A notify can finish emitting well before its final particles expire. Rewind to an
@@ -948,17 +1033,17 @@ export function createSkillPreview(context) {
       // After the last stage the character holds its final pose while the effects play out.
       const last = [...player.stages].reverse().find((stage) => stage.anim && player.clips.has(stage.anim));
       const clip = last ? player.clips.get(last.anim) : null;
-      if (clip) animation.pose(clip, Math.max(0, (clip.frames - 1.01) / clip.rate));
-      if (last) poseWeapons(last, Infinity);
-      placeModel(player.motion?.[player.stages.indexOf(last)]);
+      placeModel(moveAt(player.motion?.[player.stages.indexOf(last)], last?.duration));
+      if (clip) animation.pose(clip, clipTime(last, clip, last.duration), dt);
+      if (last) poseWeapons(last, last.duration);
     } else {
       const index = stageAt(t);
       const stage = player.stages[index];
       const local = t - stage.begins;
       const clip = stage.anim ? player.clips.get(stage.anim) : null;
-      if (clip) animation.pose(clip, clipTime(stage, clip, local));
+      placeModel(moveAt(player.motion?.[index], local));
+      if (clip) animation.pose(clip, clipTime(stage, clip, local), dt);
       poseWeapons(stage, local);
-      placeModel(player.motion?.[index]);
     }
     poseActors(t);
     // Effects due in this stage (and any stage skipped over in a long frame).
@@ -1022,7 +1107,7 @@ export function createSkillPreview(context) {
     });
     // Looping, the skill starts again just after its last stage, as a player recasting it would; effects still
     // playing carry on and fade out. Without looping it stops once its effects have played out.
-    if (external.on) { /* the other page loops and stops */ }
+    if (external.on || player.paused) { /* manually driven */ }
     else if (player.loop && t > player.length + 0.4) loopAgain();
     else if (!player.loop && t > player.length + 0.25) {
       // The skill is over: its effects stop emitting and what they have already emitted lives out its life.
@@ -1034,6 +1119,13 @@ export function createSkillPreview(context) {
   requestAnimationFrame(tick);
 
   return {
+    togglePause,
+    step(direction) {
+      if (!player.playing || !player.paused || external.on) return false;
+      const end = player.length + (player.loop ? 0.4 : TAIL);
+      seek(stepTime(player.time, direction, end, player));
+      return true;
+    },
     handle(message) {
       if (message?.type === 'skills') {
         ui.offer = message;

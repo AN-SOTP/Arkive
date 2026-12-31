@@ -214,6 +214,13 @@ public sealed record SkeletalMeshEditRegistrationManifest(
     SkeletalMeshEditPreflightReport Preflight)
 {
     public bool IncludedInPackageBuild { get; init; } = true;
+    public bool OutfitHelpers { get; init; }
+    public bool SwimwearMotion { get; init; }
+    public bool SwimwearCustom { get; init; }
+    public bool StrongOutfitHelpers { get; init; }
+    public bool AnatomicalHelpers { get; init; }
+    public bool MotionProbes { get; init; }
+    public bool ControlledProbes { get; init; }
 }
 
 public sealed record SkeletalMeshEditWorkspaceEntry(

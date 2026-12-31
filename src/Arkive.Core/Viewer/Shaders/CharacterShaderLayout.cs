@@ -11,6 +11,29 @@ public static class CharacterShaderLayout
         @"\bmax (r\d+\.[xyzw]), \1, cb0\[(\d+)\]\.x\s+min (r\d+)\.z, \1, l\(1\.0+\)");
     private static readonly Regex Destination = new(@"^\s*\w+ (r\d+|o2)\.([xyzw]+), ");
 
+    // State effects take one of eight horizontal cells. A static switch can insert
+    // extra texture parameters before this unnamed sample without changing the
+    // parent's ReferencedTextures. Do not use an unrelated texture at that index.
+    public static bool ReadsStateAtlas(string code, int slot)
+    {
+        var lines = code.Split('\n');
+        for (int i = 0; i < lines.Length; i++)
+        {
+            if (!lines[i].StartsWith("sample", StringComparison.Ordinal) ||
+                !lines[i].Contains($", t{slot}.", StringComparison.Ordinal)) continue;
+            int scales = 0;
+            bool fraction = false;
+            for (int j = i - 1; j >= Math.Max(0, i - 16); j--)
+            {
+                if (lines[j].StartsWith("sample", StringComparison.Ordinal)) break;
+                if (lines[j].StartsWith("frc ", StringComparison.Ordinal)) fraction = true;
+                if (lines[j].Contains(", l(0.125000)", StringComparison.Ordinal)) scales++;
+            }
+            if (fraction && scales >= 2) return true;
+        }
+        return false;
+    }
+
     public static int? SortingSlot(string code)
     {
         if (AutoSwitch.Matches(code) is not [var test]) return null;

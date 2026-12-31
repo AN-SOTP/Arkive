@@ -468,7 +468,7 @@ public sealed class ArkiveModMaterializationService
         var source = await FindOriginalAsync(folder, check.PackagePath, check.PackageSha256!,
             export.ExportIndex, export.ObjectName, cancellationToken).ConfigureAwait(false);
         if (source == null)
-            source = await ExportOriginalAsync(asset, check, cancellationToken).ConfigureAwait(false);
+            source = await ExportOriginalAsync(asset.Target.PackageAlias, asset.DisplayName, check, cancellationToken).ConfigureAwait(false);
         using var timing = ArkiveModApplyTimings.Measure("setup.mesh-register-preflight");
         var registration = await _edits.SkeletalMeshEdits.RegisterAsync(
             source, files[ArkiveModFileFormat.GlbRole], asset.DisplayName, cancellationToken).ConfigureAwait(false);
@@ -480,18 +480,56 @@ public sealed class ArkiveModMaterializationService
                 $"{asset.DisplayName} failed SkeletalMesh preflight on this client: " +
                 FirstError(registration.Preflight.Issues.Select(issue => (issue.Severity.ToString(), issue.Message))));
         }
-        await _edits.SkeletalMeshEdits.SetIncludedAsync(registration.Entry, false, cancellationToken).ConfigureAwait(false);
+        var entry = registration.Entry;
+        if (Meshes.SwimwearRig.IsRoute(asset.Mesh?.ImportRoute))
+        {
+            if (registration.Preflight.Readiness != SkeletalMeshEditReadiness.ReadyForTopologyCompilation)
+                Refuse("AMM064", "Donor motion needs a topology replacement.");
+            entry = entry with { Manifest = entry.Manifest with { SwimwearMotion = true,
+                SwimwearCustom = asset.Mesh!.ImportRoute == Meshes.SwimwearRig.CustomRoute } };
+        }
+        if (Meshes.OutfitHelperRig.IsRoute(asset.Mesh?.ImportRoute))
+        {
+            if (registration.Preflight.Readiness != SkeletalMeshEditReadiness.ReadyForTopologyCompilation)
+                Refuse("AMM064", "Experimental helper bones need a topology replacement.");
+            entry = entry with { Manifest = entry.Manifest with { OutfitHelpers = true,
+                AnatomicalHelpers = asset.Mesh!.ImportRoute == Meshes.OutfitHelperRig.AnatomicalRoute,
+                MotionProbes = asset.Mesh!.ImportRoute == Meshes.OutfitHelperRig.ProbeRoute,
+                ControlledProbes = asset.Mesh.ImportRoute == Meshes.OutfitHelperRig.ControlledRoute,
+                StrongOutfitHelpers = asset.Mesh!.ImportRoute == Meshes.OutfitHelperRig.StrongRoute } };
+        }
+        await _edits.SkeletalMeshEdits.SetIncludedAsync(entry, false, cancellationToken).ConfigureAwait(false);
         return (registration.Entry.Manifest.EditId, registration.Entry.ManifestPath);
     }
 
+    /// <summary>For generated edits, obtain the verified original without registering a disposable copy of it.</summary>
+    public async Task<SkeletalMeshEditableWorkspaceEntry> UpscaleSourceAsync(
+        string path, string alias, string name, CancellationToken cancellationToken)
+    {
+        path = Path.GetFullPath(path);
+        var matches = _catalogReader.Read(path).Assets.Where(a =>
+            a.ClassName.Equals("skeletalmesh", StringComparison.OrdinalIgnoreCase) &&
+            a.ObjectName.Equals(name, StringComparison.OrdinalIgnoreCase)).Take(2).ToArray();
+        if (matches.Length != 1) Refuse("AMM050", "The selected mesh is missing or ambiguous in the clean package.");
+        var export = matches[0];
+        var hash = await ArkiveModEditSnapshot.HashFileCachedAsync(path, cancellationToken).ConfigureAwait(false);
+        var original = await FindOriginalAsync(_services.SkeletalMeshReconnaissanceStore.PackageDirectory(alias),
+            path, hash, export.ExportIndex, export.ObjectName, cancellationToken).ConfigureAwait(false);
+        if (original is not null && original.Manifest.PackageAlias.Equals(alias, StringComparison.OrdinalIgnoreCase))
+            return original;
+        return await ExportOriginalAsync(alias, name,
+            new ArkiveModTargetCheck(ArkiveModTargetState.Exact, path, hash, export, ""), cancellationToken)
+            .ConfigureAwait(false);
+    }
+
     private async Task<SkeletalMeshEditableWorkspaceEntry> ExportOriginalAsync(
-        ArkiveModFileAsset asset, ArkiveModTargetCheck check, CancellationToken cancellationToken)
+        string alias, string displayName, ArkiveModTargetCheck check, CancellationToken cancellationToken)
     {
         var export = check.Export!;
         var timing = ArkiveModApplyTimings.Measure("setup.mesh-recon");
         var report = await _services.SkeletalMeshReconnaissance.InspectAsync(
             new SkeletalMeshReconnaissanceRequest(
-                check.PackagePath, asset.Target.PackageAlias, export.ExportIndex - 1, AssetKind.SkeletalMesh,
+                check.PackagePath, alias, export.ExportIndex - 1, AssetKind.SkeletalMesh,
                 export.ClassName, export.ObjectName, export.SerialOffset, export.SerialSize, check.PackageSha256)
             {
                 PackageSearchRoot = await GameFolderForCopyAsync(check.PackagePath, cancellationToken).ConfigureAwait(false),
@@ -499,7 +537,7 @@ public sealed class ArkiveModMaterializationService
             cancellationToken).ConfigureAwait(false);
         timing.Dispose();
         if (report.Readiness != SkeletalMeshReadiness.NoOpReady)
-            Refuse("AMM020", $"{asset.DisplayName}: {FirstError(report.Issues.Select(issue => (issue.Severity, issue.Message)))}");
+            Refuse("AMM020", $"{displayName}: {FirstError(report.Issues.Select(issue => (issue.Severity, issue.Message)))}");
         timing = ArkiveModApplyTimings.Measure("setup.mesh-recon-save");
         var recon = await _services.SkeletalMeshReconnaissanceStore.SaveAsync(report, cancellationToken)
             .ConfigureAwait(false);
@@ -674,13 +712,19 @@ public sealed class ArkiveModMaterializationService
     {
         var export = check.Export!;
         var data = asset.Physics!;
-        var report = Physics.PhysicsAssets.Inspect(check.PackagePath, check.PackageSha256!, export.ObjectName, export.ObjectPath,
-            _services.ProtectionProvider, cancellationToken);
+        var report = data.Fit.Motion is { } motion
+            ? motion.Inspect(check.PackagePath, check.PackageSha256!, export.ObjectName, _services.ProtectionProvider, cancellationToken)
+            : Physics.PhysicsAssets.Inspect(check.PackagePath, check.PackageSha256!, export.ObjectName, export.ObjectPath,
+                _services.ProtectionProvider, cancellationToken);
+        if (data.Fit.Motion != null && (report.Asset.ExportIndex != export.ExportIndex ||
+            report.PackageSha256 != asset.Target.SourcePackageSha256 ||
+            ParticleEffects.ContentSha256(Physics.PhysicsAssets.Patches(report, data.Fit)) != ParticleEffects.ContentSha256(data.Patches)))
+            Refuse("AMM063", "Native outfit controllers changed. Regenerate this test mod from the current package.");
         var created = await _edits.PhysicsEdits.CreateAsync(report, asset.Target.PackageAlias, asset.DisplayName, data.Fit,
             cancellationToken).ConfigureAwait(false);
         try
         {
-            if (created.Document.Patches.Count == 0)
+            if (created.Document.Patches.Count == 0 && data.Fit.Motion?.Independent == null)
                 Refuse("AMM063", $"{asset.DisplayName} makes no change to this client's {export.ObjectName}.");
             return (created.Document.EditId, created.DocumentPath);
         }

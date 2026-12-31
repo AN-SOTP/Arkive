@@ -366,7 +366,10 @@ public sealed class TweakModService(
         var removing = tweakMods.Select(mod => mod.ModId).ToHashSet(StringComparer.OrdinalIgnoreCase);
         var keptBindings = current.Mods.Where(mod => !removing.Contains(mod.ModId))
             .SelectMany(mod => mod.Bindings).Select(binding => binding.EditId).ToHashSet(StringComparer.OrdinalIgnoreCase);
-        var snapshot = await ArkiveModEditSnapshot.LoadAsync(edits, cancellationToken).ConfigureAwait(false);
+        var moviesOnly = tweakMods.All(mod => mod.Bindings.All(binding => binding.Kind == UnifiedPackageAssetKind.InterfaceMovie));
+        var snapshot = moviesOnly && edits.InterfaceMovies is { } movies
+            ? await ArkiveModEditSnapshot.LoadMoviesAsync(movies, cancellationToken).ConfigureAwait(false)
+            : await ArkiveModEditSnapshot.LoadAsync(edits, cancellationToken).ConfigureAwait(false);
         var stale = tweakMods.SelectMany(mod => mod.Bindings).Select(binding => binding.EditId)
             .Concat(snapshot.Edits
                 .Where(edit => edit.Kind == UnifiedPackageAssetKind.InterfaceMovie &&
@@ -376,7 +379,7 @@ public sealed class TweakModService(
             .Distinct(StringComparer.OrdinalIgnoreCase)
             .Select(editId => new ArkiveModReleasedEdit(editId, Delete: true))
             .ToArray();
-        await ArkiveModSelectionService.ReleaseAsync(edits, stale, cancellationToken).ConfigureAwait(false);
+        await ArkiveModSelectionService.ReleaseAsync(edits, stale, cancellationToken, snapshot).ConfigureAwait(false);
         return stale.Length;
     }
 
@@ -510,7 +513,7 @@ public sealed class TweakModService(
 
         var (gameJson, gameTables) = ForGame(state, built, packagesDirectory);
         var tweakCode = TweakCode.ForSettings(tweakSwf, gameJson, gameTables);
-        var gamePackages = FindPackages(packagesDirectory);
+        var gamePackages = FindTargets(packagesDirectory, targets.Select(group => group.Key.Package));
         var staging = Path.Combine(root, "staging");
         if (Directory.Exists(staging)) Directory.Delete(staging, recursive: true);
         var store = new InterfaceMovieEditWorkspaceStore(staging, protectionProvider);
@@ -613,6 +616,19 @@ public sealed class TweakModService(
         logical.Position = export.SerialOffset;
         logical.ReadExactly(bytes);
         return bytes;
+    }
+
+    // Tweak hooks already name each package. Resolve just those names rather than
+    // enumerating and decoding every UPK in the game on every install.
+    internal static Dictionary<string, string> FindTargets(string packagesDirectory, IEnumerable<string> aliases)
+    {
+        var found = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var alias in aliases.Distinct(StringComparer.OrdinalIgnoreCase))
+        {
+            var path = Path.Combine(packagesDirectory, LostArkPackageName.EncodedStem(alias) + ".upk");
+            if (File.Exists(path)) found.Add(alias, Path.GetFullPath(path));
+        }
+        return found;
     }
 
     /// <summary>Interface packages by name ("efui_tophud") from the game's scrambled file names.</summary>

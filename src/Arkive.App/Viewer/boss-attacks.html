@@ -66,7 +66,8 @@
         <button id="arenaButton" hidden aria-pressed="false" disabled title="Preview the recorded spawn and map lighting in Direct3D. First load builds the zone.">Arena</button>
         <select id="arenaLocation" hidden aria-label="Recorded boss location"></select>
         <button id="nativeLive" hidden data-default aria-pressed="true" title="Direct3D 11 scene and effects">D3D11</button>
-        <button id="playButton" disabled title="Play or pause (Space)">Play</button>
+        <button data-render-info aria-label="Render diagnostics" title="View render diagnostics">ⓘ</button>
+        <button id="playButton" disabled title="Play or pause (Space). When paused, step one frame with ← / →.">Play</button>
         <label>Speed <select id="speedSelect"><option value="0.25">¼×</option><option value="0.5">½×</option><option value="1" selected>1×</option><option value="2">2×</option></select></label>
         <label title="Draw every hit of the path at once, coloured by when it lands"><input type="checkbox" id="allCheck" /> All hits</label>
         <label title="Draw the ground warnings the boss shows before it hits"><input type="checkbox" id="warnCheck" checked /> Warnings</label>
@@ -86,7 +87,10 @@
     <div id="stage">
       <canvas id="map"></canvas>
       <div id="view3d" hidden></div>
-      <div id="arenaStatus" role="status" hidden></div>
+      <div id="arenaInfo">
+        <div id="arenaStatus" role="status" hidden></div>
+        <button id="raidView" hidden>Raid view</button>
+      </div>
       <section id="audioPanel" hidden aria-label="Attack audio">
         <label><input type="checkbox" id="syncAudio"> Sync audio with attack</label>
         <label>Volume <input type="range" id="cueVolume" min="0" max="100" value="35"></label>
@@ -103,6 +107,10 @@
       <section id="vfxPanel" hidden>
         <label title="Preview the attack’s authored screen materials. May include flashes, noise and blur. Only effects with scene sampling or a distortion pass are shown."><input id="screenFx" type="checkbox"> Screen effects (may flash)</label>
         <div class="muted" id="screenSummary"></div>
+        <div id="substitutionGroup" hidden>
+          <label><input id="substitutionFx" type="checkbox" checked> Show substitute effects</label>
+          <div class="muted" id="substitutionSummary"></div>
+        </div>
         <button id="allVfx">Show all emitters</button>
         <button id="nativeVfx" title="Pause and draw supported particles with the original vertex and pixel shaders">D3D11 snapshot</button>
         <div id="nativeStatus" class="muted"></div>
@@ -126,7 +134,11 @@
     <div id="splitLower" class="split across" title="Drag to resize the view and the list"></div>
     <div id="lower">
     <div id="timelineBox">
-      <div id="timeRow"><input id="timeSlider" type="range" min="0" max="1" step="0.01" value="0" disabled /><span id="timeText">0.00 s</span></div>
+      <div id="timeRow">
+        <input id="timeSlider" type="range" min="0" max="1" step="0.01" value="0" disabled aria-label="Attack time" title="Pause and press ← / → to step one frame">
+        <span id="timeText">0.00 s</span>
+        <button id="copyAttack" disabled title="Copy the current boss, skill, path, timestamp and view for a report">Copy attack details</button>
+      </div>
       <canvas id="timeline"></canvas>
     </div>
     <div id="eventsBox">

@@ -169,9 +169,10 @@ public partial class MainWindow
         var profile = BodyProfiles.ForObjectName(request.ObjectName);
         string? package = null;
         string? animSet = null;
-        if (profile is { IsNpc: false } && BodyProfiles.AnimSetName(profile) is { } name &&
+        if (profile is { IsNpc: false } && BodyProfiles.BasePackageName(request.ObjectName) is { } family &&
             !string.IsNullOrWhiteSpace(_libraryRootPath))
         {
+            var name = family + "_ani";
             var found = await _packageIndexStore.SearchAsync(_libraryRootPath, name, null, _gameMetadataIndex,
                 PackageIndexSearchScope.ObjectName, null, resultLimit: 50);
             var match = found.Matches.FirstOrDefault(item => item.ObjectName.Equals(name, StringComparison.OrdinalIgnoreCase) &&

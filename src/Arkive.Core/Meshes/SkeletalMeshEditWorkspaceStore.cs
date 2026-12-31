@@ -112,6 +112,50 @@ public sealed class SkeletalMeshEditWorkspaceStore
         }
     }
 
+    /// <summary>
+    /// Stage a generated GLB directly. A cancelled batch leaves a recoverable draft, never an
+    /// approved edit. SaveDraft runs the normal preflight against the actual output before capture.
+    /// </summary>
+    public async Task<string> StageReshapeAsync(SkeletalMeshEditableWorkspaceEntry source,
+        byte[] reshaped, CancellationToken cancellationToken, bool anatomical = false)
+    {
+        if (anatomical)
+        {
+            if (!OutfitHelperRig.Supports(source.Manifest.ObjectName, source.Manifest.SourceExportSha256, true))
+                throw new InvalidDataException("This mesh version is not verified for anatomical motion.");
+            reshaped = Physics.OutfitMotionTransfer.AnatomicalSource(reshaped);
+            _ = Physics.OutfitMotionTransfer.PreviewHelpers(reshaped, anatomical: true,
+                lower: source.Manifest.ObjectName.EndsWith("_lower_sk", StringComparison.Ordinal));
+        }
+        var id = Guid.NewGuid().ToString("N");
+        var original = source.Manifest;
+        var directory = Path.Combine(RootDirectory, Safe(original.ExportId), $"{DateTime.UtcNow:yyyyMMdd-HHmmssfff}-{id}");
+        var path = Path.Combine(directory, Safe(Path.GetFileNameWithoutExtension(source.GlbPath)) + ".edited.glb");
+        var hash = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(reshaped));
+        var now = DateTimeOffset.UtcNow;
+        var pending = new SkeletalMeshEditPreflightReport(
+            SkeletalMeshEditPreflightService.CurrentSchemaVersion, now, original.ExportId, original.PackageAlias,
+            original.ObjectName, source.ManifestPath, source.GlbPath, original.GlbSha256, path, hash, reshaped.Length,
+            SkeletalMeshEditReadiness.Refused, false, false, false, 0, 0, 0, 0, 0, 1, 0, [],
+            [new(SkeletalMeshEditIssueSeverity.Error, "SMI-PENDING", "Save the draft to check this reshaped mesh.")], 0);
+        var manifest = new SkeletalMeshEditRegistrationManifest(CurrentSchemaVersion, id, now, original.ObjectName,
+            original.ExportId, source.ManifestPath, original.GlbSha256, original.PackageAlias, original.ObjectName,
+            source.GlbPath, Path.GetFileName(path), hash, reshaped.Length, pending)
+            { IncludedInPackageBuild = false, OutfitHelpers = anatomical, AnatomicalHelpers = anatomical };
+        Directory.CreateDirectory(directory);
+        try
+        {
+            await File.WriteAllBytesAsync(path, reshaped, cancellationToken).ConfigureAwait(false);
+            await WriteRecordAsync(Path.Combine(directory, ManifestFileName), manifest, cancellationToken).ConfigureAwait(false);
+            return id;
+        }
+        catch
+        {
+            if (Directory.Exists(directory)) Directory.Delete(directory, recursive: true);
+            throw;
+        }
+    }
+
     public async Task<SkeletalMeshEditWorkspaceEntry> RevalidateAsync(
         SkeletalMeshEditWorkspaceEntry entry,
         SkeletalMeshEditableWorkspaceEntry source,

@@ -1,4 +1,3 @@
-using System.Security.Cryptography;
 using System.Text.Json;
 using Arkive.Core.GameData;
 using Arkive.Core.Mods;
@@ -268,9 +267,6 @@ public sealed class OutfitLookArchive
         return (info.Length, info.LastWriteTimeUtc);
     }
 
-    private static async Task<string> HashAsync(string path, CancellationToken cancellationToken)
-    {
-        await using var stream = File.OpenRead(path);
-        return Convert.ToHexString(await SHA256.HashDataAsync(stream, cancellationToken).ConfigureAwait(false));
-    }
+    private static Task<string> HashAsync(string path, CancellationToken cancellationToken) =>
+        ArkiveModFileService.HashFileAsync(path, cancellationToken);
 }

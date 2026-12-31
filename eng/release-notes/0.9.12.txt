@@ -1,0 +1,74 @@
+This update expands Simple Upscale with new body customisation and physics controls, brings substantial improvements to the Direct3D 11 renderer, and adds new tools for inspecting animations and boss attacks.
+
+### Simple Upscale
+
+- Added several new body sliders to Simple Upscale.
+- Improved how body adjustments transition between neighbouring areas, including the stomach, chest, waist and thighs.
+- Improved clothing deformation and reduced clipping around skirts, hips and thighs.
+- Added independently adjustable body physics, with controls for response, stiffness and hip damping.
+- Added experimental independent physics on supported outfits, adjustable from 0% to 200%.
+- Added **Test motion** to preview physics without playing an animation.
+- Presets now save both body proportions and physics settings.
+- Body-wide presets apply physics to compatible outfits and report how many outfits received each adjustment.
+- Added **Custom mesh** support for reshaping existing mesh mods and compatible GLB replacements while preserving their original weights.
+- Added **Restore motion** to restore missing body physics on compatible custom meshes.
+- Improved performance when applying presets to large numbers of outfits.
+
+> **Please note:** Physics support depends on the outfit's skeleton and controllers. Some settings are shared between outfits and classes, and certain physics options currently require specifically supported meshes. Viewer physics are an approximation of in-game behaviour.
+
+### Direct3D 11 and rendering
+
+- Substantially improved character shading, lighting, material interpretation and reflections.
+- Added **Creator lighting**, using lighting data from the game's character creation scenes where available.
+- Added ambient occlusion and screen-space reflections to supported scenes.
+- Improved environmental lighting, shadows, height fog, clouds, water and transparent materials.
+- Improved particle rendering, transparency, texture sampling, mesh alignment and effect placement.
+- Improved handling of localised textures and effects that previously appeared incorrectly or were missing.
+- Improved rendering of saved mesh mods, including resolving textures and materials supplied by other enabled mods.
+- Added the ability to switch between standard and High meshes where both are available.
+- Added body physics previews to supported models, animations and skills in the Asset Viewer.
+- Optimised particle rendering by reducing temporary memory allocations, redundant GPU uploads and repeated geometry bindings without reducing visual quality.
+
+### Boss Attacks
+
+- Improved arena reconstruction, platform selection, boss placement and environmental lighting across numerous encounters, including Aegir, Brelshaza, Akkan and Kazeros.
+- Added support for additional arena props, ambient effects and combat-specific environment layers.
+- Corrected arena names using the game's translated zone data, including Land of Death and Order, Reverberating Molten Cave and Ataraxium, Temple of Joy.
+- Improved attack animation timing, looping animations, movement and particle attachment behaviour.
+- Fixed incorrect hit and warning rotations when attacks reuse the same skill data.
+- Improved boss material selection, persistent effects and temporary weapon effects.
+- Added approximate replacements for certain missing effects. These are identified in **Inspect VFX** and can be disabled using **Show substitute effects**.
+- Fixed an issue that could leave the 3D view stuck on "Finding the boss's model…" while the Asset Library search index was being prepared.
+- Improved 3D loading progress, cancellation and error reporting. Failed previews can now be retried without selecting a different attack.
+- Added **Copy attack details** to copy the selected attack, variant, branches, timestamp, difficulty, warning settings and available rendering information.
+
+### Playback and diagnostics
+
+- Added frame-by-frame playback to Boss Attacks and the Asset Viewer. Pause playback and use the arrow keys.
+- Added **Render diagnostics** alongside the D3D11 toggle, including the active renderer, frame information and available fallback reasons.
+- Added **Copy diagnostics** to make reporting rendering issues easier.
+- Renderer problems are now indicated directly in the viewer toolbar.
+
+### Music
+
+- Improved raid music naming and encounter ordering.
+- Updated Akkan's music titles to distinguish his different forms and corrected Gate 3 playlist ordering.
+- Corrected the division between Kazeros Gate 2-2 and Gate 2-3, including search results and cue labels.
+- Updated several Kazeros track names for better accuracy.
+- Improved the distinction between music titles and their associated cutscene names while retaining searchable scene references.
+
+### Performance and fixes
+
+- Reduced memory allocations and repeated lookups when processing large mod libraries.
+- Improved handling of large `.arkive` files containing numerous assets.
+- Improved package discovery across viewers, reducing unnecessary dependency on the Asset Library's search index.
+- Reduced unnecessary package scanning when installing and removing interface tweaks.
+- Fixed **Audio Limits** becoming stuck in a partially installed state following a game update.
+- **Audio Limits** now identifies whether the mixer or slider limits need repairing and can restore the remaining component independently.
+- Improved **Audio Limits** button alignment, spacing and installation status.
+- Updated compatibility with Steam build `27780391`, including supported `data2.lpk` and `data3.lpk` changes.
+
+### Appearance
+
+- Added **Serca** and **Belgardin** header artwork, each with its own matching accent colours and theme.
+- Both headers are available through the artwork selector and random header rotation.

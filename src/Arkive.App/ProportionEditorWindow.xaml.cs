@@ -3,10 +3,16 @@ using System.Runtime.InteropServices;
 using System.Text.Json;
 using System.Windows;
 using Arkive.Core.Proportions;
+using Arkive.Core.Physics;
 using Arkive.Core.Viewer;
 using Microsoft.Web.WebView2.Core;
 
 namespace Arkive.App;
+
+internal sealed record MotionSource(string ObjectName, string Name,
+    Func<BodyProportionPiece, ModelViewerSceneService, string, CancellationToken,
+        Task<(ModelViewerRequest Request, ModelViewerEdits Edits)>> Load,
+    bool RestoreMotion, OutfitMotionBinding? PreviewHelpers = null, BodyMotionSettings? InitialMotion = null);
 
 /// <summary>What the proportion editor asks Arkive to save as a mod.</summary>
 public sealed record ProportionSaveRequest(
@@ -30,6 +36,10 @@ public sealed record ProportionSaveRequest(
 
     /// <summary>Fit the body's physics collision shapes to the new shape and save them in the mod too.</summary>
     public bool MatchPhysics { get; init; }
+    public BodyMotionSettings Motion { get; init; } = new();
+    internal string? RestoredGlb { get; init; }
+    internal string? RestorationSource { get; init; }
+    internal bool KeepSourceWeights { get; init; }
 }
 
 /// <summary>
@@ -56,6 +66,12 @@ public partial class ProportionEditorWindow : Window
 
     /// <summary>A saved Simple upscale mod being edited again: its slider settings, and the mod saving updates.</summary>
     public BodyProportionModSettings? InitialSettings { get; init; }
+    public OutfitMotionResolver? MotionResolver { get; init; }
+    internal MotionSource? Restoration { get; init; }
+    internal Func<BodyProportionPieceRequest, CancellationToken, Task<BodyProportionPieceRequest?>>? LowerReference { get; init; }
+    private IReadOnlyList<OutfitMotionBinding> _bindings = [];
+    private readonly Dictionary<int, string> _previewRigs = [];
+    private BodyMotionSettings _motion = new();
 
     public string? EditingModId { get; init; }
 
@@ -81,9 +97,10 @@ public partial class ProportionEditorWindow : Window
     private bool _loadingPresets;
 
     // The preset box also offers the outfit as the game has it, and a way back to the sliders it replaced.
-    private const string OriginalChoice = "Original (game body)";
+    private string OriginalChoice => Restoration is null ? "Original (game body)" :
+        Restoration.RestoreMotion ? "Original (restored mesh)" : "Original (custom mesh)";
     private const string BackChoice = "Back to your sliders";
-    private (Dictionary<string, double> Values, BodyProportionFollow Follow)? _beforeOriginal;
+    private (Dictionary<string, double> Values, BodyProportionFollow Follow, BodyMotionSettings Motion)? _beforeOriginal;
     private readonly CancellationTokenSource _closing = new();
     private readonly TaskCompletionSource _pageReady = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private TaskCompletionSource _sceneLoaded = new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -136,10 +153,12 @@ public partial class ProportionEditorWindow : Window
     private async Task StartAsync()
     {
         if (!await InitializeBrowserAsync()) return;
+        if (Restoration?.InitialMotion is { } motion) _motion = motion;
         if (InitialSettings is { } initial)
         {
             _values = new Dictionary<string, double>(initial.Settings, StringComparer.Ordinal);
             _follow = initial.Follow;
+            _motion = initial.Motion;
             MatchPhysicsCheckBox.IsChecked = initial.MatchPhysics;
         }
         if (EditingModName is { } modName)
@@ -163,33 +182,123 @@ public partial class ProportionEditorWindow : Window
                 throw new InvalidDataException("These pieces belong to different bodies (" +
                     string.Join(", ", profiles.Select(profile => profile.DisplayName)) + "). Open one body's outfit at a time.");
             _pieces = pieces;
+            if (MotionResolver is not null)
+            {
+                try { _bindings = await Task.Run(() => MotionResolver.FindAsync(_requests, token), token); }
+                catch (Exception ex) when (ex is IOException or InvalidOperationException or InvalidDataException or UnauthorizedAccessException)
+                {
+                    _log($"Could not resolve outfit springs: {ex.Message}");
+                }
+            }
 
+            var root = _scenes.Cache.RootDirectory;
+            _workDirectory = Path.Combine(root, $"proportions-{Guid.NewGuid():N}");
+            Directory.CreateDirectory(_workDirectory);
+            ModelViewerEdits? custom = null;
+            string? summary = null;
+            if (Restoration is { } source)
+            {
+                if (source.RestoreMotion && _bindings.Count == 0)
+                    throw new InvalidDataException("This piece has no verified native body springs. Choose a compatible outfit.");
+                Status(source.RestoreMotion ? "Checking replacement and restoring missing motion…" : "Checking custom mesh and skeleton…");
+                var stock = pieces.Single();
+                var input = await Task.Run(() => source.Load(stock, _scenes, _workDirectory, token), token);
+                var mesh = new FileInfo(input.Edits.MeshGlbPath!);
+                if (mesh.Length is <= 0 or > 128 * 1024 * 1024)
+                    throw new InvalidDataException("Choose a replacement GLB up to 128 MiB.");
+                var original = await File.ReadAllBytesAsync(stock.EditableGlbPath, token);
+                var replacement = await File.ReadAllBytesAsync(mesh.FullName, token);
+                byte[]? reference = null;
+                if (source.RestoreMotion && LowerReference != null && _bindings.Any(b => !b.Chest) &&
+                    await LowerReference(stock.Request, token) is { } lower)
+                {
+                    var donor = await Task.Run(() => _pieceService.PrepareAsync(lower, token), token);
+                    if (donor.Profile.Id != stock.Profile.Id) throw new InvalidDataException("Wrong body for hip reference.");
+                    reference = await File.ReadAllBytesAsync(donor.EditableGlbPath, token);
+                }
+                var path = Path.Combine(_workDirectory, "replacement.glb");
+                var bytes = replacement;
+                if (source.RestoreMotion)
+                {
+                    var result = await Task.Run(() => OutfitMotionTransfer.RestoreMissing(original, replacement,
+                        _bindings.Any(b => b.Chest), _bindings.Any(b => !b.Chest), token, reference), token);
+                    if (result.ChestVertices + result.HipVertices == 0)
+                        throw new InvalidDataException("No missing motion to restore. Use Reshape to keep the existing weights.");
+                    bytes = result.Glb;
+                    summary = $"Restored {result.ChestVertices:N0} breast and {result.HipVertices:N0} hip vertices. Save above the original mod.";
+                }
+                else
+                {
+                    await Task.Run(() => OutfitMotionTransfer.ValidateReplacement(original, replacement, token), token);
+                    summary = "Custom mesh · original weights retained. Save as a separate overlay.";
+                }
+                if (source.PreviewHelpers is { } helpers)
+                {
+                    bytes = await Task.Run(() => OutfitMotionTransfer.PreviewHelpers(replacement, anatomical: true,
+                        lower: BodyProfiles.PieceName(source.ObjectName) == "lower"), token);
+                    _bindings = [.. _bindings, helpers];
+                    summary = "Experimental rig · preview only. Save a shape preset to reuse these settings.";
+                    SaveButton.ToolTip = "This test rig needs its original controllers. Save a shape preset instead.";
+                }
+                await File.WriteAllBytesAsync(path, bytes, token);
+                pieces[0] = stock with { EditableGlbPath = path, ViewerRequest = input.Request };
+                custom = input.Edits with { MeshGlbPath = path };
+                ModNameTextBox.Text = stock.Request.PackageAlias + (source.RestoreMotion ? " restored motion" : " custom upscale");
+                MatchPhysicsCheckBox.Visibility = Visibility.Collapsed;
+                Title = $"Arkive simple upscale · {source.Name}";
+                _log(summary);
+            }
+            // Keep the editable GLB on its original skeleton. Shared rig controls are only
+            // offered once we can bind the weighted helpers on a private preview copy.
+            if (Restoration?.PreviewHelpers is null)
+            foreach (var binding in _bindings.Where(b => b.SupportsAnatomical))
+            {
+                try
+                {
+                    int part = binding.Part;
+                    var bytes = await File.ReadAllBytesAsync(pieces[part].EditableGlbPath, token);
+                    var rig = await Task.Run(() => OutfitMotionTransfer.PreviewHelpers(
+                        OutfitMotionTransfer.AnatomicalSource(bytes), anatomical: true,
+                        lower: BodyProfiles.PieceName(pieces[part].Request.ObjectName) == "lower"), token);
+                    var path = Path.Combine(_workDirectory, $"motion-{part}.glb");
+                    await File.WriteAllBytesAsync(path, rig, token);
+                    _previewRigs[part] = path;
+                    _bindings = [.. _bindings, OutfitMotionTransfer.HelperPreview(anatomical: true)
+                        with { Part = part, SupportsAnatomical = true }];
+                }
+                catch (Exception ex) when (ex is InvalidDataException or InvalidOperationException or KeyNotFoundException)
+                {
+                    _log($"Belly and thigh motion unavailable: {ex.Message}");
+                }
+            }
             var scenes = new List<ModelViewerSceneResult>();
             foreach (var piece in pieces)
             {
                 Status($"Loading {piece.Request.ObjectName}'s materials…");
-                var edits = new ModelViewerEdits("Body proportions", piece.EditableGlbPath,
+                var edits = custom ?? new ModelViewerEdits("Body proportions", piece.EditableGlbPath,
                     new Dictionary<string, string>(), new Dictionary<string, ModelViewerMaterialEdit>(), []);
-                scenes.Add(await Task.Run(() => _scenes.PrepareAsync(piece.ViewerRequest, edits, null, token), token));
+                if (_previewRigs.TryGetValue(scenes.Count, out var preview)) edits = edits with { MeshGlbPath = preview };
+                var prepared = await Task.Run(() => _scenes.PrepareAsync(piece.ViewerRequest, edits, null, token), token);
+                if ((custom != null || preview != null) && (prepared.Scene.GeometrySource != "edited" ||
+                    custom != null && prepared.Scene.Edits?.Problems.Count > 0))
+                    throw new InvalidDataException(prepared.Scene.Edits?.Problems.FirstOrDefault() ?? "Missing replacement geometry.");
+                scenes.Add(prepared);
             }
-            var root = _scenes.Cache.RootDirectory;
-            _workDirectory = Path.Combine(root, $"proportions-{Guid.NewGuid():N}");
-            Directory.CreateDirectory(_workDirectory);
             var combined = BodyProportionSceneCombiner.Combine(scenes, root);
             await _pageReady.Task.WaitAsync(token);
             await _native.PrepareModelAsync(_scenes, pieces[0].ViewerRequest, combined.SceneJson, root, token);
             PageBrowser?.PostWebMessageAsJson(
                 $"{{\"type\":\"load\",\"theme\":\"{_theme}\",\"keepView\":false,\"hasEdits\":false," +
-                $"\"baseUrl\":\"https://{SceneHost}/\",\"scene\":{combined.SceneJson}}}");
+                $"\"savedMod\":{(custom == null ? "false" : "true")},\"baseUrl\":\"https://{SceneHost}/\",\"scene\":{combined.SceneJson}}}");
             await _sceneLoaded.Task.WaitAsync(TimeSpan.FromMinutes(5), token);
             Post(new { type = "nativeReady", available = _native.Available });
             await SendProportionsAsync(keepTab: false);
-            SaveButton.IsEnabled = true;
+            SaveButton.IsEnabled = Restoration?.PreviewHelpers is null;
             PresetComboBox.IsEnabled = SavePresetButton.IsEnabled = true;
             _ = OfferAnimationsAsync(pieces[0].ViewerRequest, token);
             LoadPresets(null);
             Status(EditingModId is null
-                ? $"{profiles[0].DisplayName} · {pieces.Count} piece(s). Move the sliders, then save as a mod."
+                ? summary ?? $"{profiles[0].DisplayName} · {pieces.Count} piece(s). Move the sliders, then save as a mod."
                 : EditingNote is { } note
                     ? $"{profiles[0].DisplayName} · {EditingModName}'s sliders. {note}"
                     : $"{profiles[0].DisplayName} · {pieces.Count} piece(s) with {EditingModName}'s sliders. Saving updates that mod.");
@@ -222,7 +331,7 @@ public partial class ProportionEditorWindow : Window
                 foreach (var index in group.Where(i => i != group.Key).Prepend(group.Key))
                 {
                     var piece = _pieces[index];
-                    var bytes = await File.ReadAllBytesAsync(piece.EditableGlbPath, token);
+                    var bytes = await File.ReadAllBytesAsync(_previewRigs.GetValueOrDefault(index, piece.EditableGlbPath), token);
                     built[index] = BodyProportionEngine.Build(bytes, follow, piece.Profile, piece.Request.ObjectName, lower);
                     if (index == group.Key) lower = (bytes, built[index]);
                 }
@@ -261,6 +370,8 @@ public partial class ProportionEditorWindow : Window
             pieces = _pieces.Select(piece => piece.Request.ObjectName),
             zones = profile.Zones.Select(zone => new { zone.Id, zone.Group, zone.Label, zone.Description, zone.Minimum, zone.Maximum }),
             values = _values,
+            bodySprings = _bindings,
+            response = _motion,
             loose = follow.LooseClothing,
             hair = follow.Hair,
             looseVertices = models.Sum(model => model.LooseVertexCount),
@@ -273,7 +384,7 @@ public partial class ProportionEditorWindow : Window
 
     private async void SaveButton_Click(object sender, RoutedEventArgs e)
     {
-        if (_busy || _pieces.Count == 0) return;
+        if (_busy || _pieces.Count == 0 || Restoration?.PreviewHelpers is not null) return;
         var name = ModNameTextBox.Text.Trim();
         if (name.Length == 0)
         {
@@ -281,21 +392,27 @@ public partial class ProportionEditorWindow : Window
             ModNameTextBox.Focus();
             return;
         }
-        if (BodyProportionEngine.IsNeutral(_values))
+        if (Restoration?.RestoreMotion != true && BodyProportionEngine.IsNeutral(_values) && !_motion.Changed)
         {
-            Status("Every slider is at 0, so there is nothing to save yet.");
+            Status("All sliders are at their defaults. Change a slider before saving.");
             return;
         }
         _busy = true;
         SaveButton.IsEnabled = false;
-        Status("Saving the mod: preparing each piece, reshaping it and checking it against the game's animations…");
+        Status(Restoration is null && !_motion.Helpers && BodyProportionEngine.IsNeutral(_values)
+            ? "Saving shared body motion settings without replacing any meshes…"
+            : "Saving the mod: preparing each piece, reshaping it and checking it against the game's animations…");
         try
         {
             var result = await _save(new ProportionSaveRequest(name, _pieces[0].Profile,
                 _pieces.Select(piece => piece.Request).ToArray(), new Dictionary<string, double>(_values), _follow)
             {
                 ExistingModId = EditingModId,
-                MatchPhysics = MatchPhysicsCheckBox.IsChecked == true && !_pieces[0].Profile.IsNpc,
+                Motion = _motion,
+                RestoredGlb = Restoration is null ? null : _pieces.Single().EditableGlbPath,
+                RestorationSource = Restoration?.Name,
+                KeepSourceWeights = Restoration?.RestoreMotion == false,
+                MatchPhysics = Restoration is null && MatchPhysicsCheckBox.IsChecked == true && !_pieces[0].Profile.IsNpc,
             });
             Status(result);
         }
@@ -391,7 +508,7 @@ public partial class ProportionEditorWindow : Window
         BodyProportionPreset Choice(string name, IReadOnlyDictionary<string, double> settings, BodyProportionFollow follow) =>
             new(name, profile, settings, follow.LooseClothing, follow.Hair, DateTimeOffset.MinValue);
         var presets = new List<BodyProportionPreset> { Choice(OriginalChoice, new Dictionary<string, double>(), _follow) };
-        if (_beforeOriginal is { } before) presets.Add(Choice(BackChoice, before.Values, before.Follow));
+        if (_beforeOriginal is { } before) presets.Add(Choice(BackChoice, before.Values, before.Follow) with { Motion = before.Motion });
         presets.AddRange(_presets.Load(profile));
         PresetComboBox.ItemsSource = presets;
         PresetComboBox.SelectedItem = presets.FirstOrDefault(preset => preset.Name == select);
@@ -399,15 +516,23 @@ public partial class ProportionEditorWindow : Window
         _loadingPresets = false;
     }
 
-    private static bool IsBuiltInChoice(string name) => name is OriginalChoice or BackChoice;
+    private bool IsBuiltInChoice(string name) => name == OriginalChoice || name == BackChoice;
 
     /// <summary>Choosing a preset sets every slider (and the follow options) to its values.</summary>
     private async void PresetComboBox_SelectionChanged(object sender, System.Windows.Controls.SelectionChangedEventArgs e)
     {
         if (_loadingPresets || PresetComboBox.SelectedItem is not BodyProportionPreset preset || _pieces.Count == 0) return;
         // Original shows the outfit as the game has it and keeps the sliders it replaced, to compare and go back.
-        if (preset.Name == OriginalChoice && !BodyProportionEngine.IsNeutral(_values))
-            _beforeOriginal = (new Dictionary<string, double>(_values, StringComparer.Ordinal), _follow);
+        if (preset.Motion.ChestChanged && !_bindings.Any(b => b.Chest) || preset.Motion.HipsChanged && !_bindings.Any(b => !b.Chest)
+            || preset.Motion.Helpers && _previewRigs.Count == 0)
+        {
+            Status("This preset needs an outfit with matching spring controls. Nothing was changed.");
+            PresetComboBox.SelectedItem = null;
+            return;
+        }
+        if (preset.Name == OriginalChoice && (!BodyProportionEngine.IsNeutral(_values) || _motion.Changed))
+            _beforeOriginal = (new Dictionary<string, double>(_values, StringComparer.Ordinal), _follow, _motion);
+        _motion = preset.Motion;
         var returning = preset.Name == BackChoice;
         _values = new Dictionary<string, double>(preset.Settings, StringComparer.Ordinal);
         try
@@ -419,7 +544,7 @@ public partial class ProportionEditorWindow : Window
             }
             else
                 Browser.CoreWebView2.PostWebMessageAsJson(JsonSerializer.Serialize(
-                    new { type = "setProportionValues", values = _values }, new JsonSerializerOptions(JsonSerializerDefaults.Web)));
+                    new { type = "setProportionValues", values = _values, response = _motion }, new JsonSerializerOptions(JsonSerializerDefaults.Web)));
             Status(preset.Name == OriginalChoice
                 ? "Showing the original body. Choose Back to your sliders in the Preset box to return to them."
                 : returning ? "Back to your sliders." : $"Preset {preset.Name} applied. Adjust the sliders or save as a mod.");
@@ -453,15 +578,15 @@ public partial class ProportionEditorWindow : Window
             PresetComboBox.Focus();
             return;
         }
-        if (BodyProportionEngine.IsNeutral(_values))
+        if (BodyProportionEngine.IsNeutral(_values) && !_motion.Changed)
         {
-            Status("Every slider is at 0, so there is nothing to save as a preset.");
+            Status("All sliders are at their defaults. Change a slider before saving a preset.");
             return;
         }
         try
         {
             var saved = _presets.Save(new BodyProportionPreset(name, _pieces[0].Profile.Id, new Dictionary<string, double>(_values),
-                _follow.LooseClothing, _follow.Hair, DateTimeOffset.Now));
+                _follow.LooseClothing, _follow.Hair, DateTimeOffset.Now) { Motion = _motion });
             LoadPresets(saved.Name);
             Status($"Saved preset {saved.Name} for {_pieces[0].Profile.DisplayName}.");
             _log($"Proportion preset saved: {saved.Name} ({saved.ProfileId}), settings={saved.Settings.Count}.");
@@ -527,12 +652,19 @@ public partial class ProportionEditorWindow : Window
             case "loaded":
                 _sceneLoaded.TrySetResult();
                 break;
+            case "savedModFailed":
+                _sceneLoaded.TrySetException(new InvalidDataException("The replacement mesh could not be displayed."));
+                break;
             case "proportionValues":
+                if (root.TryGetProperty("response", out var response) &&
+                    response.Deserialize<BodyMotionSettings>(JsonSerializerOptions.Web) is { Valid: true } settings)
+                    _motion = settings;
                 _values = root.GetProperty("values").EnumerateObject()
                     .Where(property => property.Value.ValueKind == JsonValueKind.Number)
                     .ToDictionary(property => property.Name, property => property.Value.GetDouble(), StringComparer.Ordinal);
                 // Once the sliders move away from the chosen preset, choosing it again should apply it again.
-                if (PresetComboBox.SelectedItem is BodyProportionPreset chosen && !SameSettings(chosen.Settings, _values))
+                if (PresetComboBox.SelectedItem is BodyProportionPreset chosen &&
+                    (!SameSettings(chosen.Settings, _values) || chosen.Motion != _motion))
                 {
                     // An editable combo box reselects an item whose name is typed in, so the name is cleared too.
                     _loadingPresets = true;

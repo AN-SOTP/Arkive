@@ -22,6 +22,17 @@ public sealed class TweakAudioLimits(ArkiveModLibrary library, string dataRoot, 
     private const string StockTable = "810F0CC887B12E4305D630DDBFD40BD445483EFFA6681A4BC7DDE2DECDB49293";
     private const string ExtendedTable = "F0A8C552593FD1642937723F78756334FA1F4442A85C1D433102825C6164A84E";
 
+    // The same seven SystemOption rows can occur in different data2 archives.
+    // Never use one build's output or rollback hash to verify another build.
+    internal static string? ExtendedFor(string original) => original switch
+    {
+        StockTable => ExtendedTable,
+        // Steam 27780391
+        "DD5F316EE088755312B1ECCA376C396B755394EDAB3212566B97DFFC654AD638" =>
+            "B5E9D5D3B0FFD68ADCA5204C94EABB227B39C3A3381943A2A73BFFEBA1563548",
+        _ => null
+    };
+
     private static readonly (int Key, string Bus, int[] Offsets)[] Channels =
     [
         (1002, "SystemVoice", [18520]),
@@ -88,19 +99,30 @@ public sealed class TweakAudioLimits(ArkiveModLibrary library, string dataRoot, 
         archive.RefuseWhileRunning();
         var path = MixerPath(game);
         var originalMix = Hash(path);
-        var originalTable = Hash(archive.ArchivePath);
+        if (originalMix is not (StockMixer or ExtendedMixer))
+            throw new InvalidDataException("The game's mixer has changed. Audio Limits cannot safely replace it.");
         var state = archive.LoadState();
-        if (originalMix is not (StockMixer or ExtendedMixer) ||
-            (state is null ? originalTable != StockTable : state.OriginalSha256 != StockTable || state.AppliedSha256 != originalTable))
-            throw new InvalidDataException("The mixer or settings archive differs from the supported game build. Check for a client update or other changes.");
-
-        var previous = archive.Current();
+        var previous = state is null ? GameDataTarget.GameOwn :
+            new GameDataTarget(state.Language, state.Edits) { AudioLimits = state.AudioLimits };
+        // Steam can replace data2 while leaving the extended mixer in place.
+        // Removing that half needs only the verified mixer and its original backup.
+        if (!install && !previous.AudioLimits && originalMix == ExtendedMixer)
+        {
+            EnsureBackup(path, originalMix);
+            ReplaceMixer(path, originalMix, StockMixer, archive);
+            if (Hash(path) != StockMixer) throw new InvalidDataException("Mixer restoration verification failed.");
+            return;
+        }
+        var originalTable = Hash(archive.ArchivePath);
+        var stock = state?.OriginalSha256 ?? originalTable;
+        if (ExtendedFor(stock) is not { } extended || (state != null && state.AppliedSha256 != originalTable))
+            throw new InvalidDataException("This version of data2.lpk is not supported by Audio Limits. No changes were made.");
         if (install && (previous.Edits.Count != 0 || previous.Language != null ||
             manifest.Mods.Any(mod => mod.Enabled && mod.Manifest.GameData is not null)))
             throw new InvalidOperationException("Restore the language and disable and apply other game table mods before installing Audio Limits.");
 
         var targetMix = install ? ExtendedMixer : StockMixer;
-        var targetTable = install ? ExtendedTable : StockTable;
+        var targetTable = install ? extended : stock;
         if (originalMix != targetMix) EnsureBackup(path, originalMix);
 
         var changedTable = false;
@@ -130,7 +152,7 @@ public sealed class TweakAudioLimits(ArkiveModLibrary library, string dataRoot, 
             }
             finally
             {
-                if (changedTable) await archive.WriteAudioLimitsAsync(previous, archive.LoadState()?.AppliedSha256 ?? StockTable, originalTable);
+                if (changedTable) await archive.WriteAudioLimitsAsync(previous, archive.LoadState()?.AppliedSha256 ?? stock, originalTable);
             }
             throw;
         }

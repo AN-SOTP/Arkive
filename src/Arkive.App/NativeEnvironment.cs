@@ -25,8 +25,20 @@ public sealed partial class NativeParticleRenderer
                 _gameCube = false;
                 return;
             }
-            const int levels = GameEnvironmentCube.Levels, width = GameEnvironmentCube.Size;
             if (probe.Pixels.Length != GameEnvironmentCube.Length) throw new InvalidDataException("Invalid reflection data.");
+            var values = IncidentLighting(probe.Pixels, probe.Values[0], probe.Values[1], default);
+            if (_incident == null) _incident = Keep(device.CreateBuffer<Vector4>(values, BindFlags.ConstantBuffer));
+            else context.UpdateSubresource(values, _incident);
+            var next = UploadCube(probe.Pixels);
+            _environment?.Dispose();
+            _environment = next;
+            _gameCube = true;
+        }
+
+        private ID3D11ShaderResourceView UploadCube(ReadOnlySpan<byte> pixels)
+        {
+            const int levels = GameEnvironmentCube.Levels, width = GameEnvironmentCube.Size;
+            if (pixels.Length != GameEnvironmentCube.Length) throw new InvalidDataException("Invalid reflection data.");
             // The source is linear RGBM (sRGB disabled). The hardware interpolates RGB and M
             // separately, across both mip levels and face boundaries, before the shader decodes.
             using var cube = device.CreateTexture2D(Format.R8G8B8A8_UNorm, width, width, arraySize: 6,
@@ -36,14 +48,19 @@ public sealed partial class NativeParticleRenderer
                 for (int mip = 0; mip < levels; mip++)
                 {
                     int size = width >> mip, bytes = 4 * size * size;
-                    context.UpdateSubresource<byte>(probe.Pixels.AsSpan(offset, bytes), cube,
+                    context.UpdateSubresource<byte>(pixels.Slice(offset, bytes), cube,
                         (uint)(face * levels + mip), (uint)(size * 4));
                     offset += bytes;
                 }
-            var sh = MemoryMarshal.Cast<byte, float>(probe.Pixels.AsSpan(offset));
-            var values = new Vector4[8];
-            var angle = probe.Values[0];
-            values[0] = new(MathF.Cos(angle), MathF.Sin(angle), probe.Values[1], sh[0] + sh[9] + sh[18] > 0 ? 1 : 2);
+            return device.CreateShaderResourceView(cube);
+        }
+
+        private static Vector4[] IncidentLighting(ReadOnlySpan<byte> pixels, float angle, float brightness, Vector4 tint)
+        {
+            var sh = MemoryMarshal.Cast<byte, float>(pixels[(6 * GameEnvironmentCube.FaceBytes)..]);
+            var values = new Vector4[9];
+            values[8] = tint;
+            values[0] = new(MathF.Cos(angle), MathF.Sin(angle), brightness, sh[0] + sh[9] + sh[18] > 0 ? 1 : 2);
             // Project the first three SH bands onto the cosine hemisphere, packed as three
             // linear terms, three quadratics and the shared x² - y² term used by the game.
             for (int i = 0; i < 3; i++)
@@ -53,12 +70,7 @@ public sealed partial class NativeParticleRenderer
                 values[4 + i] = new(.858086f * c[4], -.858086f * c[5], .743124f * c[6], -.858086f * c[7]);
                 values[7][i] = .429043f * c[8];
             }
-            if (_incident == null) _incident = Keep(device.CreateBuffer<Vector4>(values, BindFlags.ConstantBuffer));
-            else context.UpdateSubresource(values, _incident);
-            var next = device.CreateShaderResourceView(cube);
-            _environment?.Dispose();
-            _environment = next;
-            _gameCube = true;
+            return values;
         }
 
         private void BindEnvironment()
@@ -71,6 +83,7 @@ public sealed partial class NativeParticleRenderer
             else
             {
                 context.PSUnsetConstantBuffers(8, 1);
+                context.PSUnsetShaderResources(25, 1);
                 if (_environment != null) context.PSSetShaderResource(4, _environment);
             }
         }

@@ -9,11 +9,15 @@ using Arkive.Core.Inspection;
 using Arkive.Core.Materials;
 using Arkive.Core.StaticMeshes;
 using Arkive.Core.Textures;
+using Arkive.Core.Viewer.Shaders;
 
 namespace Arkive.Core.Discovery;
 
 /// <summary>A range of <see cref="ZoneMapScene"/>'s binary file: its byte offset and element count.</summary>
 public sealed record ZoneSceneRange(long Offset, int Count);
+
+/// <summary>A separately deployed mesh and its world transform, in viewer metres.</summary>
+public sealed record ZoneProp(string Mesh, Matrix4x4 World);
 
 public sealed record ZoneAttractor(float[] Position, float Range, float Strength, float Exponent);
 
@@ -28,9 +32,29 @@ public sealed record ZoneSceneMesh(string Key, ZoneSceneRange Positions, ZoneSce
 {
     /// <summary>The mesh's second set of texture coordinates, which lay it on its placements' baked lightmaps.</summary>
     public ZoneSceneRange? LightmapUvs { get; init; }
+    /// <summary>Signed unit tangent and bitangent sign in the viewer's coordinate system.</summary>
+    public ZoneSceneRange? Tangents { get; init; }
+    /// <summary>RGBA8 vertex colours for authored surface masks, white if absent.</summary>
+    public ZoneSceneRange? Colours { get; init; }
 }
 
-public sealed record ZoneSceneTexture(string Key, string File, string Format, int Width, int Height, float[] Colour);
+public sealed record ZoneSceneTexture(string Key, string File, string Format, int Width, int Height, float[] Colour)
+{
+    // No override for generated lightmaps and packages without a verified property stream.
+    // A missing SRGB *tag* in a valid stream is UE3's default true, including the
+    // master BG_Base_PBR's shared ORM texture. Most custom ORM textures opt out.
+    public bool? Srgb { get; init; }
+    public int PreviewLimit { get; init; }
+
+    internal static bool? ReadSrgb(long? streamOffset, IReadOnlyList<TexturePropertyEvidence> properties)
+    {
+        if (streamOffset == null) return null;
+        TexturePropertyEvidence? Find(string name) =>
+            properties.FirstOrDefault(p => p.Name.Equals(name, StringComparison.OrdinalIgnoreCase));
+        return TexturePropertyProbe.SamplesSrgb(new(Find("srgb")?.NumericValue != 0,
+            Find("compressionsettings")?.ValuePreview, Find("format")?.ValuePreview));
+    }
+}
 
 /// <summary>
 /// A material as the overview draws it: its colour texture times its tint (diffuse_color x diffuse_brightness), plus
@@ -52,7 +76,18 @@ public sealed record ZoneSceneMaterial(string Key, int Diffuse, float[] Tint, in
 
     public float Metalness { get; init; }
     public ZoneSurface? Surface { get; init; }
+    public ZoneReflection? Reflection { get; init; }
+    public ZoneOverlay? Overlay { get; init; }
+    public bool BaseShader { get; init; }
+    /// <summary>Only set for a resolved, single-sided opaque material. Unknown surfaces keep both faces.</summary>
+    public bool CullBackFaces { get; init; }
+    public ZoneCloud? Cloud { get; init; }
+    public bool BeforeTransition { get; init; }
+    public bool AfterTransition { get; init; }
+    public float TilingYScale { get; init; } = 1;
     public float Opacity { get; init; } = 1;
+    public int OpacityMap { get; init; } = -1;
+    public float OpacityFalloff { get; init; }
     public float Saturation { get; init; } = 1;
     public bool Translucent { get; init; }
 }
@@ -61,6 +96,7 @@ public sealed record ZoneSurface(int Orm, int DetailNormal, float DetailTiling, 
     float Occlusion, float Roughness, float Metalness, float OcclusionPower, float RoughnessPower, float MetalnessPower,
     float Specular, float MetalBrightness, float NonMetalBrightness)
 {
+    public ZonePbr? Pbr { get; init; }
     public float[] MetalTint { get; init; } = [1, 1, 1];
     public float MetalRoughness { get; init; } = 1;
     public float MetalRoughnessPower { get; init; } = 1;
@@ -72,9 +108,9 @@ public sealed record ZoneSurface(int Orm, int DetailNormal, float DetailTiling, 
     public static ZoneSurface From(int orm, int detail, IReadOnlyDictionary<string, float> scalars, Vector3? metalTint = null,
         Vector3? reflectionTint = null)
     {
-        float Read(string name, float fallback = 1, float min = 0, float max = 16) =>
+        float Read(string name, float fallback = 1, float min = 0, float max = 100) =>
             scalars.TryGetValue(name, out var value) && float.IsFinite(value) ? Math.Clamp(value, min, max) : fallback;
-        return new(orm, detail, Read("detail_normal_tiling", 1, .001f, 1024), Read("detail_normal_intensity", 1, 0, 3),
+        return new(orm, detail, Read("detail_normal_tiling", 1, 0, 1024), Read("detail_normal_intensity", 1, 0, 16),
             Read("ao_intensity"), Read("roughness_intensity"), Read("metallic_intensity"), Read("ao_power", 1, .001f),
             Read("roughness_power", 1, .001f), Read("metallic_power", 1, .001f), Read("specular_pbr_intensity", .5f, 0, 1),
             Read("metallic_brightness") * Read("metallicmask_diffuse_brightness"), Read("nonmetallic_brightness"))
@@ -98,7 +134,10 @@ public sealed record ZoneSurface(int Orm, int DetailNormal, float DetailTiling, 
 /// hidden: drawn as plain meshes they would cover the map.</param>
 public sealed record ZoneSceneBatch(int Mesh, IReadOnlyList<int> Materials, ZoneSceneRange Matrices, string Layer = "solid")
 {
+    public string? ActorLayer { get; init; }
     public uint LightingChannels { get; init; } = 1;
+    public ZoneProbe? Probe { get; init; }
+    public int SortPriority { get; init; }
     /// <summary>The page of baked light the placements use (an index into <see cref="ZoneMapScene.Lightmaps"/>), or -1.</summary>
     public int Lightmap { get; init; } = -1;
 
@@ -119,6 +158,7 @@ public sealed record ZoneSceneLayer(string Name, int Texture, string? TextureKey
 }
 
 /// <summary>A landscape tile: a height grid already in viewer space, drawn with its ground layers.</summary>
+/// <param name="Uvs">Landscape coordinates are pairs of 32-bit floats, unlike local mesh UVs.</param>
 /// <param name="Weights">Each vertex's weight of each layer (bytes, vertex by vertex, layer by layer).</param>
 public sealed record ZoneSceneTerrain(ZoneSceneRange Positions, ZoneSceneRange Uvs, ZoneSceneRange Indices, int Material,
     IReadOnlyList<ZoneSceneLayer> Layers, ZoneSceneRange? Weights);
@@ -163,15 +203,79 @@ public sealed record ZoneSceneEnvironment(
     public float CharacterShadowedIndirect { get; init; } = 1;
     public float CharacterShadowedContrast { get; init; } = 1;
     public float[]? OppositeFogColour { get; init; }
-    public float OppositeFogBrightness { get; init; } = 1;
-    public float FogTerminatorAngle { get; init; } = 90;
+    public float OppositeFogBrightness { get; init; } = .2f;
+    public float FogTerminatorAngle { get; init; } = 45;
+    public bool Enabled { get; init; } = true;
+    public float Priority { get; init; }
+    public IReadOnlyList<ZoneVolumeSwitch> Switches { get; init; } = [];
+
+    /// <summary>Named endpoint of a scripted blend. Only used on explicit selection.</summary>
+    public string? Blend { get; init; }
+
+    internal bool Active(string? trigger)
+    {
+        if (trigger == null) return Enabled;
+        bool? state = null;
+        foreach (var command in Switches)
+        {
+            if (!command.Event.Equals(trigger, StringComparison.OrdinalIgnoreCase)) continue;
+            if (state.HasValue && state != command.Enabled) return Enabled;
+            state = command.Enabled;
+        }
+        return state ?? Enabled;
+    }
 }
 
 public sealed record ZoneSceneLight(float[] Position, float[] Direction, float[] Colour, float Brightness,
-    float Radius, float Falloff, float InnerCone, float OuterCone, uint Channels);
+    float Radius, float Falloff, float InnerCone, float OuterCone, uint Channels)
+{
+    public string? ActorLayer { get; init; }
+
+    /// <summary>Rank lights by their reach near the subject. A directional light's
+    /// editor location is immaterial, but only if a submitted material receives it.</summary>
+    public static IEnumerable<ZoneSceneLight> ForView(IReadOnlyList<ZoneSceneLight> lights,
+        Vector3 focus, uint receivers, int limit)
+    {
+        // Match the native actor's low five channel bits, even if the stage
+        // geometry only uses a custom channel. Terrain receives channel 1.
+        receivers |= 31;
+        return lights.Where(light => (light.Channels & receivers) != 0 && light.Brightness > 0)
+            .Select(light => (Light: light, Delta: new Vector3(light.Position) - focus))
+            .Where(x => x.Light.Radius == 0 || x.Delta.Length() <= x.Light.Radius + 40)
+            .OrderByDescending(x => x.Light.Radius == 0)
+            .ThenByDescending(x => Contribution(x.Light, x.Delta))
+            .ThenBy(x => x.Delta.LengthSquared())
+            .Take(limit).Select(x => x.Light);
+    }
+
+    private static float Contribution(ZoneSceneLight lamp, Vector3 delta)
+    {
+        var rgb = new Vector3(lamp.Colour);
+        float intensity = lamp.Brightness * MathF.Max(rgb.X, MathF.Max(rgb.Y, rgb.Z));
+        if (lamp.Radius == 0) return intensity;
+        float distance = delta.Length();
+        // Estimate peak illumination over a small neighbourhood, rather than a
+        // single pivot. A nearby rim light can miss the pivot but light the body.
+        const float margin = 3;
+        var d = Math.Max(0, distance - margin) / lamp.Radius;
+        var attenuation = MathF.Pow(Math.Max(0, 1 - d * d), Math.Max(.001f, lamp.Falloff));
+        if (lamp.OuterCone > 0 && distance > margin && attenuation > 0)
+        {
+            var angle = MathF.Acos(Math.Clamp(Vector3.Dot(-delta / distance, new Vector3(lamp.Direction)), -1, 1));
+            var cosine = MathF.Cos(Math.Max(0, angle - MathF.Asin(margin / distance)));
+            var outer = MathF.Cos(Math.Clamp(lamp.OuterCone, 0, 89.9f) * MathF.PI / 180);
+            var inner = MathF.Cos(Math.Clamp(lamp.InnerCone, 0, 89.9f) * MathF.PI / 180);
+            float spot = Math.Clamp((cosine - outer) / Math.Max(.0001f, inner - outer), 0, 1);
+            attenuation *= spot * spot;
+        }
+        return intensity * attenuation;
+    }
+}
 
 public sealed record ZonePostProcess
 {
+    public const float DefaultOcclusionPower = 2.5f;
+    public float OcclusionPower { get; init; } = DefaultOcclusionPower;
     public float ToneScale { get; init; } = 1;
     public float ToneRange { get; init; } = 4;
     public float ToneToe { get; init; }
@@ -190,8 +294,7 @@ public sealed record ZoneSceneArena(float[] Centre, float Size, int Pieces, int 
 /// <summary>
 /// A whole map for the Zone Viewer's 3D view: its meshes (decoded by Arkive itself), where the levels place each one
 /// (static meshes, collections and foliage), the landscape's height grids with their ground layers, every material's
-/// textures (in the game's own compressed formats, at most 512 pixels across, 1024 for ground layers and 256 for
-/// normal maps), the levels' baked lightmaps packed into pages, and the map's lighting, fog and colour grading. Saved as scene.json, scene.bin and DDS files in one folder.
+/// textures (compressed mip chains with higher detail available for nearby arena floors), the levels' baked lightmaps packed into pages, and the map's lighting, fog and colour grading. Saved as scene.json, scene.bin and DDS files in one folder.
 /// Distances are metres, Y up, as in the Asset Viewer. In scene.bin positions and matrices are 32-bit floats,
 /// normals 8-bit, texture coordinates 16-bit floats and indices 16-bit integers, each range on a 4-byte boundary.
 /// </summary>
@@ -221,10 +324,22 @@ public sealed record ZoneMapScene(
     /// </summary>
     public IReadOnlyList<int> Lightmaps { get; init; } = [];
 
+    public IReadOnlyList<ZoneCamera> Cameras { get; init; } = [];
+    public IReadOnlyList<ZoneLayerCommand> LayerCommands { get; init; } = [];
+    public ZoneReflections? Reflections { get; init; }
+    public IReadOnlyDictionary<string, ZoneSceneRange> Captures { get; init; } = new Dictionary<string, ZoneSceneRange>();
+    public IReadOnlyList<ZoneFluidSurface> Fluids { get; init; } = [];
     public IReadOnlyList<ZoneSceneLight> Lights { get; init; } = [];
+    public IReadOnlyList<ZoneSkyLight> SkyLights { get; init; } = [];
+    public uint SunChannels { get; init; } = uint.MaxValue;
     public IReadOnlyList<ZoneAttractor> Attractors { get; init; } = [];
 
-    public const int CurrentVersion = 18;
+    public IReadOnlyList<ZoneEmitter> Emitters { get; init; } = [];
+
+    /// <summary>Byte range of packed Lightmass samples in scene.bin.</summary>
+    public ZoneSceneRange? LightVolume { get; init; }
+
+    public const int CurrentVersion = 46;
     public const string FileName = "scene.json";
     public const string DataFileName = "scene.bin";
 
@@ -254,7 +369,8 @@ public sealed partial class ZoneMapSceneBuilder(
     IReadOnlyDictionary<string, (PackageIndexDocument Document, IndexedAsset Asset)> indexed,
     IChunkProtectionProvider protectionProvider,
     NativeTextureExportService? textureExport,
-    bool includeArenaFloors = false)
+    bool includeArenaFloors = false,
+    ShaderCacheIndex? shaderIndex = null)
 {
     // A mesh is drawn at its most detailed level with at most this many vertices (else its least detailed).
     private const int VertexBudget = 65_000;
@@ -273,15 +389,19 @@ public sealed partial class ZoneMapSceneBuilder(
     /// package can hold a redirector or a material of the same name, which the plain key may find instead.
     /// </summary>
     public const string StaticMeshSuffix = "|staticmesh";
+    internal IReadOnlyList<ZoneProp> ArenaProps { get; init; } = [];
 
     private (PackageIndexDocument Document, IndexedAsset Asset) MeshEntry(string key) =>
         indexed.TryGetValue(key + StaticMeshSuffix, out var mesh) ? mesh : indexed.GetValueOrDefault(key);
 
     private sealed record Placement(string Mesh, string?[] Materials, Matrix4x4 World, bool Cutscene)
     {
+        public string? ActorLayer { get; init; }
         public bool HiddenFloor { get; init; }
         public uint LightingChannels { get; init; } = 1;
         public PlacedLightmap? Lightmap { get; init; }
+        public ZoneProbe? Probe { get; init; }
+        public int SortPriority { get; init; }
     }
 
     /// <summary>A placement's baked lightmap: its two textures in its level and where on them the placement lies.</summary>
@@ -297,14 +417,24 @@ public sealed partial class ZoneMapSceneBuilder(
         string? Lut, IReadOnlyList<LevelProperty>? Settings)
     {
         public string? Cubemap { get; init; }
+        public string? Blend { get; init; }
+        public IReadOnlyList<LevelProperty>? BlendSettings { get; init; }
+        public bool Enabled { get; init; }
+        public float Priority { get; init; }
+        public IReadOnlyList<ZoneVolumeSwitch> Switches { get; init; } = [];
     }
 
     private readonly ConcurrentBag<Placement> _placements = [];
     private readonly ConcurrentBag<Tile> _tiles = [];
     private readonly ConcurrentBag<Environment> _environments = [];
+    private readonly ConcurrentBag<ZoneCamera> _cameras = [];
+    private readonly ConcurrentBag<ZoneLayerCommand> _layerCommands = [];
     private readonly ConcurrentBag<ZoneSceneLight> _lights = [];
     private readonly ConcurrentBag<ZoneAttractor> _attractors = [];
-    private readonly ConcurrentBag<(Vector3 Direction, Vector3 Colour, float Brightness)> _suns = [];
+    private readonly ConcurrentBag<(string Name, Vector3 Direction, Vector3 Colour, float Brightness, uint Channels)> _suns = [];
+
+    private (string Name, Vector3 Direction, Vector3 Colour, float Brightness, uint Channels) Sun =>
+        _suns.OrderBy(s => s.Name, StringComparer.OrdinalIgnoreCase).FirstOrDefault();
     // The map's own settings, used wherever no environment volume applies: WorldInfo's default post-process
     // settings and environment colour, and the level's height fog.
     private (IReadOnlyList<LevelProperty> World, string? Lut, string? Cubemap)? _world;
@@ -328,8 +458,20 @@ public sealed partial class ZoneMapSceneBuilder(
             progress?.Report(new ZoneSceneProgress("Reading where the map places its meshes", Interlocked.Increment(ref completed), levels.Length));
         }).ConfigureAwait(false);
 
-        var meshKeys = _placements.Select(placement => placement.Mesh).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
         var meshes = new ConcurrentDictionary<string, DecodedMesh>(StringComparer.OrdinalIgnoreCase);
+        var ring = await AddRingAsync(meshes, cancellationToken).ConfigureAwait(false);
+        foreach (var prop in ArenaProps)
+        {
+            // The same blockers appear twice on the small, post-collapse disc.
+            // With the intact outer ring only the perimeter set belongs here.
+            if (ring is { } centre && prop.Mesh is "itr_02315.itr_02315_sk" or "itr_02316.itr_02316_sk" &&
+                Vector3.DistanceSquared(centre, prop.World.Translation) < 7 * 7) continue;
+            var asset = MeshEntry(prop.Mesh);
+            if (asset.Document != null && asset.Asset.ClassName.Equals("StaticMesh", StringComparison.OrdinalIgnoreCase))
+                _placements.Add(new Placement(prop.Mesh, [], prop.World, false));
+        }
+        var meshKeys = _placements.Select(placement => placement.Mesh).Distinct(StringComparer.OrdinalIgnoreCase)
+            .Where(key => !meshes.ContainsKey(key)).ToArray();
         completed = 0;
         await Parallel.ForEachAsync(meshKeys.GroupBy(key => key[..key.IndexOf('.')], StringComparer.OrdinalIgnoreCase),
             Options(cancellationToken), (group, token) =>
@@ -348,10 +490,19 @@ public sealed partial class ZoneMapSceneBuilder(
         var terrainMaterials = _tiles.Select(tile => tile.Material).OfType<string>().ToHashSet(StringComparer.OrdinalIgnoreCase);
         Directory.CreateDirectory(Path.Combine(directory, "t"));
         completed = 0;
+        var fluidMaterials = _fluids.Select(f => f.Material).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+        var instances = await ReadInstancesAsync(materialKeys.Union(fluidMaterials, StringComparer.OrdinalIgnoreCase).ToArray(),
+            cancellationToken).ConfigureAwait(false);
+        var water = new Dictionary<string, ZoneWater>(StringComparer.OrdinalIgnoreCase);
+        foreach (var key in fluidMaterials)
+            if (Values(key, instances) is { } instance &&
+                await ReadWaterAsync(instance, directory, cancellationToken).ConfigureAwait(false) is { } layer)
+                water[key] = layer;
         await Parallel.ForEachAsync(materialKeys, Options(cancellationToken), async (key, token) =>
         {
-            materials[key] = await ReadMaterialAsync(key, directory, token).ConfigureAwait(false);
-            if (terrainMaterials.Contains(key)) layers[key] = await ReadLayersAsync(key, directory, token).ConfigureAwait(false);
+            var values = Values(key, instances);
+            materials[key] = await ReadMaterialAsync(key, values, directory, token).ConfigureAwait(false);
+            if (terrainMaterials.Contains(key)) layers[key] = await ReadLayersAsync(values, directory, token).ConfigureAwait(false);
             progress?.Report(new ZoneSceneProgress("Reading the materials and their textures", Interlocked.Increment(ref completed), materialKeys.Length));
         }).ConfigureAwait(false);
 
@@ -370,17 +521,32 @@ public sealed partial class ZoneMapSceneBuilder(
         progress?.Report(new ZoneSceneProgress("Reading the lighting and colour grading", 0, 0));
         var arenas = Arenas(meshes);
         var focus = arenas.Count > 0 ? (arenas[0].Centre, arenas[0].Size) : Focus(meshes, _environments.Select(environment => environment.Centre).ToArray());
+        var defaults = await DefaultEnvironmentAsync(focus.Centre, directory, cancellationToken).ConfigureAwait(false);
         var environments = new List<ZoneSceneEnvironment>();
         foreach (var environment in _environments.OrderBy(item => item.Name, StringComparer.OrdinalIgnoreCase))
-            environments.Add(await ReadEnvironmentAsync(environment, directory, environments.Count, cancellationToken).ConfigureAwait(false));
-        environments.Insert(0, await DefaultEnvironmentAsync(focus.Centre, directory, cancellationToken).ConfigureAwait(false));
+            environments.Add(await ReadEnvironmentAsync(environment, directory, environments.Count, defaults.Lut, cancellationToken).ConfigureAwait(false));
+        environments.Insert(0, defaults);
         var chosen = LightingAt(environments, focus.Centre);
+        await ReadComponentProbesAsync(cancellationToken).ConfigureAwait(false);
         progress?.Report(new ZoneSceneProgress("Saving the map", 0, 0));
         var scene = Write(map, directory, meshes, materials, layers, baked, environments, chosen, focus) with
         {
             Arenas = arenas.Select(arena => new ZoneSceneArena(Array(arena.Centre), arena.Size, arena.Pieces, LightingAt(environments, arena.Centre))).ToArray(),
             Lightmaps = pages,
+            Reflections = ZoneReflections.Read(_world?.World ?? []),
+            Fluids = _fluids.Where(f => water.ContainsKey(f.Material)).OrderBy(f => f.Priority)
+                .ThenBy(f => f.Material, StringComparer.Ordinal).ThenBy(f => f.Centre[0]).ThenBy(f => f.Centre[2])
+                .Select(f => f with { Water = water[f.Material] }).ToArray(),
             Attractors = _attractors.OrderBy(a => a.Position[0]).ThenBy(a => a.Position[1]).ThenBy(a => a.Position[2]).Take(256).ToArray(),
+            Cameras = _cameras.OrderBy(c => c.Minimum[0]).ThenBy(c => c.Minimum[1]).ThenBy(c => c.Minimum[2])
+                .ThenBy(c => c.Distance).ThenBy(c => c.Fov).ToArray(),
+            LayerCommands = _layerCommands.Distinct().OrderBy(c => c.Event, StringComparer.Ordinal)
+                .ThenBy(c => c.Layer, StringComparer.Ordinal).ThenBy(c => c.Show).ToArray(),
+            Emitters = _emitters.OrderBy(e => e.System, StringComparer.Ordinal)
+                .ThenBy(e => e.Position.X).ThenBy(e => e.Position.Y).ThenBy(e => e.Position.Z).ToArray(),
+            SunChannels = Sun.Direction == default ? uint.MaxValue : Sun.Channels,
+            SkyLights = _skyLights.OrderBy(l => l.Channels).ThenBy(l => l.UpperBrightness)
+                .ThenBy(l => l.LowerBrightness).ThenBy(l => l.Upper[0]).ToArray(),
             Lights = _lights.OrderBy(l => l.Position[0]).ThenBy(l => l.Position[1]).ThenBy(l => l.Position[2])
                 .ThenBy(l => l.Channels).ThenBy(l => l.Brightness).ToArray(),
         };
@@ -401,25 +567,98 @@ public sealed partial class ZoneMapSceneBuilder(
                alias[stem.Length..].StartsWith("scene", StringComparison.OrdinalIgnoreCase);
     });
 
+    private byte[]? _lightVolume;
+
     private async Task ReadLevelAsync(ZoneMap map, string alias, CancellationToken cancellationToken)
     {
         var cutscene = IsCutsceneLevel(map, alias);
         var catalog = new AssetCatalogReader(protectionProvider: protectionProvider).Read(packageFiles[alias]);
         using var logical = new LogicalPackageStream(catalog.Summary, protectionProvider);
         var byIndex = catalog.Assets.ToDictionary(asset => asset.ExportIndex);
-        var actors = new Dictionary<int, Matrix4x4?>();
+        var actors = new Dictionary<int, (Matrix4x4? Transform, string? Layer)>();
+        var hasLayers = catalog.Names.Any(n => n.Value.Contains("_layer_hidden", StringComparison.OrdinalIgnoreCase));
+        var hasToggles = !cutscene && catalog.Assets.Any(e => IsEnvironmentVolume(e.ClassName))
+            && catalog.Assets.Any(e => e.ClassName.Equals("seqact_toggle", StringComparison.OrdinalIgnoreCase));
+        var volumeSwitches = new Dictionary<int, ZoneVolumeSwitch[]>();
+        if (hasToggles || hasLayers && catalog.Assets.Any(e => e.ClassName.Equals("efseqact_layeractorvisible", StringComparison.OrdinalIgnoreCase)))
+        {
+            var triggers = new List<IReadOnlyList<LevelProperty>>();
+            var actions = new Dictionary<int, IReadOnlyList<LevelProperty>>();
+            var toggles = new Dictionary<int, IReadOnlyList<LevelProperty>>();
+            var variables = new Dictionary<int, int>();
+            foreach (var entry in catalog.Assets)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                string kind = entry.ClassName.ToLowerInvariant();
+                if (kind is not ("seqevent_remoteevent" or "efseqact_layeractorvisible") &&
+                    !(hasToggles && kind is "seqact_toggle" or "seqvar_object")) continue;
+                if (entry.SerialSize is <= 0 or > 1048576 ||
+                    LevelProperties.Read(Bytes(logical, entry), catalog.Names, out _) is not { } fields) continue;
+                switch (kind)
+                {
+                    case "seqevent_remoteevent": triggers.Add(fields); break;
+                    case "seqact_toggle": toggles[entry.ExportIndex] = fields; break;
+                    case "seqvar_object": variables[entry.ExportIndex] = fields.Object("objvalue"); break;
+                    default: actions[entry.ExportIndex] = fields; break;
+                }
+            }
+            if (actions.Count > 0)
+                foreach (var trigger in triggers)
+                    foreach (var command in ZoneLayerVisibility.Commands(catalog.Names, trigger, actions))
+                        _layerCommands.Add(command);
+            if (toggles.Count > 0)
+                volumeSwitches = triggers.SelectMany(t => ZoneLayerVisibility.VolumeSwitches(catalog.Names, t, toggles, variables))
+                    .GroupBy(x => x.Volume).ToDictionary(g => g.Key, g => g.Select(x => x.Command).Distinct()
+                        .OrderBy(c => c.Event, StringComparer.Ordinal).ToArray());
+        }
         foreach (var asset in catalog.Assets)
         {
             cancellationToken.ThrowIfCancellationRequested();
             var type = asset.ClassName.ToLowerInvariant();
+            if (!cutscene && type == "level" && alias.Equals(map.Key, StringComparison.OrdinalIgnoreCase) &&
+                asset.SerialSize is > 0 and <= 32 * 1024 * 1024)
+            {
+                _lightVolume ??= ZoneLightVolume.Read(Bytes(logical, asset));
+                continue;
+            }
             if (type == "landscapecomponent")
             {
                 await ReadLandscapeAsync(alias, catalog, logical, byIndex, asset, cancellationToken).ConfigureAwait(false);
                 continue;
             }
+            if (!cutscene && type == "efchangeplayercameravolume")
+            {
+                if (asset.SerialSize is > 0 and <= 1048576 && LevelProperties.Read(Bytes(logical, asset), catalog.Names, out _) is { } fields)
+                {
+                    var (minimum, maximum) = VolumeBox(catalog, logical, byIndex, fields);
+                    if (ZoneCamera.Volume(fields, minimum, maximum) is { } camera) _cameras.Add(camera);
+                }
+                continue;
+            }
+            if (!cutscene && type == "cameraactor" && (alias.EndsWith("_camera", StringComparison.OrdinalIgnoreCase) ||
+                alias.EndsWith("_ldesign", StringComparison.OrdinalIgnoreCase)))
+            {
+                if (asset.SerialSize is > 0 and <= 1048576 && LevelProperties.Read(Bytes(logical, asset), catalog.Names, out _) is { } fields &&
+                    fields.Vector("relativelocation") is { } offset && fields.Float("fovangle") is { } fov &&
+                    byIndex.TryGetValue(fields.Object("base"), out var parent) && parent.SerialSize is > 0 and <= 1048576 &&
+                    parent.ClassName.Equals("cameraactor", StringComparison.OrdinalIgnoreCase) &&
+                    LevelProperties.Read(Bytes(logical, parent), catalog.Names, out _)?.Vector("location") is { } pivot &&
+                    ZoneCamera.Boom(ToViewer(pivot), ToViewer(offset), fov) is { } camera) _cameras.Add(camera);
+                continue;
+            }
             if (!cutscene && type == "efenvironmentinfodata")
             {
-                ReadEnvironment(alias, catalog, logical, byIndex, asset);
+                ReadEnvironment(alias, catalog, logical, byIndex, asset, volumeSwitches);
+                continue;
+            }
+            if (!cutscene && type == "fluidsurfacecomponent")
+            {
+                ReadFluid(alias, catalog, logical, byIndex, asset);
+                continue;
+            }
+            if (!cutscene && type == "emitter")
+            {
+                ReadEmitter(alias, catalog, logical, byIndex, asset);
                 continue;
             }
             if (!cutscene && type == "worldattractor")
@@ -448,10 +687,15 @@ public sealed partial class ZoneMapSceneBuilder(
             }
             if (!cutscene && type is "pointlightmovable" or "spotlightmovable" or "directionallightmovable")
             {
-                ReadLight(catalog, logical, byIndex, asset, type);
+                if (ReadLight(catalog, logical, byIndex, asset, type) is { } lamp) _lights.Add(lamp);
                 continue;
             }
-            if (!cutscene && type == "dominantdirectionallight")
+            if (!cutscene && type == "skylightcomponent")
+            {
+                ReadSkyLight(catalog, logical, asset);
+                continue;
+            }
+            if (!cutscene && type is "dominantdirectionallight" or "dominantdirectionallightmovable")
             {
                 ReadSun(catalog, logical, byIndex, asset);
                 continue;
@@ -469,6 +713,11 @@ public sealed partial class ZoneMapSceneBuilder(
                 _fog ??= LevelProperties.Read(Bytes(logical, asset), catalog.Names, out _);
                 continue;
             }
+            if (includeArenaFloors && type.EndsWith("skeletalmeshcomponent", StringComparison.Ordinal))
+            {
+                ReadRingActor(alias, catalog, logical, byIndex, asset);
+                continue;
+            }
             if (!type.EndsWith("staticmeshcomponent", StringComparison.Ordinal)) continue;
             var bytes = Bytes(logical, asset);
             var properties = LevelProperties.Read(bytes, catalog.Names, out var end);
@@ -480,7 +729,7 @@ public sealed partial class ZoneMapSceneBuilder(
             var hidden = properties.Bool("hiddengame");
             if (hidden && (!includeArenaFloors || cutscene || type != "staticmeshcomponent" ||
                 !mesh.Contains("_floor", StringComparison.OrdinalIgnoreCase))) continue;
-            var overrides = properties.Objects("materials").Select(reference => Reference(catalog, reference, alias)).ToArray();
+            var overrides = properties.Objects("materials").Select(reference => MaterialSlot(catalog, reference, alias)).ToArray();
             if (helper && !HasSurfaceOverride(overrides)) continue;
             var local = ComponentTransform(properties);
             var tail = bytes[end..];
@@ -490,22 +739,27 @@ public sealed partial class ZoneMapSceneBuilder(
                 ? new PlacedLightmap(alias, byIndex[found.Colour], byIndex[found.Directions], found.ColourScale, found.DirectionScale, found.Place)
                 : null;
             var outer = catalog.Exports[asset.ExportIndex - 1].OuterIndex;
-            if (!actors.TryGetValue(outer, out var actor))
-                actors[outer] = actor = byIndex.TryGetValue(outer, out var owner) ? ActorTransform(catalog, logical, owner) : Matrix4x4.Identity;
-            if (actor is null) continue;
+            if (!actors.TryGetValue(outer, out var frame))
+                actors[outer] = frame = byIndex.TryGetValue(outer, out var owner)
+                    ? ActorTransform(catalog, logical, owner, hasLayers) : (Matrix4x4.Identity, null);
+            if (frame.Transform is not { } actor) continue;
             var channels = LightingChannels(properties, catalog, 1);
+            var probe = ZoneProbe.Read(properties, id => Reference(catalog, id, alias));
+            var priority = properties.Int("translucencysortpriority") ?? 0;
             if (type.Contains("instanced", StringComparison.Ordinal))
             {
                 // Each instance has its own corner of the component's lightmap.
                 foreach (var (instance, bias) in InstanceEntries(tail))
-                    _placements.Add(new Placement(mesh, overrides, ToViewer(instance * local * actor.Value), cutscene)
+                    _placements.Add(new Placement(mesh, overrides, ToViewer(instance * local * actor), cutscene)
                     {
+                        ActorLayer = frame.Layer,
                         LightingChannels = channels,
+                        Probe = probe, SortPriority = priority,
                         Lightmap = lightmap is null ? null : lightmap with { Place = new Vector4(lightmap.Place.X, lightmap.Place.Y, bias.X, bias.Y) },
                     });
             }
-            else _placements.Add(new Placement(mesh, overrides, ToViewer(local * actor.Value), cutscene)
-                { Lightmap = lightmap, HiddenFloor = hidden, LightingChannels = channels });
+            else _placements.Add(new Placement(mesh, overrides, ToViewer(local * actor), cutscene)
+                { ActorLayer = frame.Layer, Lightmap = lightmap, HiddenFloor = hidden, LightingChannels = channels, Probe = probe, SortPriority = priority });
         }
     }
 
@@ -522,14 +776,17 @@ public sealed partial class ZoneMapSceneBuilder(
     /// An actor's placement; components in a static mesh collection carry their own and the collection none. Null
     /// for an actor whose components never draw in game.
     /// </summary>
-    private static Matrix4x4? ActorTransform(AssetCatalog catalog, LogicalPackageStream logical, AssetCatalogEntry actor)
+    private static (Matrix4x4? Transform, string? Layer) ActorTransform(AssetCatalog catalog, LogicalPackageStream logical,
+        AssetCatalogEntry actor, bool hasLayers)
     {
         var type = actor.ClassName.ToLowerInvariant();
-        if (type.Contains("collection", StringComparison.Ordinal)) return Matrix4x4.Identity;
-        if (type.Contains("volume", StringComparison.Ordinal) || type.Contains("brush", StringComparison.Ordinal)) return null;
+        var collection = type.Contains("collection", StringComparison.Ordinal);
+        if (collection && !hasLayers) return (Matrix4x4.Identity, null);
+        if (type.Contains("volume", StringComparison.Ordinal) || type.Contains("brush", StringComparison.Ordinal)) return default;
         var properties = LevelProperties.Read(Bytes(logical, actor), catalog.Names, out _) ?? [];
-        if (properties.Bool("bhidden")) return null;
-        return ActorMatrix(properties);
+        if (!collection && properties.Bool("bhidden")) return default;
+        return (collection ? Matrix4x4.Identity : ActorMatrix(properties),
+            hasLayers ? ZoneLayerVisibility.Groups(properties.Text("layer")) : null);
     }
 
     private static Matrix4x4 ActorMatrix(IReadOnlyList<LevelProperty> properties)
@@ -668,7 +925,7 @@ public sealed partial class ZoneMapSceneBuilder(
         }
         var material = Reference(catalog, materialRef, alias);
         var outer = catalog.Exports[component.ExportIndex - 1].OuterIndex;
-        var proxy = byIndex.TryGetValue(outer, out var owner) ? ActorTransform(catalog, logical, owner) ?? Matrix4x4.Identity : Matrix4x4.Identity;
+        var proxy = byIndex.TryGetValue(outer, out var owner) ? ActorTransform(catalog, logical, owner, false).Transform ?? Matrix4x4.Identity : Matrix4x4.Identity;
         var picture = await DecodePictureAsync(packageFiles[alias], alias, heightmap, 0, cancellationToken).ConfigureAwait(false);
         if (picture is null) return;
         var width = (int)Math.Round(1 / scaleBias.X);
@@ -700,25 +957,30 @@ public sealed partial class ZoneMapSceneBuilder(
                 var corner = (uint)(y * size + x);
                 indices.AddRange([corner, corner + (uint)size, corner + 1, corner + 1, corner + (uint)size, corner + (uint)size + 1]);
             }
-        var (layers, weights) = await ReadBlendAsync(alias, catalog, byIndex, properties, quads, subsectionQuads, cancellationToken)
+        var (layers, weights, holes) = await ReadBlendAsync(alias, catalog, logical, byIndex, properties, quads, subsectionQuads, cancellationToken)
             .ConfigureAwait(false);
-        _tiles.Add(new Tile(positions, uvs, indices.ToArray(), material, layers, weights));
+        var surface = ClipLandscape(positions, uvs, indices.ToArray(), weights, layers.Length, holes);
+        if (surface.Indices.Length > 0)
+            _tiles.Add(new Tile(surface.Positions, surface.Uvs, surface.Indices, material, layers, surface.Weights));
     }
 
     /// <summary>
     /// How much of each ground layer every vertex of a tile shows: the tile's blend masks (weight maps, one layer per
     /// colour channel) as WeightmapLayerAllocations assigns them. Empty when they cannot be read.
     /// </summary>
-    private async Task<(string[] Layers, byte[]? Weights)> ReadBlendAsync(string alias, AssetCatalog catalog,
-        Dictionary<int, AssetCatalogEntry> byIndex, IReadOnlyList<LevelProperty> properties, int quads, int subsectionQuads,
+    private async Task<(string[] Layers, byte[]? Weights, byte[]? Holes)> ReadBlendAsync(string alias, AssetCatalog catalog,
+        LogicalPackageStream logical, Dictionary<int, AssetCatalogEntry> byIndex, IReadOnlyList<LevelProperty> properties, int quads, int subsectionQuads,
         CancellationToken cancellationToken)
     {
-        var allocations = properties.Structs("weightmaplayerallocations", catalog.Names)
-            .Select(item => (Layer: item.Text("layername"), Texture: item.Byte("weightmaptextureindex") ?? 0, Channel: item.Byte("weightmaptexturechannel") ?? 0))
-            .Where(item => item.Layer is not null && !item.Layer.Equals("__datalayer__", StringComparison.OrdinalIgnoreCase)
-                && item.Channel is >= 0 and < 4).ToArray();
+        const string dataLayer = "__datalayer__";
+        var entries = properties.Structs("weightmaplayerallocations", catalog.Names)
+            .Select(item => (Layer: item.Text("layername")?.ToLowerInvariant(), Texture: item.Byte("weightmaptextureindex") ?? 0,
+                Channel: item.Byte("weightmaptexturechannel") ?? 0))
+            .Where(item => item.Layer is not null && item.Channel is >= 0 and < 4).ToArray();
         var textures = properties.Objects("weightmaptextures");
-        if (allocations.Length == 0 || textures.Length == 0) return ([], null);
+        if (entries.Length == 0 || textures.Length == 0) return ([], null, null);
+        var allocations = entries.Where(item => item.Layer != dataLayer).ToArray();
+        var masks = entries.Where(item => item.Layer == dataLayer).ToArray();
         var pictures = new RgbaImage?[textures.Length];
         for (var index = 0; index < textures.Length; index++)
             if (byIndex.TryGetValue(textures[index], out var texture))
@@ -726,49 +988,81 @@ public sealed partial class ZoneMapSceneBuilder(
         var scaleBias = properties.Vector4("weightmapscalebias") ?? new Vector4(1f / (quads + 1), 1f / (quads + 1), 0, 0);
         var size = quads + 1;
         var weights = new byte[size * size * allocations.Length];
+        byte[]? holes = null;
+        // Verify the layer assignment against the tile's generated material, including the
+        // texture size. A missing or mismatched layer must never remove a walkable floor.
+        if (masks is [{ Texture: var slot }] && slot < pictures.Length && pictures[slot] is { } mask &&
+            byIndex.TryGetValue(properties.Object("materialinstance"), out var instance) &&
+            instance.ClassName.Equals("landscapematerialinstanceconstant", StringComparison.OrdinalIgnoreCase) &&
+            LevelProperties.Read(Bytes(logical, instance), catalog.Names, out _) is { } fields &&
+            fields.Int("dataweightmapindex") == slot && fields.Int("dataweightmapsize") == mask.Width && mask.Width == mask.Height)
+            holes = new byte[size * size];
         for (var y = 0; y < size; y++)
             for (var x = 0; x < size; x++)
             {
                 var vertex = y * size + x;
-                for (var layer = 0; layer < allocations.Length; layer++)
+                for (var layer = 0; layer < allocations.Length + (holes == null ? 0 : 1); layer++)
                 {
-                    var (_, textureIndex, channel) = allocations[layer];
+                    var (_, textureIndex, channel) = layer < allocations.Length ? allocations[layer] : masks[0];
                     if (textureIndex >= pictures.Length || pictures[textureIndex] is not { } picture) continue;
                     var offsetX = (int)Math.Round(scaleBias.Z * picture.Width - 0.5);
                     var offsetY = (int)Math.Round(scaleBias.W * picture.Height - 0.5);
                     var px = Math.Clamp(offsetX + x + Math.Min(x / subsectionQuads, Math.Max(0, quads / subsectionQuads - 1)), 0, picture.Width - 1);
                     var py = Math.Clamp(offsetY + y + Math.Min(y / subsectionQuads, Math.Max(0, quads / subsectionQuads - 1)), 0, picture.Height - 1);
-                    weights[vertex * allocations.Length + layer] = picture.Pixels[(py * picture.Width + px) * 4 + channel];
+                    var value = picture.Pixels[(py * picture.Width + px) * 4 + channel];
+                    if (layer == allocations.Length) holes![vertex] = value;
+                    else weights[vertex * allocations.Length + layer] = value;
                 }
             }
-        return (allocations.Select(item => item.Layer!.ToLowerInvariant()).ToArray(), weights);
+        return (allocations.Select(item => item.Layer!).ToArray(), weights, holes);
     }
 
     // ---- Lighting ----
+
+    private static bool IsEnvironmentVolume(string name) =>
+        name.Equals("efenvironmentinfovolume", StringComparison.OrdinalIgnoreCase) ||
+        name.Equals("efenvironmentblendvolume", StringComparison.OrdinalIgnoreCase);
+
+    internal static bool OwnsEnvironment(string name, int export, IReadOnlyList<LevelProperty> volume)
+    {
+        if (!IsEnvironmentVolume(name) || export <= 0) return false;
+        // The game spells this tag without the second n. Blend volumes own a
+        // complete default EFEnvironmentInfoData plus separate transition-only
+        // EFEnvironmentBlendData objects. Never use a transition as the base.
+        int linked = volume.Object("enviromentvalue");
+        if (linked != 0) return linked == export;
+        return name.Equals("efenvironmentinfovolume", StringComparison.OrdinalIgnoreCase) &&
+            volume.Find("enviromentvalue") == null;
+    }
 
     /// <summary>
     /// An environment volume's settings (Lost Ark's EFEnvironmentInfoData: sun, fog, environment colour, and its
     /// post-process settings with the colour-grading table), placed at its volume.
     /// </summary>
     private void ReadEnvironment(string alias, AssetCatalog catalog, LogicalPackageStream logical,
-        Dictionary<int, AssetCatalogEntry> byIndex, AssetCatalogEntry data)
+        Dictionary<int, AssetCatalogEntry> byIndex, AssetCatalogEntry data, IReadOnlyDictionary<int, ZoneVolumeSwitch[]> switches)
     {
-        var properties = LevelProperties.Read(Bytes(logical, data), catalog.Names, out _);
+        var properties = EnvironmentProperties(Bytes(logical, data), catalog.Names);
         if (properties is null) return;
         var outer = catalog.Exports[data.ExportIndex - 1].OuterIndex;
-        // Only an info volume's own settings: blend volumes hold partial overrides for transitions.
-        if (!byIndex.TryGetValue(outer, out var volume) ||
-            !volume.ClassName.Equals("efenvironmentinfovolume", StringComparison.OrdinalIgnoreCase)) return;
+        if (!byIndex.TryGetValue(outer, out var volume) || !IsEnvironmentVolume(volume.ClassName)) return;
         var volumeProperties = LevelProperties.Read(Bytes(logical, volume), catalog.Names, out _) ?? [];
+        if (!OwnsEnvironment(volume.ClassName, data.ExportIndex, volumeProperties)) return;
         // The volume itself holds the post-process settings (colour grading and its look-up table).
         var settings = volumeProperties.Find("settings") is { StructName: "postprocesssettings" } struct1
             ? LevelProperties.ReadAt(struct1.Value, catalog.Names, 0, out _) : null;
         var lut = settings is null ? null : Reference(catalog, settings.Object("colorgrading_lookuptable"), alias);
         var (minimum, maximum) = VolumeBox(catalog, logical, byIndex, volumeProperties);
-        _environments.Add(new Environment($"{alias}.{volume.ObjectName}", (minimum + maximum) / 2, minimum, maximum, properties, lut, settings)
+        var basis = new Environment($"{alias}.{volume.ObjectName}", (minimum + maximum) / 2, minimum, maximum, properties, lut, settings)
         {
-            Cubemap = ObjectName(Reference(catalog, properties.Object("pbr_environmentcubemap"), alias)),
-        });
+            Enabled = volumeProperties.Find("benabled") is not { BoolValue: 0 },
+            Switches = switches.GetValueOrDefault(outer) ?? [],
+            Priority = volumeProperties.Float("priority") ?? volumeProperties.Int("priority") ?? 0,
+            Cubemap = properties.Bool("pbr_override") ? ObjectName(Reference(catalog, properties.Object("pbr_environmentcubemap"), alias)) : null,
+        };
+        _environments.Add(basis);
+        if (volume.ClassName.Equals("efenvironmentblendvolume", StringComparison.OrdinalIgnoreCase))
+            ReadEnvironmentBlends(alias, catalog, logical, byIndex, outer, volumeProperties, basis);
     }
 
     /// <summary>
@@ -835,26 +1129,29 @@ public sealed partial class ZoneMapSceneBuilder(
         return mask;
     }
 
-    private void ReadLight(AssetCatalog catalog, LogicalPackageStream logical, Dictionary<int, AssetCatalogEntry> byIndex,
+    private static ZoneSceneLight? ReadLight(AssetCatalog catalog, LogicalPackageStream logical, Dictionary<int, AssetCatalogEntry> byIndex,
         AssetCatalogEntry actor, string type)
     {
+        if (actor.SerialSize is <= 0 or > 1048576) return null;
         var properties = LevelProperties.Read(Bytes(logical, actor), catalog.Names, out _);
         if (properties is null || properties.Bool("bhidden") || properties.Vector("location") is null ||
             !byIndex.TryGetValue(properties.Object("lightcomponent"), out var component) ||
+            component.SerialSize is <= 0 or > 1048576 ||
             LevelProperties.Read(Bytes(logical, component), catalog.Names, out _) is not { } light ||
-            light.Find("benabled") is { BoolValue: 0 }) return;
+            light.Find("benabled") is { BoolValue: 0 }) return null;
         var channels = LightingChannels(light, catalog, 7);
         var intensity = light.Float("brightness") ?? 1;
         var radius = type == "directionallightmovable" ? 0 : (light.Float("radius") ?? 1024) * .01f;
-        if (channels == 0 || intensity is not (> 0 and <= 65504) || radius is not (>= 0 and <= 100000)) return;
+        if (channels == 0 || intensity is not (> 0 and <= 65504) || radius is not (>= 0 and <= 100000)) return null;
         var frame = ComponentTransform(light) * ActorMatrix(properties);
         var axis = ToViewer(new Vector3(frame.M11, frame.M12, frame.M13));
-        if (!(axis.LengthSquared() > 0)) return;
+        if (!(axis.LengthSquared() > 0) || !float.IsFinite(axis.LengthSquared() + frame.Translation.LengthSquared())) return null;
         var spot = type == "spotlightmovable";
-        _lights.Add(new ZoneSceneLight(Array(ToViewer(frame.Translation)), Array(Vector3.Normalize(axis)),
+        return new ZoneSceneLight(Array(ToViewer(frame.Translation)), Array(Vector3.Normalize(axis)),
             Array(Colour(light, "lightcolor") ?? Vector3.One), intensity, radius,
             Math.Clamp(light.Float("falloffexponent") ?? 2, 0, 128), spot ? light.Float("innerconeangle") ?? 0 : 0,
-            spot ? light.Float("outerconeangle") ?? 44 : 0, channels));
+            spot ? light.Float("outerconeangle") ?? 44 : 0, channels)
+            { ActorLayer = ZoneLayerVisibility.Groups(properties.Text("layer")) };
     }
 
     private void ReadSun(AssetCatalog catalog, LogicalPackageStream logical, Dictionary<int, AssetCatalogEntry> byIndex, AssetCatalogEntry actor)
@@ -865,13 +1162,17 @@ public sealed partial class ZoneMapSceneBuilder(
         var direction = Vector3.Normalize(ToViewer(new Vector3(axis.M11, axis.M12, axis.M13)) * 100);
         var colour = Vector3.One;
         var brightness = 1f;
+        var channels = uint.MaxValue;
         if (byIndex.TryGetValue(properties.Object("lightcomponent"), out var component) &&
-            LevelProperties.Read(Bytes(logical, component), catalog.Names, out _) is { } light)
+            component.SerialSize is > 0 and <= 67108864 &&
+            DominantProperties(Bytes(logical, component), catalog.Names) is { } light)
         {
             colour = Colour(light, "lightcolor") ?? colour;
-            brightness = light.Float("brightness") ?? brightness;
+            channels = LightingChannels(light, catalog, 7);
+            brightness = light.Find("benabled") is { BoolValue: 0 } ? 0 : light.Float("brightness") ?? brightness;
+            if (brightness is not (>= 0 and <= 65504)) brightness = 1;
         }
-        _suns.Add((direction, colour, brightness));
+        _suns.Add((actor.ObjectName, direction, colour, brightness, channels));
     }
 
     // Both viewers decode the scene's colour fields from sRGB, including the floating-point environment tint.
@@ -888,8 +1189,19 @@ public sealed partial class ZoneMapSceneBuilder(
         return new(Srgb(rgb.X), Srgb(rgb.Y), Srgb(rgb.Z));
     }
 
-    private static ZonePostProcess ReadPostProcess(IReadOnlyList<LevelProperty> settings) => new()
+    internal static float ReadOcclusionPower(IReadOnlyList<LevelProperty> settings, float inherited)
     {
+        const string property = "ambientocclusion_occlusionpower";
+        if (settings.Find("boverride_" + property) != null && !settings.Bool("boverride_" + property))
+            return inherited;
+        return settings.Float(property) is float value && float.IsFinite(value) && value >= 0
+            ? Math.Min(32, value) : inherited;
+    }
+
+    private static ZonePostProcess ReadPostProcess(IReadOnlyList<LevelProperty> settings,
+        float occlusionPower = ZonePostProcess.DefaultOcclusionPower) => new()
+    {
+        OcclusionPower = ReadOcclusionPower(settings, occlusionPower),
         ToneScale = settings.Float("scene_tonemapperscale") ?? 1,
         ToneRange = settings.Float("scene_tonemapperrange") ?? 4,
         ToneToe = Math.Clamp(settings.Float("scene_tonemappertoefactor") ?? 0, 0, 1),
@@ -901,19 +1213,61 @@ public sealed partial class ZoneMapSceneBuilder(
         ColourScale = Array(settings.Vector("scene_colorize") ?? Vector3.One),
     };
 
-    private async Task<ZoneSceneEnvironment> ReadEnvironmentAsync(Environment environment, string directory, int number,
+    // UE3 PostProcessVolume.uc sets most bloom/levels overrides to true and the
+    // LUT, colour multiplier and tone controls to false. A checked override can
+    // carry no serialized value when the author chose the class default. In that
+    // case let the normal value reader use the default, not a value from WorldInfo.
+    internal static bool OverridesPostSetting(IReadOnlyList<LevelProperty>? volume, string key)
+    {
+        if (volume == null) return false;
+        var flag = key switch
+        {
+            "colorgrading_lookuptable" => "scene_colorgradinglut",
+            "benablebloom" => "enablebloom",
+            _ => key
+        };
+        return volume.Find("boverride_" + flag) is { } property ? property.BoolValue != 0 :
+            key is not ("scene_colorize" or "scene_tonemapperscale" or "scene_tonemapperrange" or
+                "scene_tonemappertoefactor" or "colorgrading_lookuptable" or "ambientocclusion_occlusionpower");
+    }
+
+    internal static IReadOnlyList<LevelProperty> VolumePostSettings(IReadOnlyList<LevelProperty> world,
+        IReadOnlyList<LevelProperty>? volume)
+    {
+        if (volume == null) return world;
+        var effective = new List<LevelProperty>();
+        foreach (var key in new[] { "bloom_scale", "bloom_threshold", "bloom_screenblendthreshold", "bloom_tint",
+            "dof_blurbloomkernelsize", "benablebloom", "scene_desaturation", "scene_colorize", "scene_shadows",
+            "scene_midtones", "scene_highlights", "scene_tonemapperscale", "scene_tonemapperrange",
+            "scene_tonemappertoefactor", "ambientocclusion_occlusionpower" })
+        {
+            var source = OverridesPostSetting(volume, key) ? volume : world;
+            if (source.Find(key) is { } value) effective.Add(value);
+        }
+        return effective;
+    }
+
+    private async Task<ZoneSceneEnvironment> ReadEnvironmentAsync(Environment environment, string directory, int number, string? mapLut,
         CancellationToken cancellationToken)
     {
         var data = environment.Data;
-        var sun = _suns.FirstOrDefault();
+        var sun = Sun;
         var direction = sun.Direction == default ? Vector3.Normalize(new Vector3(-0.4f, -1, -0.3f)) : sun.Direction;
-        var sunColour = data.Bool("ddl_override") ? Colour(data, "ddl_lightcolor") ?? sun.Colour : sun.Colour == default ? Vector3.One : sun.Colour;
+        var sunColour = (data.Bool("ddl_override") ? Colour(data, "ddl_lightcolor") : null) ??
+            (sun.Direction == default ? Vector3.One : sun.Colour);
         var sunBrightness = (data.Bool("ddl_override") ? data.Float("ddl_brightness") : null) ??
                             (sun.Direction == default ? 1 : sun.Brightness);
-        var fogColour = Colour(data, "ehf_lightinscatteringcolor") ?? Colour(data, "ehf_oppositelightcolor") ?? new Vector3(0.5f, 0.55f, 0.65f);
-        var ambient = Colour(data, "pbr_environmentcolor") ?? Colour(data, "ehf_oppositelightcolor") ?? new Vector3(0.45f, 0.48f, 0.55f);
-        string? lut = null;
-        if (environment.Lut is { } key && indexed.TryGetValue(key, out var found))
+        var fog = ReadHeightFog(_fog, data);
+        var world = _world?.World ?? [];
+        // EHF opposite light colours the fog only. Let unassigned environment
+        // colours inherit WorldInfo, even in a strongly tinted fog volume.
+        var ambient = (data.Bool("pbr_override") ? Colour(data, "pbr_environmentcolor") : null) ??
+            Colour(world, "pbrenvironmentcolor") ?? new Vector3(.45f, .48f, .55f);
+        var character = data.Bool("wle_override") ? data : [];
+        bool ownTable = OverridesPostSetting(environment.Settings, "colorgrading_lookuptable") ||
+            OverridesPostSetting(environment.BlendSettings, "colorgrading_lookuptable");
+        string? lut = ownTable ? null : mapLut;
+        if (ownTable && environment.Lut is { } key && indexed.TryGetValue(key, out var found))
         {
             var picture = await DecodePictureAsync(found.Document.SourcePath, found.Document.PackageAlias, Entry(found), 0, cancellationToken)
                 .ConfigureAwait(false);
@@ -923,35 +1277,43 @@ public sealed partial class ZoneMapSceneBuilder(
                 await PngRgbaCodec.WriteAsync(Path.Combine(directory, lut), picture, cancellationToken).ConfigureAwait(false);
             }
         }
-        var settings = environment.Settings ?? [];
+        var settings = VolumePostSettings(VolumePostSettings(world, environment.Settings), environment.BlendSettings);
         var cubemap = environment.Cubemap;
         return new ZoneSceneEnvironment(environment.Name, Array(environment.Centre), Array(environment.Minimum), Array(environment.Maximum),
             Array(direction), Array(sunColour), sunBrightness,
-            Array(ambient), Array(fogColour), data.Float("ehf_fogdensity") ?? 0, data.Float("ehf_fogheightfalloff") ?? 0.2f,
-            (data.Float("ehf_startdistance") ?? 0) * 0.01f, data.Float("ehf_fogmaxopacity") ?? 1, lut,
+            Array(ambient), Array(fog.Colour), fog.Density, fog.Falloff, fog.Start, fog.Opacity, lut,
             Array(settings.Vector("scene_shadows") ?? Vector3.Zero), Array(settings.Vector("scene_midtones") ?? Vector3.One),
             Array(settings.Vector("scene_highlights") ?? Vector3.One), settings.Float("scene_desaturation") ?? 0)
         {
+            Enabled = environment.Enabled, Blend = environment.Blend,
+            Switches = environment.Switches,
+            Priority = environment.Priority,
             Cubemap = cubemap ?? _world?.Cubemap,
-            CubemapAngle = data.Float("pbr_environmentcubemapangle") ??
+            CubemapAngle = (data.Bool("pbr_override") ? data.Float("pbr_environmentcubemapangle") : null) ??
                 (cubemap == null ? _world?.World.Float("pbrenvironmentcubemapangle") : null) ?? 0,
             PostProcess = ReadPostProcess(settings),
-            FogBrightness = data.Float("ehf_lightinscatteringbrightness") ?? 1,
-            FogHeight = (data.Float("ehf_fogheight") ?? _fog?.Float("fogheight") ?? 0) * .01f,
-            CharacterIndirect = Math.Clamp(data.Float("wle_characterlitindirectbrightness") ?? _world?.World.Float("characterlitindirectbrightness") ?? 1, 0, 16),
-            CharacterContrast = Math.Clamp(data.Float("wle_characterlitindirectcontrastfactor") ?? _world?.World.Float("characterlitindirectcontrastfactor") ?? 1, 0, 4),
-            CharacterShadowedIndirect = Math.Clamp(data.Float("wle_charactershadowedindirectbrightness") ?? _world?.World.Float("charactershadowedindirectbrightness") ?? 1, 0, 16),
-            CharacterShadowedContrast = Math.Clamp(data.Float("wle_charactershadowedindirectcontrastfactor") ?? _world?.World.Float("charactershadowedindirectcontrastfactor") ?? 1, 0, 4),
-            OppositeFogColour = Colour(data, "ehf_oppositelightcolor") is { } opposite ? Array(opposite) : null,
-            OppositeFogBrightness = data.Float("ehf_oppositelightbrightness") ?? 1,
-            FogTerminatorAngle = data.Float("ehf_lightterminatorangle") ?? 90,
+            FogBrightness = fog.Brightness,
+            FogHeight = fog.Height,
+            CharacterIndirect = Math.Clamp(character.Float("wle_characterlitindirectbrightness") ?? world.Float("characterlitindirectbrightness") ?? 1, 0, 16),
+            CharacterContrast = Math.Clamp(character.Float("wle_characterlitindirectcontrastfactor") ?? world.Float("characterlitindirectcontrastfactor") ?? 1, 0, 4),
+            CharacterShadowedIndirect = Math.Clamp(character.Float("wle_charactershadowedindirectbrightness") ?? world.Float("charactershadowedindirectbrightness") ?? 1, 0, 16),
+            CharacterShadowedContrast = Math.Clamp(character.Float("wle_charactershadowedindirectcontrastfactor") ?? world.Float("charactershadowedindirectcontrastfactor") ?? 1, 0, 4),
+            OppositeFogColour = Array(fog.Opposite),
+            OppositeFogBrightness = fog.OppositeBrightness,
+            FogTerminatorAngle = fog.Angle,
         };
     }
 
-    // The settings of the smallest volume around a point, as the game applies the one the player stands in; the map's own elsewhere.
-    public static int LightingAt(IReadOnlyList<ZoneSceneEnvironment> environments, Vector3 point) =>
-        environments.Select((environment, index) => (Inside: Contains(environment, point), Size: Volume(environment), index))
-            .Where(item => item.Inside).OrderBy(item => item.Size).Select(item => item.index).DefaultIfEmpty(0).First();
+    // Prefer the highest priority enabled volume, then the tightest fit.
+    // Disabled volumes remain available for explicit selection in the Zone Viewer.
+    public static int LightingAt(IReadOnlyList<ZoneSceneEnvironment> environments, Vector3 point,
+        string? trigger = null, string? blend = null) =>
+        environments.Select((environment, index) => (environment, index))
+            .Where(item => Contains(item.environment, point) && (item.environment.Blend is { } name
+                ? name.Equals(blend, StringComparison.OrdinalIgnoreCase) : item.environment.Active(trigger)))
+            .OrderByDescending(item => item.environment.Blend != null)
+            .ThenByDescending(item => item.environment.Priority).ThenBy(item => Volume(item.environment))
+            .Select(item => item.index).FirstOrDefault();
 
     /// <summary>
     /// The map's arenas: where it has the most floor, found one after another (the 250-metre square with the most
@@ -1030,9 +1392,9 @@ public sealed partial class ZoneMapSceneBuilder(
     /// </summary>
     private async Task<ZoneSceneEnvironment> DefaultEnvironmentAsync(Vector3 centre, string directory, CancellationToken cancellationToken)
     {
-        var sun = _suns.FirstOrDefault();
+        var sun = Sun;
         var world = _world?.World ?? [];
-        var fog = _fog ?? [];
+        var fog = ReadHeightFog(_fog);
         string? lut = null;
         if (_world?.Lut is { } key && indexed.TryGetValue(key, out var found) &&
             await DecodePictureAsync(found.Document.SourcePath, found.Document.PackageAlias, Entry(found), 0, cancellationToken)
@@ -1045,24 +1407,23 @@ public sealed partial class ZoneMapSceneBuilder(
         return new ZoneSceneEnvironment("map", Array(centre), Array(centre - Vector3.One * 1e5f), Array(centre + Vector3.One * 1e5f),
             Array(sun.Direction == default ? Vector3.Normalize(new Vector3(-0.4f, -1, -0.3f)) : sun.Direction),
             Array(sun.Direction == default ? Vector3.One : sun.Colour), sun.Direction == default ? 1 : sun.Brightness,
-            Array(environment), Array(Colour(fog, "lightinscatteringcolor") ?? Colour(fog, "oppositelightcolor") ?? new Vector3(0.5f, 0.55f, 0.65f)),
-            fog.Float("fogdensity") ?? 0, fog.Float("fogheightfalloff") ?? 0.2f, (fog.Float("startdistance") ?? 0) * 0.01f,
-            fog.Float("fogmaxopacity") ?? 1, lut, Array(world.Vector("scene_shadows") ?? Vector3.Zero),
+            Array(environment), Array(fog.Colour), fog.Density, fog.Falloff, fog.Start, fog.Opacity, lut,
+            Array(world.Vector("scene_shadows") ?? Vector3.Zero),
             Array(world.Vector("scene_midtones") ?? Vector3.One), Array(world.Vector("scene_highlights") ?? Vector3.One),
             world.Float("scene_desaturation") ?? 0)
         {
             Cubemap = _world?.Cubemap,
             CubemapAngle = world.Float("pbrenvironmentcubemapangle") ?? 0,
             PostProcess = ReadPostProcess(world),
-            FogBrightness = fog.Float("lightinscatteringbrightness") ?? 1,
-            FogHeight = (fog.Float("fogheight") ?? 0) * .01f,
+            FogBrightness = fog.Brightness,
+            FogHeight = fog.Height,
             CharacterIndirect = Math.Clamp(world.Float("characterlitindirectbrightness") ?? 1, 0, 16),
             CharacterContrast = Math.Clamp(world.Float("characterlitindirectcontrastfactor") ?? 1, 0, 4),
             CharacterShadowedIndirect = Math.Clamp(world.Float("charactershadowedindirectbrightness") ?? 1, 0, 16),
             CharacterShadowedContrast = Math.Clamp(world.Float("charactershadowedindirectcontrastfactor") ?? 1, 0, 4),
-            OppositeFogColour = Colour(fog, "oppositelightcolor") is { } opposite ? Array(opposite) : null,
-            OppositeFogBrightness = fog.Float("oppositelightbrightness") ?? 1,
-            FogTerminatorAngle = fog.Float("lightterminatorangle") ?? 90,
+            OppositeFogColour = Array(fog.Opposite),
+            OppositeFogBrightness = fog.OppositeBrightness,
+            FogTerminatorAngle = fog.Angle,
         };
     }
 
@@ -1097,6 +1458,63 @@ public sealed partial class ZoneMapSceneBuilder(
             : outer.ObjectName.Resolve(catalog.Names).ToLowerInvariant() + "." + import.ObjectName.Resolve(catalog.Names);
     }
 
+    // UE3 can export different instances with the same short name under
+    // different groups (e.g. Aegir's Mat, Transition_Before and Transition_After).
+    // Keep the exact import path for those slots, retaining the ordinary
+    // package.object key for unambiguous materials in the Zone Viewer.
+    internal IReadOnlySet<string> GroupedMaterials { get; init; } = new HashSet<string>();
+
+    private string? MaterialSlot(AssetCatalog catalog, int reference, string alias)
+    {
+        var key = Reference(catalog, reference, alias);
+        if (key is null || (!GroupedMaterials.Contains(key) && indexed.ContainsKey(key))) return key;
+        return QualifiedReference(catalog, reference, alias, key);
+    }
+
+    private static string QualifiedExport(string? path, string alias, string key) =>
+        path?.IndexOf('.') is > 0 and var dot ? alias + path[dot..] : key;
+
+    // Resolve a validated short reference, retaining import groups for materials and particle systems.
+    private static string QualifiedReference(AssetCatalog catalog, int reference, string alias, string key)
+    {
+        if (reference > 0)
+        {
+            var path = catalog.Assets.FirstOrDefault(a => a.ExportIndex == reference)?.ObjectPath;
+            return QualifiedExport(path, alias, key);
+        }
+        var item = catalog.Imports[-reference - 1];
+        var suffix = item.ObjectName.Resolve(catalog.Names);
+        for (var depth = 0; depth < 16 && item.OuterIndex < 0 && item.OuterIndex >= -catalog.Imports.Count; depth++)
+        {
+            item = catalog.Imports[-item.OuterIndex - 1];
+            suffix = item.ObjectName.Resolve(catalog.Names) + "." + suffix;
+            if (item.OuterIndex == 0) return suffix.ToLowerInvariant();
+        }
+        return key;
+    }
+
+    internal static string ShortKey(string key)
+    {
+        var first = key.IndexOf('.');
+        var last = key.LastIndexOf('.');
+        return first == last ? key : key[..first] + key[last..];
+    }
+
+    internal static AssetCatalogEntry? GroupedInstance(string key, IReadOnlyList<AssetCatalogEntry> assets)
+    {
+        var relative = key[key.IndexOf('.')..];
+        AssetCatalogEntry? match = null;
+        foreach (var asset in assets)
+        {
+            if (!asset.ClassName.Contains("MaterialInstance", StringComparison.OrdinalIgnoreCase) ||
+                asset.ObjectPath.IndexOf('.') is not (>= 0 and var dot) ||
+                !asset.ObjectPath.AsSpan(dot).Equals(relative, StringComparison.OrdinalIgnoreCase)) continue;
+            if (match is not null) return null;
+            match = asset;
+        }
+        return match;
+    }
+
     private static AssetCatalogEntry Entry((PackageIndexDocument Document, IndexedAsset Asset) found) =>
         new(found.Asset.ExportIndex, found.Asset.ObjectName, found.Asset.ObjectName, found.Asset.ClassName, found.Asset.Kind,
             (int)found.Asset.SerialSize, (int)found.Asset.SerialOffset);
@@ -1107,6 +1525,8 @@ public sealed partial class ZoneMapSceneBuilder(
         IReadOnlyList<ZoneSceneSection> Sections, IReadOnlyList<string?> Materials)
     {
         public Vector2[]? LightmapUvs { get; init; }
+        public Vector4[]? Tangents { get; init; }
+        public byte[]? Colours { get; init; }
     }
 
     private void ReadMeshes(IReadOnlyList<string> keys, ConcurrentDictionary<string, DecodedMesh> meshes, CancellationToken cancellationToken)
@@ -1140,13 +1560,15 @@ public sealed partial class ZoneMapSceneBuilder(
                     if (!parser.TryParse(bytes, found.Asset.SerialOffset, candidate.EndOffset, out var layout, out _) || layout is null) continue;
                     var lod = layout.Lods.FirstOrDefault(item => item.VertexCount <= VertexBudget) ?? layout.Lods[^1];
                     var decoded = new StaticMeshSemanticDecoder().DecodeOne(bytes, lod);
-                    var slots = lod.Sections.Select(section => Reference(catalog, section.MaterialReference, found.Document.PackageAlias))
+                    var slots = lod.Sections.Select(section => MaterialSlot(catalog, section.MaterialReference, found.Document.PackageAlias))
                         .ToArray();
                     meshes[key] = new DecodedMesh(decoded.Positions, decoded.Normals,
                         decoded.TextureCoordinates.Length > 0 ? decoded.TextureCoordinates[0] : new Vector2[decoded.Positions.Length],
                         decoded.Indices, lod.Sections.Select((section, index) => new ZoneSceneSection(section.FirstIndex, section.TriangleCount * 3, index)).ToArray(),
                         slots)
                     {
+                        Tangents = decoded.Tangents,
+                        Colours = decoded.Colours,
                         LightmapUvs = decoded.TextureCoordinates.Length > 1 ? decoded.TextureCoordinates[1] : null,
                     };
                     break;
@@ -1167,29 +1589,119 @@ public sealed partial class ZoneMapSceneBuilder(
         Dictionary<string, Vector4> Vectors,
         Dictionary<string, float> Scalars,
         string Package,
-        IReadOnlyList<string> Chain);
+        IReadOnlyList<string> Chain,
+        bool CullBackFaces);
 
-    private readonly ConcurrentDictionary<string, Lazy<Task<MaterialValues?>>> _values = new(StringComparer.OrdinalIgnoreCase);
+    // The level can import a mesh but never name the package holding its material,
+    // or import a material but omit its textures (e.g. SkyPlane_Cinema_TRN).
+    // Keep the outer of each actual import. A name search can otherwise bind a
+    // different map's copy of identically named textures and parent instances.
+    internal Func<IEnumerable<string>, CancellationToken, Task>? LoadMaterialPackages { get; init; }
+    private readonly ConcurrentDictionary<(string Package, int Reference), string> _imports = new();
 
-    private Task<MaterialValues?> ValuesAsync(string key, CancellationToken cancellationToken) =>
-        _values.GetOrAdd(key, item => new Lazy<Task<MaterialValues?>>(() => ReadValuesAsync(item, cancellationToken))).Value;
+    private void RememberImports(AssetCatalog catalog, string package, MaterialInstanceReconnaissanceReport report)
+    {
+        void Remember(int reference)
+        {
+            if (reference < 0 && Reference(catalog, reference, package) is { } key &&
+                key.IndexOf('.') is > 0 and var dot && packageFiles.ContainsKey(key[..dot]))
+                _imports.TryAdd((package, reference), key);
+        }
+        // Parent MICs may themselves have several exports with the same
+        // short name under different groups in a level. Keep the export path
+        // while traversing the hierarchy, just as for the mesh's first slot.
+        if (report.ParentObjectReference is int parent && Reference(catalog, parent, package) is { } key &&
+            (parent > 0 || key.IndexOf('.') is > 0 and var dot && packageFiles.ContainsKey(key[..dot])))
+            _imports.TryAdd((package, parent), QualifiedReference(catalog, parent, package, key));
+        foreach (var texture in report.TextureParameters) Remember(texture.ObjectReference);
+    }
 
-    private async Task<MaterialValues?> ReadValuesAsync(string key, CancellationToken cancellationToken)
+    private string? ParentKey(string package, MaterialInstanceReconnaissanceReport report)
+    {
+        if (report.ParentObject is not { } parent || !parent.StartsWith("materialinstanceconstant'", StringComparison.OrdinalIgnoreCase))
+            return null;
+        if (report.ParentObjectReference is int reference && _imports.TryGetValue((package, reference), out var key))
+            return key;
+        return ZoneParts.ReferencedName(parent) is { } name ? FindMaterial(package, name) : null;
+    }
+
+    // Hundreds of surfaces can refer to the same package or inherit from the
+    // same master. Read each instance once, then merge child-first as before.
+    private async Task<IReadOnlyDictionary<string, MaterialInstanceReconnaissanceReport>> ReadInstancesAsync(
+        string[] keys, CancellationToken cancellationToken)
+    {
+        var instances = new ConcurrentDictionary<string, MaterialInstanceReconnaissanceReport>(StringComparer.OrdinalIgnoreCase);
+        var visited = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        for (var depth = 0; depth < 6 && keys.Length > 0; depth++)
+        {
+            if (LoadMaterialPackages is not null) await LoadMaterialPackages(keys, cancellationToken).ConfigureAwait(false);
+            var packages = keys.Where(key => visited.Add(key) && indexed.TryGetValue(ShortKey(key), out var entry) &&
+                    entry.Asset.ClassName.Contains("MaterialInstance", StringComparison.OrdinalIgnoreCase))
+                .GroupBy(key => indexed[ShortKey(key)].Document.SourcePath, StringComparer.OrdinalIgnoreCase).ToArray();
+            var parents = new ConcurrentDictionary<string, byte>(StringComparer.OrdinalIgnoreCase);
+            await Parallel.ForEachAsync(packages, Options(cancellationToken), (group, token) =>
+            {
+                try
+                {
+                    var file = new FileInfo(group.Key);
+                    if (!file.Exists) return ValueTask.CompletedTask;
+                    var catalog = new AssetCatalogReader(protectionProvider: protectionProvider).Read(group.Key);
+                    using var logical = new LogicalPackageStream(catalog.Summary, protectionProvider);
+                    foreach (var key in group.OrderBy(item => indexed[ShortKey(item)].Asset.SerialOffset))
+                    {
+                        token.ThrowIfCancellationRequested();
+                        var shortKey = ShortKey(key);
+                        var entry = indexed[shortKey];
+                        var document = entry.Document;
+                        var asset = key == shortKey ? Entry(entry) : GroupedInstance(key, catalog.Assets);
+                        if (asset == null) continue;
+                        try
+                        {
+                            var request = new MaterialInstanceReconnaissanceRequest(group.Key, document.PackageAlias,
+                                asset.ExportIndex, AssetKind.Material, "MaterialInstanceConstant", asset.ObjectName,
+                                asset.SerialOffset, asset.SerialSize, NoHash);
+                            var report = MaterialInstanceReconnaissanceService.InspectOpenPackage(request, catalog, logical, file, token);
+                            RememberImports(catalog, document.PackageAlias, report);
+                            instances[key] = report;
+                            ReadBaseShader(key, logical, asset);
+                            if (ParentKey(document.PackageAlias, report) is { } next)
+                                parents.TryAdd(next, 0);
+                        }
+                        catch (Exception exception) when (Unreadable(exception)) { }
+                    }
+                }
+                catch (Exception exception) when (Unreadable(exception)) { }
+                return ValueTask.CompletedTask;
+            }).ConfigureAwait(false);
+            keys = parents.Keys.ToArray();
+        }
+        ReadBaseDefaults(cancellationToken);
+        if (LoadMaterialPackages is not null)
+            await LoadMaterialPackages(_imports.Values.Concat(_baseDefaults.Values.SelectMany(m => m.Values)), cancellationToken)
+                .ConfigureAwait(false);
+        return instances;
+
+        static bool Unreadable(Exception error) =>
+            error is IOException or InvalidDataException or ArgumentException or NotSupportedException;
+    }
+
+    private MaterialValues? Values(string key, IReadOnlyDictionary<string, MaterialInstanceReconnaissanceReport> instances)
     {
         var textures = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         var vectors = new Dictionary<string, Vector4>(StringComparer.OrdinalIgnoreCase);
         var scalars = new Dictionary<string, float>(StringComparer.OrdinalIgnoreCase);
         var chain = new List<string>();
+        var cullBackFaces = false;
         string? package = null;
         var current = key;
         for (var depth = 0; depth < 6 && current is not null; depth++)
         {
-            if (await InspectMaterialAsync(current, cancellationToken).ConfigureAwait(false) is not { } report) break;
-            var currentPackage = indexed[current].Document.PackageAlias;
+            if (!instances.TryGetValue(current, out var report)) break;
+            var currentPackage = report.PackageAlias;
             package ??= currentPackage;
             chain.Add(current);
             foreach (var texture in report.TextureParameters)
-                if (ZoneParts.ReferencedName(texture.ResolvedObject) is { } name && FindTexture(currentPackage, name) is { } textureKey)
+                if (ZoneParts.ReferencedName(texture.ResolvedObject) is { } name && FindTexture(currentPackage, name, texture.ObjectReference) is { } textureKey)
                     textures.TryAdd(texture.Name, textureKey);
             foreach (var vector in report.VectorParameters)
                 vectors.TryAdd(vector.Name, new Vector4(vector.Red, vector.Green, vector.Blue, vector.Alpha));
@@ -1197,36 +1709,40 @@ public sealed partial class ZoneMapSceneBuilder(
             if (report.ParentObject is { } parent)
             {
                 chain.Add(parent);
-                current = parent.StartsWith("materialinstanceconstant'", StringComparison.OrdinalIgnoreCase) &&
-                          ZoneParts.ReferencedName(parent) is { } parentName ? FindMaterial(currentPackage, parentName) : null;
+                current = ParentKey(currentPackage, report);
+                if (parent.StartsWith("material'", StringComparison.OrdinalIgnoreCase) &&
+                    report.ParentObjectReference is int reference &&
+                    _imports.TryGetValue((currentPackage, reference), out var root))
+                    cullBackFaces = _singleSided.Contains(root);
             }
             else current = null;
         }
-        return package is null ? null : new MaterialValues(textures, vectors, scalars, package, chain);
+        return package is null ? null : new MaterialValues(textures, vectors, scalars, package, chain, cullBackFaces);
     }
 
-    private async Task<MaterialInstanceReconnaissanceReport?> InspectMaterialAsync(string key, CancellationToken cancellationToken)
+    private async Task<ZoneCloud?> ReadCloudAsync(MaterialValues values, string directory, CancellationToken cancellationToken)
     {
-        if (!indexed.TryGetValue(key, out var found) || !found.Asset.ClassName.Contains("MaterialInstance", StringComparison.OrdinalIgnoreCase))
+        if (!includeArenaFloors || !values.Chain.Any(name => name.EndsWith("'skyplane_cinema_trn'", StringComparison.OrdinalIgnoreCase)))
             return null;
-        try
-        {
-            return await new MaterialInstanceReconnaissanceService(protectionProvider: protectionProvider).InspectAsync(
-                new MaterialInstanceReconnaissanceRequest(found.Document.SourcePath, found.Document.PackageAlias, found.Asset.ExportIndex,
-                    AssetKind.Material, "MaterialInstanceConstant", found.Asset.ObjectName, found.Asset.SerialOffset, found.Asset.SerialSize,
-                    NoHash), cancellationToken).ConfigureAwait(false);
-        }
-        catch (Exception exception) when (exception is IOException or InvalidDataException or ArgumentException or NotSupportedException)
-        {
-            return null;
-        }
+        Task<int> Texture(string name) => values.Textures.TryGetValue("texture_cloud_" + name, out var texture)
+            ? TextureAsync(texture, directory, TextureSize, cancellationToken) : Task.FromResult(-1);
+        var diffuse = await Texture("diffuse").ConfigureAwait(false);
+        if (diffuse < 0) return null;
+        return ZoneCloud.From(diffuse, await Texture("normal").ConfigureAwait(false), await Texture("overlay").ConfigureAwait(false),
+            await Texture("opacity").ConfigureAwait(false), values.Scalars, values.Vectors);
     }
 
-    private async Task<ZoneSceneMaterial> ReadMaterialAsync(string key, string directory, CancellationToken cancellationToken)
+    private async Task<ZoneSceneMaterial> ReadMaterialAsync(string key, MaterialValues? values, string directory, CancellationToken cancellationToken)
     {
         float[] grey = [0.55f, 0.55f, 0.55f];
-        if (await ValuesAsync(key, cancellationToken).ConfigureAwait(false) is not { } values)
+        if (values == null)
             return new ZoneSceneMaterial(key, -1, [1, 1, 1], -1, [0, 0, 0], 1, false, grey);
+        var shader = _baseShaders.GetValueOrDefault(key);
+        if (shader != null)
+        {
+            shader.Bind(values.Textures, _baseDefaults.GetValueOrDefault(shader.Name));
+            shader.ApplyScalars(values.Scalars);
+        }
         var diffuseKey = values.Textures.Where(pair => DiffuseParameter().IsMatch(pair.Key) && !NotColour().IsMatch(pair.Key))
                              .Select(pair => pair.Value).FirstOrDefault() ??
                          values.Textures.Where(pair => !NotColour().IsMatch(pair.Key) && DiffuseTexture().IsMatch(pair.Value))
@@ -1253,27 +1769,57 @@ public sealed partial class ZoneMapSceneBuilder(
         var metalness = values.Scalars.TryGetValue("metallic_intensity", out var metal) ? Math.Clamp(metal * 0.15f, 0, 0.6f) : 0;
         ZoneSceneTexture? image;
         lock (_textures) image = diffuse >= 0 ? _textures[diffuse] : null;
-        var masked = image is { Format: "DXT5" or "DXT1" } && values.Chain.Any(CutOut().IsMatch);
+        var masked = shader == null ? image is { Format: "DXT5" or "DXT1" } && values.Chain.Any(CutOut().IsMatch)
+            : image != null && shader.Masked;
         var fallback = image?.Colour ?? grey;
         var orm = includeArenaFloors && values.Textures.TryGetValue("texture_orm", out var packed)
             ? await TextureAsync(packed, directory, TextureSize, cancellationToken).ConfigureAwait(false) : -1;
         var detail = includeArenaFloors && values.Textures.TryGetValue("texture_detail_normal", out var fine)
             ? await TextureAsync(fine, directory, NormalTextureSize, cancellationToken).ConfigureAwait(false) : -1;
-        var hasSurface = orm >= 0 || detail >= 0;
-        if (!hasSurface || !values.Scalars.ContainsKey("diffuse_brightness"))
+        ZoneOverlay? overlay = null;
+        if (shader != null && shader.Textures.Contains("texture_overlay_diffuse") &&
+            values.Textures.TryGetValue("texture_overlay_diffuse", out var over))
+        {
+            var layer = await TextureAsync(over, directory, TextureSize, cancellationToken).ConfigureAwait(false);
+            var overNormal = layer >= 0 && values.Textures.TryGetValue("texture_overlay_normal", out var bump)
+                ? await TextureAsync(bump, directory, NormalTextureSize, cancellationToken).ConfigureAwait(false) : -1;
+            overlay = shader.Overlay(layer, overNormal, values.Scalars, values.Vectors, _invertOverlay.GetValueOrDefault(shader.Name));
+        }
+        var hasSurface = orm >= 0 || detail >= 0 || shader?.Pbr == true;
+        ZoneReflection? legacy = null;
+        if (shader?.WorldProjection is bool world && (normal >= 0 || !shader.Textures.Contains("texture_normal")) &&
+            values.Textures.TryGetValue("texture_reflection", out var reflected) &&
+            values.Scalars.GetValueOrDefault("reflection_intensity", 1) > 0)
+        {
+            var map = await TextureAsync(reflected, directory, TextureSize, cancellationToken).ConfigureAwait(false);
+            legacy = ZoneReflection.From(map, world, values.Scalars, values.Vectors);
+            if (legacy != null && !shader.Parameters.Contains("reflection_contrast")) legacy = legacy with { Blend = true };
+        }
+        if (!hasSurface || shader is { Pbr: false } || !values.Scalars.ContainsKey("diffuse_brightness"))
             tint *= values.Scalars.Where(pair => DiffuseBrightness().IsMatch(pair.Key)).Select(pair => pair.Value).FirstOrDefault(1);
         return new ZoneSceneMaterial(key, diffuse, Array(tint), glow, Array(emissive), tiling, masked, fallback)
         {
+            Cloud = await ReadCloudAsync(values, directory, cancellationToken).ConfigureAwait(false),
+            BeforeTransition = values.Chain.Any(p => p.Contains(".transition_before.", StringComparison.OrdinalIgnoreCase)),
+            AfterTransition = values.Chain.Any(p => p.Contains(".transition_after.", StringComparison.OrdinalIgnoreCase)),
+            Reflection = legacy,
+            Overlay = overlay,
+            BaseShader = shader != null,
+            CullBackFaces = values.CullBackFaces,
+            TilingYScale = values.Scalars.TryGetValue("uv_tiling_y_scale", out var y) && y is > 0 and <= 128 ? y : 1,
             Surface = hasSurface ? ZoneSurface.From(orm, detail, values.Scalars,
                 values.Vectors.TryGetValue("metallicmask_diffuse_color", out var tintMask)
                     ? new Vector3(tintMask.X, tintMask.Y, tintMask.Z) : null,
                 values.Vectors.TryGetValue("reflection_color", out var reflection)
-                    ? new Vector3(reflection.X, reflection.Y, reflection.Z) : null) : null,
+                    ? new Vector3(reflection.X, reflection.Y, reflection.Z) : null) with { Pbr = shader?.Surface(values.Scalars) } : null,
             Saturation = Math.Clamp(values.Scalars.GetValueOrDefault("diffuse_saturation", 1), 0, 4),
-            Translucent = values.Chain.Any(parent => parent.EndsWith("_trn'", StringComparison.OrdinalIgnoreCase)),
+            Translucent = shader?.Translucent ?? values.Chain.Any(parent => parent.EndsWith("_trn'", StringComparison.OrdinalIgnoreCase)),
+            OpacityMap = shader?.Translucent == true && values.Textures.TryGetValue("texture_opacity", out var opacity)
+                ? await TextureAsync(opacity, directory, TextureSize, cancellationToken).ConfigureAwait(false) : -1,
+            OpacityFalloff = shader?.OpacityFalloff(values.Scalars) ?? 0,
             Opacity = Math.Clamp(values.Scalars.GetValueOrDefault("opacity_intensity", values.Scalars.GetValueOrDefault("opacity", 1)), 0, 64),
             Normal = normal,
-            NormalStrength = values.Scalars.TryGetValue("normal_intensity", out var strength) ? Math.Clamp(strength, 0, 3) : 1,
+            NormalStrength = values.Scalars.TryGetValue("normal_intensity", out var strength) ? Math.Clamp(strength, 0, shader == null ? 3 : 64) : 1,
             Roughness = roughness,
             Metalness = metalness,
         };
@@ -1283,9 +1829,9 @@ public sealed partial class ZoneMapSceneBuilder(
     /// A landscape material's ground layers (layer01_diffuse, layer01_color, layer01_brightness, layer01_tiling and so
     /// on, as Lost Ark's landscape_base material names them).
     /// </summary>
-    private async Task<IReadOnlyList<ZoneSceneLayer>> ReadLayersAsync(string key, string directory, CancellationToken cancellationToken)
+    private async Task<IReadOnlyList<ZoneSceneLayer>> ReadLayersAsync(MaterialValues? values, string directory, CancellationToken cancellationToken)
     {
-        if (await ValuesAsync(key, cancellationToken).ConfigureAwait(false) is not { } values) return [];
+        if (values == null) return [];
         var result = new List<ZoneSceneLayer>();
         foreach (var (parameter, textureKey) in values.Textures)
         {
@@ -1323,7 +1869,7 @@ public sealed partial class ZoneMapSceneBuilder(
         for (var i = 0; i < materials.Count; i++)
         {
             var m = materials[i];
-            if (!m.Translucent && m.Surface is { Orm: -1 } surface &&
+            if (!m.BaseShader && !m.Translucent && m.Surface is { Orm: -1 } surface &&
                 packed.TryGetValue((m.Diffuse, m.Normal), out var orm) && orm >= 0)
                 materials[i] = m with { Surface = surface with { Orm = orm } };
         }
@@ -1336,11 +1882,16 @@ public sealed partial class ZoneMapSceneBuilder(
         return suffix > normal.LastIndexOf('.') ? normal[..(suffix + 1)] + "d" + normal[(suffix + 2)..] : null;
     }
 
-    private string? FindTexture(string materialPackage, string name)
+    private string? FindTexture(string materialPackage, string name, int reference)
     {
         var local = materialPackage + "." + name;
         bool IsTexture(string key) => indexed.TryGetValue(key, out var entry) &&
             AssetTypes.IndexedKind(entry.Asset.Kind, entry.Asset.ClassName) == AssetKind.Texture;
+        if (_imports.TryGetValue((materialPackage, reference), out var imported))
+        {
+            if (IsTexture(imported)) return imported;
+            if (IsTexture(imported + "_loc_int")) return imported + "_loc_int";
+        }
         if (IsTexture(local)) return local;
         if (_textureNames.Value.TryGetValue(name, out var exact)) return exact;
         if (name.EndsWith("_loc_int", StringComparison.OrdinalIgnoreCase)) return null;
@@ -1491,7 +2042,26 @@ public sealed partial class ZoneMapSceneBuilder(
             var report = await new TextureReconnaissanceService(protectionProvider: protectionProvider).InspectAsync(
                 new TextureReconnaissanceRequest(packagePath, alias, texture.ExportIndex - 1, AssetKind.Texture, texture.ClassName,
                     texture.ObjectName, texture.SerialOffset, texture.SerialSize, KnownPackageSha256: NoHash), cancellationToken).ConfigureAwait(false);
-            var (dds, width, height, format) = await textureExport.DecodeChainAsync(report, size, cancellationToken).ConfigureAwait(false);
+            var preview = size;
+            // Keep the authored compressed chain alongside the ordinary preview
+            // mips. Only boss scenes know which platform is near the camera at
+            // upload time. Do not spuriously enlarge one-level or odd-size data.
+            bool high = includeArenaFloors && ZoneTextureDetail.FloorTexture(key) &&
+                report.MipCandidates.FirstOrDefault()?.Mips is { Count: > 1 } chain &&
+                chain.Any(m => Math.Max(m.Width, m.Height) <= preview) &&
+                chain.Any(m => Math.Max(m.Width, m.Height) > preview && Math.Max(m.Width, m.Height) <= 2048 &&
+                    ((m.Width | m.Height) & 3) == 0);
+            if (high) size = 2048;
+            (byte[] dds, int width, int height, string format) result;
+            try { result = await textureExport.DecodeChainAsync(report, size, cancellationToken).ConfigureAwait(false); }
+            catch (Exception e) when (high && e is IOException or InvalidDataException or NotSupportedException or
+                    ArgumentException or InvalidOperationException or UnauthorizedAccessException or IndexOutOfRangeException)
+            {
+                // A streamed high mip may be missing in this installation.
+                size = preview;
+                result = await textureExport.DecodeChainAsync(report, size, cancellationToken).ConfigureAwait(false);
+            }
+            var (dds, width, height, format) = result;
             // Some textures keep only their full-size level in the package (or a format the 3D view cannot draw):
             // shrink that one and compress it again.
             if (Math.Max(width, height) > size * 3 / 2 || format == "BGRA")
@@ -1507,7 +2077,12 @@ public sealed partial class ZoneMapSceneBuilder(
             {
                 var file = $"t/{_textures.Count}.dds";
                 File.WriteAllBytes(Path.Combine(directory, file), dds);
-                _textures.Add(new ZoneSceneTexture(key.ToLowerInvariant(), file, format, width, height, average));
+                _textures.Add(new ZoneSceneTexture(key.ToLowerInvariant(), file, format, width, height, average)
+                {
+                    PreviewLimit = high && Math.Max(width, height) > preview &&
+                        smallest.Mips.Any(m => Math.Max(m.Width, m.Height) <= preview) ? preview : 0,
+                    Srgb = ZoneSceneTexture.ReadSrgb(report.PropertyStreamRelativeOffset, report.Properties)
+                });
                 return _textures.Count - 1;
             }
         }
@@ -1734,15 +2309,25 @@ public sealed partial class ZoneMapSceneBuilder(
         foreach (var (key, mesh) in meshes.OrderBy(pair => pair.Key, StringComparer.OrdinalIgnoreCase))
         {
             meshIndex[key] = meshList.Count;
+            ZoneSceneRange? colourRange = null;
+            if (mesh.Colours is { } rgba && rgba.Length == 4 * mesh.Positions.Length)
+            {
+                colourRange = new(data.BaseStream.Position, mesh.Positions.Length);
+                data.Write(rgba);
+            }
             meshList.Add(new ZoneSceneMesh(key, WriteVectors(data, mesh.Positions), WriteNormals(data, mesh.Normals), WriteUvs(data, mesh.Uvs),
                 WriteIndices(data, mesh.Indices.Select(index => (uint)index)), mesh.Sections, mesh.Materials)
             {
+                Colours = colourRange,
+                Tangents = mesh.Tangents is { } tangent && tangent.Length == mesh.Positions.Length
+                    ? WriteTangents(data, tangent) : null,
                 LightmapUvs = mesh.LightmapUvs is { } lightmapUvs ? WriteUvs(data, lightmapUvs) : null,
             });
         }
         foreach (var group in _placements.Where(placement => meshes.ContainsKey(placement.Mesh))
-                     .GroupBy(placement => placement.Mesh + "|" + placement.Cutscene + "|" + placement.HiddenFloor + "|" + placement.LightingChannels + "|" + string.Join(",", Slots(placement)) + "|" +
-                                           (Baked(placement) is { } key ? baked[key].Page : -1)))
+                     .GroupBy(placement => (placement.Mesh, placement.Cutscene, placement.HiddenFloor, placement.ActorLayer,
+                         placement.LightingChannels, placement.Probe, placement.SortPriority, Slots: string.Join(",", Slots(placement)),
+                         Lightmap: Baked(placement) is { } key ? baked[key].Page : -1)))
         {
             var first = group.First();
             var lightmap = Baked(first) is { } bakedKey ? baked[bakedKey].Page : -1;
@@ -1776,14 +2361,19 @@ public sealed partial class ZoneMapSceneBuilder(
                 }
             }
             var layer = Layer(first.Mesh, Slots(first).OfType<string>().ToArray());
+            if (layer == "solid" && slots is [var only] && only >= 0 && IsUnboundEffect(materialList[only]))
+                layer = "effect";
+            if (slots.Any(id => id >= 0 && materialList[id].Cloud != null))
+                layer = first.Cutscene ? "cutscene" : "cloud";
             batches.Add(new ZoneSceneBatch(meshIndex[first.Mesh], slots, new ZoneSceneRange(offset, count),
                 IsHelper(first.Mesh) ? "support" : first.HiddenFloor ? "platform" : first.Cutscene && layer == "solid" ? "cutscene" : layer)
-                { Lightmap = lightmap, LightmapPlaces = places, LightingChannels = first.LightingChannels });
+                { ActorLayer = first.ActorLayer, Lightmap = lightmap, LightmapPlaces = places,
+                    LightingChannels = first.LightingChannels, Probe = first.Probe, SortPriority = first.SortPriority });
         }
         foreach (var tile in _tiles)
         {
             var positions = WriteVectors(data, tile.Positions);
-            var uvs = WriteUvs(data, tile.Uvs);
+            var uvs = WriteTerrainUvs(data, tile.Uvs);
             var indices = WriteIndices(data, tile.Indices);
             var known = tile.Material is not null && layers.TryGetValue(tile.Material, out var materialLayers) ? materialLayers : [];
             // The tile's layers in its own order, each as its material sets it.
@@ -1802,6 +2392,23 @@ public sealed partial class ZoneMapSceneBuilder(
         var scene = new ZoneMapScene(ZoneMapScene.CurrentVersion, map.Key, Array(focus.Centre), focus.Size, meshList, _textures.ToArray(),
             materialList, batches, terrain, environments, environment, placements,
             _placements.Select(placement => placement.Mesh).Distinct(StringComparer.OrdinalIgnoreCase).Count(key => !meshes.ContainsKey(key)));
+        if (_captures.Count > 0)
+        {
+            var captures = new Dictionary<string, ZoneSceneRange>();
+            foreach (var (key, payload) in _captures)
+            {
+                captures.Add(key, new ZoneSceneRange(data.BaseStream.Position, payload.Length));
+                data.Write(payload);
+                Align(data);
+            }
+            scene = scene with { Captures = captures };
+        }
+        if (_lightVolume is { Length: > 0 } volume)
+        {
+            scene = scene with { LightVolume = new(data.BaseStream.Position, volume.Length) };
+            data.Write(volume);
+            Align(data);
+        }
         return scene;
 
         // The lightmap a placement is drawn with: one the scene kept, on a mesh with lightmap coordinates.
@@ -1812,13 +2419,26 @@ public sealed partial class ZoneMapSceneBuilder(
             meshes[placement.Mesh].Materials.Select((slot, index) => index < placement.Materials.Length && placement.Materials[index] is { } chosen ? chosen : slot);
     }
 
+    // These overlays use procedural opacity. An opaque fallback covers the
+    // actual play surface (Astalgia) or floor markings (Alaric's Sanctuary).
+    // Keep them inspectable with the other effects. Do not hide a bound surface.
+    internal static bool IsUnboundEffect(ZoneSceneMaterial material) =>
+        material is { Diffuse: < 0, Normal: < 0, Emissive: < 0, OpacityMap: < 0, Surface: null,
+            BaseShader: false, Cloud: null, Overlay: null, Reflection: null } &&
+        (material.Key.Equals("specialresource.shadow_mi", StringComparison.OrdinalIgnoreCase) ||
+         material.Key.Contains(".lv_att_riese_sandswirl_nonparticle_", StringComparison.OrdinalIgnoreCase));
+
     /// <summary>Which of the 3D map's layers a mesh with these materials belongs to (see <see cref="ZoneSceneBatch.Layer"/>).</summary>
     public static string Layer(string mesh, IReadOnlyList<string> materials)
     {
         string Name(string key) => key[(key.IndexOf('.') + 1)..].ToLowerInvariant();
         string Package(string key) => key[..Math.Max(0, key.IndexOf('.'))].ToLowerInvariant();
         if (SkyName().IsMatch(Name(mesh)) || SkyPackage().IsMatch(Package(mesh)) ||
-            materials.Any(material => SkyName().IsMatch(Name(material)))) return "sky";
+            // The sides of Astalgia's physical tiles use a matte, alongside a normal
+            // floor surface. Sending the whole mesh to far depth loses the platform.
+            (materials.Any(material => SkyName().IsMatch(Name(material))) &&
+             !(Name(mesh).Contains("_floor", StringComparison.Ordinal) &&
+               materials.Any(material => Name(material).Contains("_floor", StringComparison.Ordinal))))) return "sky";
         if (EffectPackage().IsMatch(Package(mesh)) || EffectMesh().IsMatch(Name(mesh)) ||
             materials.Any(material => EffectPackage().IsMatch(Package(material)) || BlendedMaterial().IsMatch(Name(material))))
             return "effect";
@@ -1835,7 +2455,7 @@ public sealed partial class ZoneMapSceneBuilder(
     [GeneratedRegex("^(b?fx_|efmaster|fx$)")]
     private static partial Regex EffectPackage();
 
-    [GeneratedRegex("water|fog|mist|glow|light|shaft|beam|hemisphere|aura|smoke|flare|ray_|_ray")]
+    [GeneratedRegex("water|fog|mist|glow|light|shaft|beam|hemisphere|aura|smoke|flare|(?<![a-z])ray_|_ray")]
     private static partial Regex EffectMesh();
 
     // Effect materials are named for how they blend: _tr translucent, _ad additive (bfx_d_me_ringmaster_01_03_tr_02).
@@ -1870,7 +2490,35 @@ public sealed partial class ZoneMapSceneBuilder(
         return new ZoneSceneRange(offset, values.Count);
     }
 
-    // Texture coordinates as half floats: plenty at these texture sizes, and half the size.
+    internal static ZoneSceneRange WriteTangents(BinaryWriter data, ReadOnlySpan<Vector4> tangents)
+    {
+        long offset = data.BaseStream.Position;
+        foreach (var t in tangents)
+        {
+            // Both semantic decoders swap Y and Z on the unit vectors but retain
+            // UE3's packed W. The reflection reverses the sign of cross(N,T).
+            data.Write((sbyte)MathF.Round(t.X * 127));
+            data.Write((sbyte)MathF.Round(t.Y * 127));
+            data.Write((sbyte)MathF.Round(t.Z * 127));
+            data.Write((sbyte)(t.W < 0 ? 127 : -127));
+        }
+        return new(offset, tangents.Length);
+    }
+
+    // Landscape UVs are global. A 1/8-quad step can disappear in a half
+    // starting at +/-256, making alternating strips sample a single texel.
+    internal static ZoneSceneRange WriteTerrainUvs(BinaryWriter data, IReadOnlyList<Vector2> values)
+    {
+        var offset = data.BaseStream.Position;
+        foreach (var value in values)
+        {
+            data.Write(value.X);
+            data.Write(value.Y);
+        }
+        return new ZoneSceneRange(offset, values.Count);
+    }
+
+    // Local mesh UVs are already half precision in the game packages.
     private static ZoneSceneRange WriteUvs(BinaryWriter data, IReadOnlyList<Vector2> values)
     {
         var offset = data.BaseStream.Position;

@@ -82,12 +82,29 @@ internal static class ReleaseNotes
                 continue;
             }
             var bullet = line.StartsWith("- ", StringComparison.Ordinal);
+            var quote = line.StartsWith("> ", StringComparison.Ordinal);
             var text = DialogWindow.Text("", 14);
             // Only the small, local release-note format: no browser, links or external content.
-            var parts = (bullet ? line[2..] : line).Split("**");
+            var parts = (bullet || quote ? line[2..] : line).Split("**");
             for (int i = 0; i < parts.Length; i++)
-                text.Inlines.Add(new Run(parts[i]) { FontWeight = i % 2 == 1 ? FontWeights.SemiBold : FontWeights.Normal });
-            if (!bullet) dialog.Add(text);
+            {
+                var spans = parts[i].Split('`');
+                for (int j = 0; j < spans.Length; j++)
+                {
+                    var run = new Run(spans[j]) { FontWeight = i % 2 == 1 ? FontWeights.SemiBold : FontWeights.Normal };
+                    if (j % 2 == 1) run.FontFamily = new System.Windows.Media.FontFamily("Consolas");
+                    text.Inlines.Add(run);
+                }
+            }
+            if (quote)
+            {
+                var note = new Border { BorderThickness = new Thickness(3, 0, 0, 0),
+                    Padding = new Thickness(12, 9, 12, 9), Child = text };
+                note.SetResourceReference(Border.BorderBrushProperty, "InfoTextBrush");
+                note.SetResourceReference(Border.BackgroundProperty, "InfoSurfaceBrush");
+                dialog.Add(note, 14);
+            }
+            else if (!bullet) dialog.Add(text);
             else
             {
                 var dot = DialogWindow.Text("•", 14, "InfoTextBrush");

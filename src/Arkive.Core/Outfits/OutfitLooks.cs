@@ -24,7 +24,10 @@ public sealed record OutfitLookEdit(string Entry, int Slot, string Material, str
     public bool Settings => Slot == OutfitLooks.SettingsSlot;
 
     [JsonIgnore]
-    public bool Added => OriginalMaterial is null && !Settings;
+    public bool Controller => Slot == OutfitLooks.ControllerSlot;
+
+    [JsonIgnore]
+    public bool Added => OriginalMaterial is null && Slot >= 0;
 }
 
 /// <summary>An item look: the mesh it puts on the character and the materials (by mesh slot) it draws it with, normally and dyed.</summary>
@@ -32,6 +35,7 @@ public sealed record OutfitLook(string Entry, string Mesh, IReadOnlyList<string>
 {
     /// <summary>The look's twelve settings (after its name), as numbers separated by spaces; empty when they could not be read.</summary>
     public string Settings { get; init; } = "";
+    public string? Controller { get; init; }
 }
 
 /// <summary>
@@ -53,11 +57,26 @@ public static class OutfitLooks
             layout.Materials.Items.Select((_, slot) => slot < layout.Dyes.Items.Count ? layout.Dyes.Items[slot].Text : "").ToArray())
         {
             Settings = SettingsAt(bytes) is { } settings ? SettingsText(settings.Values) : "",
+            Controller = ControllerAt(bytes, layout)?.Text,
         }
         : null;
 
     /// <summary>The slot number of an edit that changes a look's settings instead of a material slot.</summary>
     public const int SettingsSlot = -1;
+    public const int ControllerSlot = -2;
+
+    // Two verified, single-mesh look layouts only. Never scan for an arbitrary
+    // empty string or let a mod select a controller object or a byte offset.
+    private static Token? ControllerAt(byte[] bytes, Layout layout)
+    {
+        if (ObjectName(layout.Mesh.Text).ToLowerInvariant() is not ("pc_wr_f_av_142a_upper_sk" or
+            "pc_wr_f_av_142a_lower_sk" or "pc_wr_f_av_237b_upper_sk" or "pc_wr_f_av_237b_lower_sk")) return null;
+        int start = layout.Materials.Items[^1].End;
+        if (layout.SettingsStart - start < 52 || bytes.AsSpan(start, 16).IndexOfAnyExcept((byte)0) >= 0 ||
+            TextAt(bytes, start + 16) is not { } token || layout.SettingsStart - token.End != 32 ||
+            token.Text.Length != 0 && !token.Text.StartsWith("EFData_SkelControlGroup'", StringComparison.Ordinal)) return null;
+        return token;
+    }
 
     private const int SettingCount = 12;
 
@@ -103,6 +122,15 @@ public static class OutfitLooks
         var added = new SortedDictionary<int, OutfitLookEdit>();
         foreach (var edit in edits)
         {
+            if (edit.Controller)
+            {
+                if (!Arkive.Core.Meshes.SwimwearRig.ValidLink(edit, ObjectName(layout.Mesh.Text)) ||
+                    !edit.Entry.Equals(entry, StringComparison.OrdinalIgnoreCase) ||
+                    ControllerAt(bytes, layout) is not { Text: "" } field)
+                    throw new InvalidDataException($"Unsupported secondary-motion link for {entry}.");
+                changes.Add((field.Start, field.End, Text(edit.Material)));
+                continue;
+            }
             if (edit.Settings)
             {
                 var settings = SettingsAt(bytes) ?? throw new InvalidDataException($"{entry} has no settings Arkive can change.");
@@ -228,7 +256,7 @@ public static class OutfitLooks
 
     internal sealed record Token(int Start, int End, string Text);
 
-    private sealed record TokenList(int Start, IReadOnlyList<Token> Items);
+    internal sealed record TokenList(int Start, IReadOnlyList<Token> Items);
 
     private sealed record Layout(Token Mesh, TokenList Materials, int SettingsStart, int SettingsEnd, TokenList Dyes);
 
@@ -253,10 +281,10 @@ public static class OutfitLooks
     }
 
     // A list of materials at a place in the look: its count, then that many material paths or empty entries.
-    private static TokenList? ListAt(byte[] bytes, int at)
+    internal static TokenList? ListAt(ReadOnlySpan<byte> bytes, int at)
     {
-        if (at + 4 > bytes.Length) return null;
-        var count = BinaryPrimitives.ReadInt32LittleEndian(bytes.AsSpan(at));
+        if (at < 0 || at > bytes.Length - 4) return null;
+        var count = BinaryPrimitives.ReadInt32LittleEndian(bytes[at..]);
         if (count is < 0 or > 64) return null;
         var items = new List<Token>(count);
         var next = at + 4;
@@ -284,15 +312,15 @@ public static class OutfitLooks
     }
 
     // Text at a place in the look: its length (with the terminator) then printable characters; a length of 0 is empty.
-    internal static Token? TextAt(byte[] bytes, int at)
+    internal static Token? TextAt(ReadOnlySpan<byte> bytes, int at)
     {
-        if (at < 0 || at + 4 > bytes.Length) return null;
-        var length = BinaryPrimitives.ReadInt32LittleEndian(bytes.AsSpan(at));
+        if (at < 0 || at > bytes.Length - 4) return null;
+        var length = BinaryPrimitives.ReadInt32LittleEndian(bytes[at..]);
         if (length == 0) return new Token(at, at + 4, "");
-        if (length is < 2 or > 1024 || at + 4 + length > bytes.Length || bytes[at + 3 + length] != 0 ||
-            bytes.AsSpan(at + 4, length - 1).IndexOfAnyExceptInRange((byte)0x20, (byte)0x7e) >= 0)
+        if (length is < 2 or > 1024 || length > bytes.Length - at - 4 || bytes[at + 3 + length] != 0 ||
+            bytes.Slice(at + 4, length - 1).IndexOfAnyExceptInRange((byte)0x20, (byte)0x7e) >= 0)
             return null;
-        return new Token(at, at + 4 + length, Encoding.ASCII.GetString(bytes, at + 4, length - 1));
+        return new Token(at, at + 4 + length, Encoding.ASCII.GetString(bytes.Slice(at + 4, length - 1)));
     }
 
     private static IEnumerable<Token> Meshes(byte[] bytes)

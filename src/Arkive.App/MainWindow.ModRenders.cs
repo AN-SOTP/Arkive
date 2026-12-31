@@ -3,6 +3,7 @@ using System.Windows;
 using Arkive.Core.Mods;
 using Arkive.Core.Viewer;
 using Arkive.Core.Proportions;
+using Arkive.Core.Physics;
 using Arkive.Core.Outfits;
 using Arkive.Core.Textures;
 
@@ -182,14 +183,10 @@ public partial class MainWindow
             a.Files.Any(f => f.Role == ArkiveModFileFormat.GlbRole && f.Bytes is > 0 and <= 64 * 1024 * 1024))
             .MinBy(MeshRank);
 
-    private async Task<ModelViewerRequest?[]?> PreviewSlotsAsync(ArkiveModLibraryEntry mod, ArkiveModAssetTarget target,
+    private async Task<ModelViewerRequest?[]?> PreviewSlotsAsync(StudioPreview preview, ArkiveModAssetTarget target,
         string packages, CancellationToken token)
     {
-        if (mod.Manifest.Looks == null) return null;
-        var name = target.ObjectName;
-        if (name.EndsWith("_sk", StringComparison.OrdinalIgnoreCase)) name = name[..^3];
-        var edits = mod.Manifest.Looks.Edits.Where(e => !e.Settings &&
-            e.Entry.EndsWith("." + name + ".loa", StringComparison.OrdinalIgnoreCase)).ToList();
+        var edits = preview.MaterialSlots(target.ObjectName);
         if (edits.Count == 0) return null;
         if (edits.Any(e => e.Slot is < 0 or >= 128) || edits.Select(e => e.Slot).Distinct().Count() != edits.Count)
             throw new InvalidDataException("Invalid or ambiguous material slots.");
@@ -250,12 +247,13 @@ public partial class MainWindow
         {
             var scenes = new ModelViewerSceneService(_umodelBridge, new ModelViewerCache(scratch) { CompactKeys = true },
                 protectionProvider: _protectionProvider);
-            var (request, scene) = await PrepareSavedMeshAsync(entry, mesh, packages, scenes, root, token);
+            var (request, scene, motionParts) = await PrepareSavedMeshAsync(entry, mesh, packages, scenes, root, token);
             token.ThrowIfCancellationRequested();
             window = CreateModelViewerWindow(_ => null);
             window.Owner = this;
             window.Show();
-            await window.ShowSavedModAsync(entry.Manifest.Name, request, scene, token);
+            await window.ShowSavedModAsync(entry.Manifest.Name, request, scene, token, response: SavedSprings(entry.Manifest),
+                body: motionParts, helperRig: OutfitMotionTransfer.SavedHelpers(mesh, entry.Manifest));
             if (!window.IsLoaded) return;
             window.Closed += async (_, _) => await RemoveModPreviewAsync(scratch);
             handedOff = true;
@@ -275,8 +273,50 @@ public partial class MainWindow
         }
     }
 
+    // A restoration overlay is not an editable stock upscale. Read actual recipes,
+    // not descriptive tags, so viewing it before Apply uses its own tuning too.
+    private static BodyMotionSettings SavedSprings(ArkiveModFileManifest manifest)
+    {
+        var settings = new BodyMotionSettings();
+        static int Percent(float factor) => (int)Math.Round(factor * 100);
+        foreach (var asset in manifest.Assets)
+        {
+            if (asset.Physics?.Fit.Motion is not { Valid: true } recipe) continue;
+            if (asset.Target.ObjectName == OutfitMotionResolver.Chest)
+                settings = settings with { Chest = Percent(recipe.Response), ChestStiffness = Percent(recipe.Stiffness) };
+            if (asset.Target.ObjectName == OutfitMotionResolver.Hips)
+                settings = settings with { Hips = Percent(recipe.Response), HipsStiffness = Percent(recipe.Stiffness),
+                    HipsDamping = Percent(recipe.Damping), Belly = recipe.Independent?.Belly ?? 0,
+                    Thighs = recipe.Independent?.Thighs ?? 0 };
+        }
+        return settings;
+    }
+
+    private async Task<(ModelViewerRequest Request, ModelViewerEdits Edits)> SavedMeshInputsAsync(
+        StudioPreview preview, ArkiveModAssetTarget target, ModelViewerRequest request, string? objectPath,
+        string packages, ModelViewerSceneService scenes, string scratch, List<string> problems, CancellationToken token)
+    {
+        var look = await PreviewSlotsAsync(preview, target, packages, token);
+        if (look != null) request = request with { LookMaterials = look, PartialLook = true };
+        var original = await scenes.PrepareAsync(request, null, token);
+        if (await MissingSkinAsync(original.Scene, look, packages, token) is { } skin)
+        {
+            look = skin;
+            request = request with { LookMaterials = skin, PartialLook = true };
+            original = await scenes.PrepareAsync(request, null, token);
+        }
+        if (look != null && look.Where((m, i) => m != null && (i >= original.Scene.Materials.Count ||
+            !original.Scene.Materials[i].Name.Equals(m.ObjectName, StringComparison.OrdinalIgnoreCase))).Any())
+            throw new InvalidDataException("Missing item material: " + string.Join(", ", look.Select(x => x?.ObjectName))
+                + ". " + string.Join("; ", original.Scene.Diagnostics.Take(6)));
+        var bindings = preview.Bind(original.Scene, objectPath);
+        var edits = await preview.ReadAsync(_arkiveModLibrary, bindings, Path.Combine(scratch, "mod"), null, problems, token);
+        if (edits.MeshGlbPath == null) throw new InvalidDataException("The saved mesh did not match its target.");
+        return (request, edits);
+    }
+
     // Both previews bind the archive against clean game packages, never against live Workshop files.
-    private Task<(ModelViewerRequest Request, string Scene)> PrepareSavedMeshAsync(
+    private Task<(ModelViewerRequest Request, string Scene, IReadOnlyList<ModelViewerObject>? MotionParts)> PrepareSavedMeshAsync(
         ArkiveModLibraryEntry entry, ArkiveModFileAsset mesh, string packages, ModelViewerSceneService scenes,
         string? viewerRoot, CancellationToken token) => Task.Run(async () =>
     {
@@ -286,7 +326,11 @@ public partial class MainWindow
             throw new InvalidDataException("Invalid mesh package.");
         var clean = await _arkiveModApply.ResolveCleanPackageAsync(Path.Combine(packages, package), token);
         var still = viewerRoot == null;
-        var preview = new StudioPreview([entry], StudioSource.Isolated, entry.ModId);
+        // A cached still belongs to one archive; interactive mesh overlays also
+        // show the currently enabled outfit materials, without changing the mod.
+        var preview = still || mesh.Kind != UnifiedPackageAssetKind.SkeletalMesh
+            ? new StudioPreview([entry], StudioSource.Isolated, entry.ModId)
+            : StudioPreview.ForSavedMesh(entry, _arkiveModLibraryManifest.Mods);
         var meshName = mesh.Target.ObjectName;
         var pieces = new List<ArkiveModFileAsset> { mesh };
         const string upper = "_upper_sk";
@@ -300,6 +344,7 @@ public partial class MainWindow
             if (lower != null) pieces.Add(lower);
         }
         var scenesToRender = new List<ModelViewerSceneResult>();
+        var motionParts = pieces.Any(OutfitMotionTransfer.UsesSwimwearRig) ? new List<ModelViewerObject>() : null;
         ModelViewerRequest? anchor = null;
         var catalog = _catalogReader.Read(clean);
         foreach (var piece in pieces)
@@ -312,23 +357,36 @@ public partial class MainWindow
             if (export is null) throw new InvalidDataException("The mesh was not found in the source package.");
             var request = new ModelViewerRequest(clean, target.PackageAlias, packages, export.ExportIndex - 1,
                 export.SerialOffset, export.SerialSize, export.ClassName, export.ObjectName);
-            var look = await PreviewSlotsAsync(entry, target, packages, token);
-            if (look != null) request = request with { LookMaterials = look, PartialLook = true };
-            var original = await scenes.PrepareAsync(request, null, token);
-            if (await MissingSkinAsync(original.Scene, look, packages, token) is { } skin)
-            {
-                look = skin;
-                request = request with { LookMaterials = skin, PartialLook = true };
-                original = await scenes.PrepareAsync(request, null, token);
-            }
-            if (look != null && look.Where((m, i) => m != null && (i >= original.Scene.Materials.Count ||
-                !original.Scene.Materials[i].Name.Equals(m.ObjectName, StringComparison.OrdinalIgnoreCase))).Any())
-                throw new InvalidDataException("Missing item material: " + string.Join(", ", look.Select(x => x?.ObjectName))
-                    + ". " + string.Join("; ", original.Scene.Diagnostics.Take(6)));
-            var bindings = preview.Bind(original.Scene, ArkiveModObjectPath.IfAmbiguous(catalog.Assets, export));
             var problems = new List<string>();
-            var edits = await preview.ReadAsync(_arkiveModLibrary, bindings, Path.Combine(scratch, "mod"), null, problems, token);
-            if (edits.MeshGlbPath == null) throw new InvalidDataException("The saved mesh did not match its target.");
+            var (resolved, edits) = await SavedMeshInputsAsync(preview, target, request,
+                ArkiveModObjectPath.IfAmbiguous(catalog.Assets, export), packages, scenes, scratch, problems, token);
+            request = resolved;
+            if (OutfitMotionTransfer.UsesSwimwearRig(piece) && edits.MeshGlbPath is { } originalGlb)
+            {
+                var alias = OutfitMotionTransfer.SwimwearDonor;
+                var donor = await _arkiveModApply.ResolveCleanPackageAsync(OutfitMotionResolver.PackagePath(packages, alias), token);
+                var rigged = OutfitMotionTransfer.PreviewSwimwear(await File.ReadAllBytesAsync(originalGlb, token),
+                    target.ObjectName, donor, _protectionProvider, OutfitMotionTransfer.CustomSwimwear(piece));
+                var path = Path.Combine(scratch, "donor-" + piece.AssetId + ".glb");
+                await File.WriteAllBytesAsync(path, rigged, token);
+                edits = edits with { MeshGlbPath = path };
+                // Only resolve the motion from Naturewear. Keep the original materials and animation lookup.
+                motionParts!.Add(new(donor, Path.GetFileName(donor), alias, export.ClassName,
+                    alias + target.ObjectName[target.PackageAlias.Length..], 0, export.Kind));
+            }
+            else
+                motionParts?.Add(new(clean, package, target.PackageAlias, export.ClassName,
+                    export.ObjectName, export.ExportIndex - 1, export.Kind));
+            if (OutfitMotionTransfer.UsesHelperRig(piece) && edits.MeshGlbPath is { } sourceGlb)
+            {
+                var path = Path.Combine(scratch, "helper-" + piece.AssetId + ".glb");
+                var rigged = OutfitMotionTransfer.PreviewHelpers(await File.ReadAllBytesAsync(sourceGlb, token),
+                    OutfitMotionTransfer.StrongHelpers(piece), OutfitMotionTransfer.UsesProbes(piece),
+                    OutfitMotionTransfer.ControlledProbes(piece), OutfitMotionTransfer.AnatomicalHelpers(piece),
+                    lower: target.ObjectName.EndsWith("_lower_sk", StringComparison.OrdinalIgnoreCase));
+                await File.WriteAllBytesAsync(path, rigged, token);
+                edits = edits with { MeshGlbPath = path };
+            }
             var result = await scenes.PrepareAsync(request, edits, null, token);
             if (result.Scene.GeometrySource != "edited" ||
                 (still && (result.Scene.Materials.Count == 0 || result.Scene.Textures.Count == 0)))
@@ -341,7 +399,8 @@ public partial class MainWindow
             anchor ??= request;
             scenesToRender.Add(result);
         }
-        return (anchor!, BodyProportionSceneCombiner.Combine(scenesToRender, viewerRoot ?? scratch).SceneJson);
+        return (anchor!, BodyProportionSceneCombiner.Combine(scenesToRender, viewerRoot ?? scratch).SceneJson,
+            (IReadOnlyList<ModelViewerObject>?)motionParts);
     }, token);
 
     private async Task<byte[]> RenderMeshAsync(ArkiveModLibraryEntry entry, string packages, CancellationToken token)
@@ -354,7 +413,7 @@ public partial class MainWindow
         ModelViewerWindow? viewer = null;
         try
         {
-            var (request, scene) = await PrepareSavedMeshAsync(entry, mesh, packages, scenes, viewerRoot: null, token);
+            var (request, scene, _) = await PrepareSavedMeshAsync(entry, mesh, packages, scenes, viewerRoot: null, token);
             token.ThrowIfCancellationRequested();
             viewer = new ModelViewerWindow(scenes, _umodelBridge, Path.Combine(_projectRoot, "cache", "webview2"),
                 _effectiveAppearanceTheme, _ => null, Log)

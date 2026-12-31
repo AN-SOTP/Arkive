@@ -22,7 +22,7 @@ public sealed record LocatedObject(string PackagePath, AssetCatalog Catalog, Ass
 /// </summary>
 public sealed class ParticleShaderCache(UpkPackageReader packageReader, IChunkProtectionProvider provider, UmodelBridge umodel)
 {
-    internal const string RecordName = "shader16.json";
+    internal const string RecordName = "shader17.json";
     private const int MaximumParents = 8;
 
     /// <summary>
@@ -62,6 +62,14 @@ public sealed class ParticleShaderCache(UpkPackageReader packageReader, IChunkPr
                                   other.ParentChain.Contains(item.Name, StringComparer.OrdinalIgnoreCase)))
                               ?? await DescribeFromPackageAsync(material, materialPackage, locate, cancellationToken);
             Directory.CreateDirectory(folder);
+            // A decal instance can export with Parent=None even though its
+            // package has an explicit DecalMaterial reference. Follow only a
+            // longer chain rooted in the same instance, never infer by name.
+            if (description != null && materialPackage != null &&
+                description.Name.Equals(material, StringComparison.OrdinalIgnoreCase) &&
+                index.FindMapsByName(description.RootMaterial).Count == 0 &&
+                await DescribeFromPackageAsync(material, materialPackage, locate, cancellationToken) is { } packageChain)
+                description = CompleteChain(description, packageChain);
             if (description is null)
             {
                 log($"Particle material shader not used: material={material}, reason=the material was not found in the game packages.");
@@ -146,6 +154,32 @@ public sealed class ParticleShaderCache(UpkPackageReader packageReader, IChunkPr
         {
             log($"Particle material shader not built: material={material}, error={exception.Message}");
             return null;
+        }
+    }
+
+    internal static MaterialInstanceDescription CompleteChain(MaterialInstanceDescription exported, MaterialInstanceDescription source)
+    {
+        if (!source.Name.Equals(exported.Name, StringComparison.OrdinalIgnoreCase) ||
+            source.ParentChain.Count <= exported.ParentChain.Count ||
+            !source.ParentChain.Take(exported.ParentChain.Count).SequenceEqual(exported.ParentChain, StringComparer.OrdinalIgnoreCase))
+            return exported;
+        return source with
+        {
+            Scalars = Merge(source.Scalars, exported.Scalars),
+            Vectors = Merge(source.Vectors, exported.Vectors),
+            Textures = Merge(source.Textures, exported.Textures),
+            StaticSwitches = exported.StaticSwitches,
+            TwoSided = source.TwoSided || exported.TwoSided,
+            Masked = source.Masked || exported.Masked,
+            OpacityMaskClipValue = exported.OpacityMaskClipValue,
+            ReferencedTextures = source.ReferencedTextures ?? exported.ReferencedTextures
+        };
+
+        static Dictionary<string, T> Merge<T>(IReadOnlyDictionary<string, T> inherited, IReadOnlyDictionary<string, T> leaf)
+        {
+            var values = new Dictionary<string, T>(inherited, StringComparer.OrdinalIgnoreCase);
+            foreach (var (name, value) in leaf) values[name] = value;
+            return values;
         }
     }
 

@@ -72,7 +72,9 @@ main { display: grid; grid-template-rows: auto auto minmax(120px, 1fr) 5px var(-
 #stage { position: relative; min-height: 0; }
 #arenaButton[aria-pressed="true"] { background: var(--accent); color: var(--accent-text); border-color: var(--accent); }
 #arenaLocation { max-width: 230px; }
-#arenaStatus { position: absolute; left: 8px; bottom: 8px; padding: 4px 8px; background: var(--bg); font-size: 12px; pointer-events: none; }
+#arenaInfo { position: absolute; left: 8px; bottom: 8px; display: flex; gap: 4px; align-items: center; max-width: calc(100% - 16px); pointer-events: none; }
+#arenaStatus { padding: 4px 8px; background: var(--bg); font-size: 12px; }
+#raidView { pointer-events: auto; flex-shrink: 0; font-size: 12px; padding: 3px 8px; }
 #map { position: absolute; inset: 0; width: 100%; height: 100%; display: block; cursor: grab; }
 #mapNote { position: absolute; left: 10px; top: 8px; padding: 3px 8px; background: color-mix(in srgb, var(--panel) 94%, transparent); color: var(--text); border-left: 2px solid var(--accent); font-size: 12px; pointer-events: none; }
 #mapNote:empty { display: none; }
@@ -101,6 +103,8 @@ main { display: grid; grid-template-rows: auto auto minmax(120px, 1fr) 5px var(-
 .segmented button:first-child { margin-left: 0; }
 .segmented button.active, #nativeLive.active { background: var(--accent); border-color: var(--accent); color: var(--accent-text); }
 #nativeLive.active[data-fallback] { background: var(--sel); color: var(--sel-text); }
+#nativeLive[hidden] + [data-render-info] { display: none; }
+#copyAttack { min-height: 22px; padding: 1px 7px; }
 .segmented button.active:hover { background: var(--accent-hover); border-color: var(--accent-hover); }
 .segmented button.active:active { background: var(--accent-pressed); border-color: var(--accent-pressed); }
 #vfxPanel, #audioPanel { position: absolute; top: 42px; bottom: 8px; right: 8px; width: min(380px, 60%); overflow: auto; background: var(--panel); border: 1px solid var(--line); padding: 8px; z-index: 1; }

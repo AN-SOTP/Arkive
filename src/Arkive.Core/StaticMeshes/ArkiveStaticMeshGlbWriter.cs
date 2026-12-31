@@ -17,6 +17,46 @@ internal sealed class ArkiveStaticMeshGlbWriter
     private const int UnsignedShort = 5123;
     private const int UnsignedInt = 5125;
 
+    // Preview GLBs contain only the vertex streams the game actually uses.
+    // The editable format's extra stable-ID UV would be sampled by some effects.
+    internal static byte[] BuildParticle(DecodedStaticMeshLod lod)
+    {
+        var binary = new GlbBinaryBuilder();
+        var accessors = new List<Dictionary<string, object?>>();
+        var count = lod.Positions.Length;
+        var attributes = new Dictionary<string, int>
+        {
+            ["POSITION"] = AddAccessor(binary, accessors, StaticMeshSemanticDecoder.EncodeVector3(lod.Positions),
+                Float, count, "VEC3", ArrayBuffer, new[] { lod.Minimum.X, lod.Minimum.Y, lod.Minimum.Z },
+                new[] { lod.Maximum.X, lod.Maximum.Y, lod.Maximum.Z }),
+            ["NORMAL"] = AddAccessor(binary, accessors, StaticMeshSemanticDecoder.EncodeVector3(lod.Normals),
+                Float, count, "VEC3", ArrayBuffer),
+            ["TANGENT"] = AddAccessor(binary, accessors, StaticMeshSemanticDecoder.EncodeVector4(lod.Tangents),
+                Float, count, "VEC4", ArrayBuffer)
+        };
+        for (int i = 0; i < lod.TextureCoordinates.Length; i++)
+            attributes[$"TEXCOORD_{i}"] = AddAccessor(binary, accessors,
+                StaticMeshSemanticDecoder.EncodeVector2(lod.TextureCoordinates[i]), Float, count, "VEC2", ArrayBuffer);
+        if (lod.Colours != null)
+            attributes["COLOR_0"] = AddAccessor(binary, accessors, lod.Colours, UnsignedByte,
+                count, "VEC4", ArrayBuffer, normalized: true);
+        // The particle module supplies a material per primitive, in native slot order.
+        var primitives = lod.Evidence.Sections.Select(section =>
+        {
+            var indices = lod.Indices.AsSpan(section.FirstIndex, checked(section.TriangleCount * 3)).ToArray();
+            return new { attributes, indices = AddAccessor(binary, accessors, StaticMeshSemanticDecoder.EncodeUInt16(indices),
+                UnsignedShort, indices.Length, "SCALAR", ElementArrayBuffer) };
+        }).ToArray();
+        var json = JsonSerializer.SerializeToUtf8Bytes(new
+        {
+            asset = new { version = "2.0", generator = "Arkive" }, scene = 0,
+            scenes = new[] { new { nodes = new[] { 0 } } }, nodes = new[] { new { mesh = 0 } },
+            meshes = new[] { new { primitives } }, accessors, bufferViews = binary.BufferViews,
+            buffers = new[] { new { byteLength = binary.Length } }
+        });
+        return BuildGlb(json, binary.ToArray());
+    }
+
     public StaticMeshGlbBuildResult Build(
         StaticMeshReconnaissanceReport report,
         IReadOnlyList<DecodedStaticMeshLod> lods)

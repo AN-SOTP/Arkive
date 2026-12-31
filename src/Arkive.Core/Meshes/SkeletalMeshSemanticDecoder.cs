@@ -41,7 +41,7 @@ internal sealed class SkeletalMeshSemanticDecoder
         return decoded;
     }
 
-    private static DecodedSkeletalMeshLod DecodeLod(
+    internal static DecodedSkeletalMeshLod DecodeLod(
         ReadOnlySpan<byte> exportBytes,
         SkeletalMeshNativeLayoutEvidence layout,
         SkeletalMeshNativeLodEvidence lod)

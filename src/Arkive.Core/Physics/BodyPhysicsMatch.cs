@@ -1,5 +1,5 @@
 using System.Security.Cryptography;
-using System.Text.RegularExpressions;
+using Arkive.Core.Proportions;
 using Arkive.Core.Archives;
 
 namespace Arkive.Core.Physics;
@@ -12,35 +12,14 @@ public sealed record BodyPhysicsTarget(string PackageAlias, string ObjectName);
 /// and sex (every Slayer and Female Warrior class uses pc_wr_f_00_physics), and a piece's class code tells whose
 /// outfit it is, the same way <see cref="Proportions.BodyProfiles.ForObjectName"/> tells its body.
 /// </summary>
-public static partial class BodyPhysicsTargets
+public static class BodyPhysicsTargets
 {
     /// <summary>The physics asset worn with <paramref name="objectName"/>, or null for a mesh no player class wears (NPCs).</summary>
     public static BodyPhysicsTarget? ForPiece(string objectName)
     {
-        var match = PlayerMeshName().Match(objectName);
-        if (!match.Success) return null;
-        var code = match.Groups["code"].Value.ToLowerInvariant();
-        var sex = match.Groups["sex"].Value.ToLowerInvariant();
-        var body = (code[0], sex) switch
-        {
-            ('w', "f") => "pc_wr_f",
-            ('w', _) => "pc_wr",
-            ('f', "m") => "pc_ft_m",
-            ('f', _) => "pc_ft",
-            ('g', "f") => "pc_gn_f",
-            ('g', _) => "pc_gn",
-            ('d', _) when code is "dk" or "ddk" => "pc_dk",
-            ('d', _) => "pc_dl",
-            ('m', _) => "pc_mg",
-            ('s', "m") => "pc_sp_m",
-            ('s', _) => "pc_sp",
-            _ => null,
-        };
-        return body is null ? null : new BodyPhysicsTarget($"{body}_00", $"{body}_00_physics");
+        var alias = BodyProfiles.BasePackageName(objectName);
+        return alias == null ? null : new BodyPhysicsTarget(alias, alias + "_physics");
     }
-
-    [GeneratedRegex(@"^pc_(?<code>[a-z]{2,3})(?:_(?<sex>[mf]))?_(?<rest>.+)_sk$", RegexOptions.IgnoreCase)]
-    private static partial Regex PlayerMeshName();
 }
 
 /// <summary>

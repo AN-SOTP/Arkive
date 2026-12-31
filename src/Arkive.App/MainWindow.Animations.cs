@@ -563,6 +563,7 @@ public partial class MainWindow
                     _effectiveAppearanceTheme, _ => null, Log)
                 {
                     Owner = this, RememberViewSettings = false, ParticleAssetRoot = ParticleTextureRoot,
+                    BodySprings = LiveMotionResolver(),
                     Animations = (_, _) => Task.FromResult<ModelViewerAnimationOffer?>(offer),
                     Environments = FindViewerEnvironmentsAsync
                 };
@@ -570,7 +571,8 @@ public partial class MainWindow
                 window.Show();
                 var name = path != null ? $"{_motionRow.Action.Title} · {path.Label}" :
                     imported != null ? $"{target.Sequence.Name} → Custom" : donor == null ? target.Sequence.Name : $"{target.Sequence.Name} → {donor.Sequence.Name}";
-                await window.ShowSavedModAsync(name, request, json, token, motionPreview: true, action);
+                await window.ShowSavedModAsync(name, request, json, token, motionPreview: true, action,
+                    body: body.Select(p => p.Scene.Object).ToArray());
                 if (path != null && MotionEquipment.IsChecked == true && action == null) return;
                 MotionStatus.Text = donor == null && imported == null ? $"Previewing {name}" : "Switch between Original and Replacement in the viewer’s Animation list.";
             }

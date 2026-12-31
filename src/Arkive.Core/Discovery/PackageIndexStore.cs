@@ -182,6 +182,8 @@ public sealed partial class PackageIndexStore
                 failed,
                 assetCount),
             cancellationToken).ConfigureAwait(false);
+        // A viewer opened mid-build may still have the previous cache filenames.
+        InvalidatePackageDirectory();
         return new PackageIndexReport(
             fullRoot,
             packages.Length,
@@ -235,7 +237,10 @@ public sealed partial class PackageIndexStore
         await Task.CompletedTask.ConfigureAwait(ConfigureAwaitOptions.ForceYielding);
         cancellationToken.ThrowIfCancellationRequested();
         var parsed = new AssetQuery(query);
-        var metadataSearchPlan = gameMetadata?.CreateSearchPlan(
+        // Object-only searches match literal exports. Attach metadata to the final rows
+        // below, without waiting for a game-name search to finish routing the whole library.
+        var metadataSearchPlan = searchScope == PackageIndexSearchScope.ObjectName && !hasArchetypeFilter
+            ? null : gameMetadata?.CreateSearchPlan(
             metadataPlanQuery == query ? parsed : new AssetQuery(metadataPlanQuery),
             displayNamesOnly: searchScope is PackageIndexSearchScope.InGameName,
             archetype, cancellationToken);

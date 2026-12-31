@@ -1,5 +1,6 @@
 using System.Numerics;
 using Arkive.Core.Proportions;
+using Arkive.Core.Physics;
 
 namespace Arkive.SmokeTests;
 
@@ -16,7 +17,135 @@ internal static class ProportionSmokeTests
         new("makes the buttocks taller or shorter without pushing them out", TestButtocksHeight),
         new("keeps close rear fabric over thigh-weighted skin without moving the skin", TestSeatFit),
         new("pairs numbered Simple Upscale tops without crossing unrelated outfits", TestPairs),
+        new("restores missing motion regions independently without changing the mesh", TestRestore),
+        new("shapes the abdomen and thighs locally and round-trips a dense preset", TestContours),
+        new("scales soft contours symmetrically without closing the gap or moving joints", TestSoftContours),
+        new("keeps soft contours continuous across clothes and anatomical helper joints", TestSoftLayers),
+        new("tapers soft contours through the ribs and upper chest without moving the shoulders", TestTorsoContour),
     ];
+
+    private static void TestRestore()
+    {
+        var bones = new (string, Vector3)[] { ("bip001-pelvis", default), ("bip001-spine2", default),
+            ("b_l_bust_01", default), ("b_r_bust_01", default), ("b_hipmorphing_l_01", default), ("b_hipmorphing_r_01", default) };
+        byte[] Make(bool donor) => BuildMesh(bones, [
+            (new(.086f,.92f,-.04f), donor ? 2 : 1), (new(.086f,.92f,.04f), donor ? 3 : 1),
+            (new(-.09f,.7f,-.05f), donor ? 4 : 0), (new(-.09f,.7f,.05f), donor ? 5 : 0)]);
+        var stock = Make(true);
+        var original = Make(false);
+        var chest = OutfitMotionTransfer.RestoreMissing(stock, original, true, false);
+        var hips = OutfitMotionTransfer.Restore(stock, chest.Glb);
+        var both = OutfitMotionTransfer.Restore(stock, original);
+        var repeat = OutfitMotionTransfer.Restore(stock, both.Glb);
+        OutfitMotionTransfer.ValidateReplacement(stock, both.Glb);
+        Assert(ReferenceEquals(OutfitMotionTransfer.RestoreMissing(stock, original, false, false).Glb, original),
+            "a shape-only import should retain the exact input");
+        Assert(chest is { ChestVertices: 2, HipVertices: 0 } && hips is { ChestVertices: 0, HipVertices: 2 } &&
+            both.Glb.SequenceEqual(hips.Glb) && ReferenceEquals(repeat.Glb, both.Glb) &&
+            Positions(original).SequenceEqual(Positions(both.Glb)), "restoration changed existing weights, positions or the wrong region");
+        bones[0].Item1 = "wrong-rig";
+        try { OutfitMotionTransfer.ValidateReplacement(stock, Make(false)); throw new Exception("Accepted custom mesh on incompatible rig."); }
+        catch (InvalidDataException) { }
+        try { OutfitMotionTransfer.Restore(stock, Make(false)); throw new Exception("Accepted incompatible rig."); }
+        catch (InvalidDataException) { }
+    }
+
+    private static void TestSoftLayers()
+    {
+        var bones = new (string, Vector3)[] { ("bip001-pelvis", new(0,.734f,0)), ("bip001-spine", new(0,.81f,0)),
+            ("bip001-head", new(0,1.152f,0)), ("bip001-spine_900", new(.06f,.8f,0)),
+            ("b_skirt_l_01", default), ("b_av_237d_line_00", default), ("bip001-pelvis_900", default) };
+        var p = new Vector3(.07f, .79f, -.05f);
+        var glb = BuildMesh(bones, [(p,1), (p,3), (p,4), (p,5), (p,6)], parentLink: (1,3));
+        float[] Field(bool follow) => BodyProportionEngine.Build(glb, new(follow, false)).Meshes[0].Offsets["bellyFat"];
+        var offsets = Field(true);
+        Assert(offsets[0] > 0 && offsets[0] == offsets[3] && offsets[0] == offsets[6] && offsets[0] == offsets[9] &&
+            offsets[12] == 0, "the helper or loose surface separated, or an unrelated numbered bone was included");
+        var fixedCloth = Field(false);
+        Assert(fixedCloth[0] == offsets[0] && fixedCloth[6] == 0 && fixedCloth[9] == 0, "loose clothing setting ignored");
+    }
+
+    private static void TestTorsoContour()
+    {
+        foreach (var profile in BodyProfiles.Players)
+        {
+            float height = (float)profile.HeadHeight, pelvis = (float)profile.PelvisHeight;
+            float At(float y) => pelvis + y * height;
+            var glb = BuildMesh([("bip001-pelvis", new(0, pelvis, 0)), ("bip001-head", new(0, height, 0)),
+                ("bip001-spine", new(0, At(.07f), 0)), ("bip001-spine2", new(0, At(.21f - (float)profile.Chest.Up), 0)),
+                ("bip001-neck", new(0, At(.30f), 0)), ("b_l_bust_02", default), ("b_r_bust_04", default),
+                ("bip001-l-clavicle", default), ("bip001-r-upperarm", default), ("b_coat_01", default)], [
+                (new(.07f, At(.06f), 0), 2), (new(.07f, At(.14f), 0), 3), (new(.07f, At(.21f), -.03f), 5),
+                (new(.07f, At(.21f), .03f), 6), (new(.07f, At(.25f), 0), 3), (new(.07f, At(.30f), 0), 3),
+                (new(.05f, At(.23f), -.14f * height), 7), (new(.07f, At(.21f), .03f), 8),
+                (new(.08f, At(.21f), .03f), 9), (new(-.06f, At(.21f), 0), 3)]);
+            var settings = new Dictionary<string, double> { ["bellyFat"] = 100 };
+            var offsets = BodyProportionEngine.Build(glb, BodyProportionFollow.All, profile).Meshes[0].Offsets["bellyFat"];
+            var batch = BodyProportionEngine.Build(glb, BodyProportionFollow.All, profile, settings: settings);
+            Assert(offsets.SequenceEqual(batch.Meshes[0].Offsets["bellyFat"]) &&
+                offsets[0] > offsets[3] && offsets[3] > offsets[6] && offsets[6] > offsets[12] && offsets[12] > 0 &&
+                offsets[6] == offsets[9] && offsets[8] == -offsets[11] && offsets[9] == offsets[24] &&
+                offsets.AsSpan(15, 9).IndexOfAnyExcept(0f) == -1 && offsets[27] == 0,
+                $"unexpected belly-to-chest taper, symmetry or layer separation for {profile.Id}");
+        }
+    }
+
+    private static void TestSoftContours()
+    {
+        var bones = new (string, Vector3)[] { ("bip001-pelvis", new(0,.734f,0)), ("bip001-spine", new(0,.81f,0)),
+            ("bip001-head", new(0,1.152f,0)), ("bip001-l-thigh", new(0,.734f,-.065f)),
+            ("bip001-l-calf", new(0,.43f,-.065f)), ("bip001-r-thigh", new(0,.734f,.065f)),
+            ("bip001-r-calf", new(0,.43f,.065f)), ("bip001-l-hand", new(0,.82f,-.26f)) };
+        var glb = BuildMesh(bones, [
+            (new(.07f,.79f,0),1), (new(.07f,.79f,.054f),1), (new(.07f,.79f,-.054f),1),
+            (new(.06f,.62f,.1f),5), (new(.06f,.62f,-.1f),3), (new(.01f,.62f,.003f),5),
+            (new(.05f,.43f,.07f),6), (new(.07f,.79f,.048f),7), (new(.02f,.62f,0),0),
+            (new(-.06f,.62f,.065f),5), (new(.08f,.79f,0),0)]);
+        var model = BodyProportionEngine.Build(glb, default);
+        var original = Positions(glb);
+        Vector3[] At(double value) => Positions(BodyProportionEngine.Apply(glb, model,
+            new Dictionary<string, double> { ["bellyFat"] = value, ["thighFat"] = value }));
+        var full = At(100);
+        Assert(full[0].X > original[0].X && full[1].Z > original[1].Z && full[3].Z > original[3].Z &&
+            full[3].X > original[3].X && full[9].X < original[9].X, "incomplete soft volume");
+        foreach (var k in new[] { -40, 0, 15, 50, 75, 100 })
+        {
+            var p = At(k);
+            Assert(p[1].X == p[2].X && p[1].Z == -p[2].Z && p[3].Z == -p[4].Z && p[3].X == p[4].X,
+                "a mirrored leg or waist compressed unevenly");
+            Assert(p[5].Z >= original[5].Z * .5f && p[6] == original[6] && p[7] == original[7] && p[8] == original[8] &&
+                Math.Abs(p[10].X - p[0].X - .01f) < 1e-6f, "gap, knee, hand, seam or layer clearance changed");
+            for (int i = 0; i < p.Length; i++)
+                Assert(Vector3.Distance(p[i], original[i] + (full[i] - original[i]) * (k / 100f)) < 1e-6f, "uneven slider response");
+        }
+    }
+
+    private static void TestContours()
+    {
+        var warrior = BodyProfiles.All.First(p => p.Id == "female-warrior");
+        var mesh = BuildMesh([("bip001-pelvis", new(0, .734f, 0)), ("bip001-spine", new(0, .8f, 0)),
+            ("bip001-head", new(0, 1.15f, 0)), ("bip001-r-thigh", new(0, .734f, .06f)),
+            ("bip001-r-calf", new(0, .4f, .06f))],
+            [(new(.08f,.77f,0),1), (new(0,.59f,.012f),3), (new(0,.59f,.11f),3),
+             (new(.05f,.59f,.06f),3), (new(.06f,.4f,.06f),4)]);
+        var fields = BodyProportionEngine.Build(mesh, default, warrior).Meshes[0].Offsets;
+        Assert(fields["bellyLower"][0] > fields["bellyUpper"][0] && fields["innerThigh"][5] is < 0 and >= -.012f &&
+            fields["outerThigh"][8] > 0 && fields["frontThigh"][9] > 0 && fields["frontThigh"][12] == 0,
+            "a contour ignored its landmark, crossed the centre seam or reached the knee");
+        foreach (var profile in BodyProfiles.Players)
+        {
+            var values = profile.Zones.ToDictionary(z => z.Id, z => z.Minimum + .25);
+            var settings = new BodyProportionModSettings(profile, values, BodyProportionFollow.All)
+            {
+                Motion = new(100, 100) { ChestStiffness = 95, HipsStiffness = 120, HipsDamping = 135 },
+                MotionOutfit = "pc_wr_f_av_237a"
+            };
+            var tags = BodyProportionModTags.Write(settings);
+            var saved = BodyProportionModTags.Read(tags, null);
+            Assert(tags.Count <= 32 && tags.All(t => t.Length <= 40) && saved?.Motion == settings.Motion &&
+                saved.Settings.Count == values.Count && values.All(v => saved.Settings[v.Key] == v.Value), "dense slider values lost");
+        }
+    }
 
     private static void TestPairs()
     {
@@ -66,6 +195,10 @@ internal static class ProportionSmokeTests
         var fitted = BodyProportionEngine.Build(separate, default, lower: (lower, BodyProportionEngine.Build(lower, default)));
         Assert(fitted.Meshes[0].Offsets["thighDepth"][9] == offsets["thighDepth"][9],
             "separate lower piece and integrated skin produced different fits");
+        var sparseLower = BodyProportionEngine.Build(lower, default, settings: settings);
+        var sparse = BodyProportionEngine.Build(separate, default, lower: (lower, sparseLower), settings: settings);
+        Assert(BodyProportionEngine.Apply(separate, sparse, settings).SequenceEqual(
+            BodyProportionEngine.Apply(separate, fitted, settings)), "preset-only fit lost its lower anchor");
     }
 
     private static void TestButtocksHeight()
@@ -144,6 +277,18 @@ internal static class ProportionSmokeTests
                read.Settings.Count == 2 && read.Settings["chest"] == 25 && read.Settings["buttocksProjection"] == -12.5,
             "upscale settings did not survive the tags");
         Assert(BodyProportionModTags.Others([.. tags, "outfit"]).SequenceEqual(["outfit"]), "other tags were not kept apart");
+        Assert(!read!.Motion.Changed, "legacy saved shapes must not change any springs");
+        foreach (var motion in new[] { new Arkive.Core.Physics.BodyMotionSettings(150, 175), new(50, 100), new(100, 200),
+            new() { Belly = 200 }, new() { Thighs = 125 }, new(120, 140) { Belly = 100, Thighs = 80, HipsDamping = 90 } })
+        {
+            var withMotion = read with { Motion = motion, MotionOutfit = "pc_wr_f_av_237b" };
+            var encoded = BodyProportionModTags.Write(withMotion);
+            var decoded = BodyProportionModTags.Read(encoded, null);
+            Assert(encoded.All(t => t.Length <= 40) && decoded?.Motion == motion &&
+                   decoded.MotionOutfit == "pc_wr_f_av_237b", "motion controls or their preview outfit failed to round-trip");
+        }
+        Assert(BodyProportionModTags.Read([.. tags, "upscale:motion=0:300"], null)?.Motion.Changed == false,
+            "invalid response values accepted");
         var old = BodyProportionModTags.Read(null,
             "Body proportions for Female Warrior: Size +40%, Height +50%, Belly +30%, Buttocks size +10%; " +
             "loose clothing follows the body; hair follows the body. Pieces: pc_wr_f_av_173b_lower_sk, pc_wr_f_av_173b_upper_sk.");
@@ -211,8 +356,8 @@ internal static class ProportionSmokeTests
                preset.Follow == new BodyProportionFollow(true, false),
             "a preset was not saved trimmed, limited to its sliders and with its follow options");
         Assert(store.Load().Count == 2, "presets of other bodies were lost");
-        store.Save(saved with { Settings = new Dictionary<string, double> { ["chest"] = 45 } });
-        Assert(store.Load("female-warrior") is [{ } updated] && updated.Settings["chest"] == 45,
+        store.Save(saved with { Settings = new Dictionary<string, double> { ["chest"] = 45 }, Motion = new(130, 85) });
+        Assert(store.Load("female-warrior") is [{ Motion: { Chest: 130, Hips: 85 } } updated] && updated.Settings["chest"] == 45,
             "saving under the same name did not replace the preset");
         store.Delete(saved);
         Assert(store.Load("female-warrior").Count == 0, "deleting a preset left it behind");
@@ -229,6 +374,13 @@ internal static class ProportionSmokeTests
         var model = BodyProportionEngine.Build(glb, default);
         Assert(model.Profile.Id == "female-warrior", $"the skeleton was detected as {model.Profile.Id}");
         Assert(model.AffectedZones.Contains("chest") && model.AffectedZones.Contains("thighs"), "chest and thighs are affected");
+        foreach (var zone in model.Profile.Zones)
+        {
+            var single = new Dictionary<string, double> { [zone.Id] = 19 };
+            var fixedPreset = BodyProportionEngine.Build(glb, default, settings: single);
+            Assert(BodyProportionEngine.Apply(glb, fixedPreset, single).SequenceEqual(
+                BodyProportionEngine.Apply(glb, model, single)), $"batch output differs for {zone.Id}");
+        }
 
         var neutral = Positions(BodyProportionEngine.Apply(glb, model, new Dictionary<string, double> { ["chest"] = 0 }));
         var original = Positions(glb);
@@ -262,7 +414,7 @@ internal static class ProportionSmokeTests
 
     /// <summary>A skinned triangle, optionally with a second material over it.</summary>
     internal static byte[] BuildMesh((string Name, Vector3 Position)[] bones, (Vector3 Position, int Bone)[] vertices,
-        bool withSeatClothing = false)
+        bool withSeatClothing = false, (int Parent, int Child)? parentLink = null)
     {
         var bin = new MemoryStream();
         var writer = new BinaryWriter(bin);
@@ -282,6 +434,7 @@ internal static class ProportionSmokeTests
         }
         var length = (int)bin.Length;
         var nodes = new JsonArray(bones.Select(bone => (JsonNode)new JsonObject { ["name"] = bone.Name }).ToArray());
+        if (parentLink is { } link) nodes[link.Parent]!["children"] = new JsonArray(link.Child);
         nodes.Add(new JsonObject { ["name"] = "mesh", ["mesh"] = 0, ["skin"] = 0 });
         JsonObject View(int offset, int size) => new() { ["buffer"] = 0, ["byteOffset"] = offset, ["byteLength"] = size };
         JsonObject Accessor(int view, int type, string shape, int count) => new() { ["bufferView"] = view, ["componentType"] = type, ["type"] = shape, ["count"] = count };

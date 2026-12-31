@@ -756,6 +756,9 @@ public sealed partial class CascadeEmitter
     {
         var sum = Vector3.Zero;
         int count = DrawCount;
+        var inverseView = default(Matrix4x4);
+        bool face = _plan.MeshAlignment.Enabled && modelView.HasValue &&
+            Matrix4x4.Invert(modelView.Value, out inverseView) && float.IsFinite(inverseView.Translation.LengthSquared());
         bool sort = _strands != null || (_plan.SortByDepth || _plan.SortByDistance) && _count > 1 && modelView.HasValue;
         if (sort)
         {
@@ -785,7 +788,19 @@ public sealed partial class CascadeEmitter
             {
                 Axes(p.Size).CopyTo(dst[12..]);
                 var q = Rotation(p.Rotation3);
-                if (p.ParentRotation != default) q = p.ParentRotation * q;
+                if (face)
+                    q = _plan.MeshAlignment.Turn(inverseView.Translation - position, p.FrameVelocity, p.Rotation) * q;
+                else if (_plan.VelocityMesh && p.FrameVelocity.LengthSquared() > 1e-16f)
+                {
+                    // PSA_Velocity points mesh X along travel, in the particle's
+                    // simulation space. Some radial emitters use just 0.001 uu/s
+                    // as an orientation vector. Avoid applying parent yaw twice.
+                    var v = p.ParentRotation == default ? p.FrameVelocity :
+                        Vector3.Transform(p.FrameVelocity, Quaternion.Conjugate(p.ParentRotation));
+                    q = Rotation(new(0, -MathF.Atan2(v.Z, v.X),
+                        MathF.Atan2(v.Y, MathF.Sqrt(v.X * v.X + v.Z * v.Z)))) * q;
+                }
+                if (!face && p.ParentRotation != default) q = p.ParentRotation * q;
                 dst[15] = q.X;
                 dst[16] = q.Y;
                 dst[17] = q.Z;

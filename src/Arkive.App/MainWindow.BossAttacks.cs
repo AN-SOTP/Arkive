@@ -171,6 +171,7 @@ public partial class MainWindow
                     break;
                 case "attacks":
                 {
+                    _bossViewLoading?.Cancel();
                     ClearBossArena();
                     var file = root.GetProperty("actionFile").GetString() ?? string.Empty;
                     if (BossAttackData() is not { } loading) return;
@@ -323,7 +324,7 @@ public partial class MainWindow
             PostBossAttacks(new { type = "view3dStatus", request, text, progress, done });
         if (_libraryRootPath is not { Length: > 0 } root || _umodelBridge is null)
         {
-            Status("The 3D view needs the game's Packages folder, its index in the Asset Library and UModel.", done: true);
+            Status("The 3D view needs the game's Packages folder and UModel. Check Library setup, then select 3D view again.", done: true);
             return;
         }
         StopBossPlayback(switchingAttack: true);
@@ -333,24 +334,44 @@ public partial class MainWindow
         var watch = System.Diagnostics.Stopwatch.StartNew();
         var steps = new List<string>();
         void Step(string name) { steps.Add($"{name} {watch.Elapsed.TotalSeconds:0.0}s"); watch.Restart(); }
-        Status("Finding the boss's model…");
         if (!_bossModels.TryGetValue(model, out var viewerRequest))
         {
+            Status("Reading the boss's appearance…");
+            var assets = ParticleAssets();
+            var files = assets.PackageFilesAsync(token);
             var look = await Task.Run(() => CharacterLooks.ForLook(root, model, token), token);
-            var located = look?.DefaultMesh is { } mesh ? await ParticleAssets().FindObjectAsync(mesh.Object, "skeletalmesh", mesh.Package, token) : null;
+            Step("appearance");
+            if (!files.IsCompleted) Status("Locating game packages…");
+            await files;
+            Step("packages");
+            Status("Loading the boss's mesh…");
+            var located = look?.DefaultMesh is { } mesh ? await assets.FindObjectAsync(mesh.Object, "skeletalmesh", mesh.Package, token) : null;
+            Step("mesh");
             token.ThrowIfCancellationRequested();
             viewerRequest = located is null || look?.DefaultMesh is not { } found ? null
                 : new ModelViewerRequest(located.PackagePath, found.Package, root, located.Entry.ExportIndex, located.Entry.SerialOffset,
                     located.Entry.SerialSize, located.Entry.ClassName, located.Entry.ObjectName);
-            if (viewerRequest is not null) _bossModels[model] = viewerRequest;
+            if (viewerRequest is not null)
+            {
+                Status("Loading the boss's materials…");
+                viewerRequest = await SkillPreview().ApplyNpcMaterialsAsync(viewerRequest, look!, token);
+                Step("materials");
+                token.ThrowIfCancellationRequested();
+                _bossModels[model] = viewerRequest;
+            }
         }
         if (viewerRequest is null)
         {
-            Status($"The boss's model ({model}) is not in the Asset Library's index.", done: true);
+            Status($"Could not find the boss's model ({model}). Check the Packages folder and rebuild the Asset Library index, then select 3D view again.", done: true);
             return;
         }
-        await _bossViewerReady.Task.WaitAsync(token);
-        Step("find");
+        if (!_bossViewerReady.Task.IsCompleted) Status("Starting the 3D viewer…");
+        try { await _bossViewerReady.Task.WaitAsync(TimeSpan.FromSeconds(45), token); }
+        catch (TimeoutException)
+        {
+            throw new TimeoutException("The 3D viewer did not start in time. Select 3D view again to retry.");
+        }
+        Step("viewer");
         var playback = await SkillPreview().PrepareAsync(viewerRequest, actionFile, skill, 0, null,
             (text, fraction) => Dispatcher.InvokeAsync(() => { if (!token.IsCancellationRequested) Status(text, fraction); }),
             token, stages, seconds, model, overlay);
@@ -359,6 +380,7 @@ public partial class MainWindow
         var sameModel = string.Equals(_bossViewerModel, model, StringComparison.OrdinalIgnoreCase);
         if (playback.SceneJson is { } skillScene && (!sameModel || skillScene != _bossViewerSkillScene))
         {
+            Status("Loading the 3D scene…");
             await LoadBossSceneAsync(skillScene, $"https://{BossAttacksSceneHost}/", skillScene: true, keepView: sameModel, token);
             _bossViewerModel = model;
             _bossViewerSkillScene = skillScene;

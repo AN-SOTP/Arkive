@@ -33,7 +33,13 @@ public partial class MainWindow
     private ModelViewerSceneService ModelViewerService() => _modelViewerService ??= new ModelViewerSceneService(
         _umodelBridge!,
         new ModelViewerCache(Path.Combine(_projectRoot, "cache", "model-viewer")),
-        protectionProvider: _protectionProvider);
+        protectionProvider: _protectionProvider)
+    {
+        CreatorStages = new(_packageIndexStore, _catalogReader, _protectionProvider)
+    };
+
+    private Arkive.Core.Physics.OutfitMotionResolver LiveMotionResolver() =>
+        new(_protectionProvider, (path, _) => Task.FromResult(path));
 
     private ModelViewerWindow CreateModelViewerWindow(Func<int, ModelViewerRequest?> browse) => new(
         ModelViewerService(),
@@ -44,6 +50,8 @@ public partial class MainWindow
         Log)
     {
         Animations = FindViewerAnimationsAsync,
+        BodySprings = LiveMotionResolver(),
+        CleanSprings = MotionResolver(),
         Environments = FindViewerEnvironmentsAsync,
         SkillOffer = FindSkillPreviewAsync,
         SkillPlayback = PrepareSkillPreviewAsync,

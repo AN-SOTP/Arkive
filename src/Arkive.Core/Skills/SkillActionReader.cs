@@ -1,5 +1,7 @@
 using System.Buffers.Binary;
+using System.Diagnostics.CodeAnalysis;
 using System.Text;
+using System.Text.Json.Serialization;
 
 namespace Arkive.Core.Skills;
 
@@ -25,6 +27,8 @@ public sealed record SkillActionNotify(
     IReadOnlyList<SkillEffectParameter> Parameters)
 {
     public string? TrailTrack { get; init; }
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
+    public bool LoopAnimation { get; init; }
     // Stance selectors contain multiple alternatives. Never pass them off as a single active Anim.
     [System.Text.Json.Serialization.JsonIgnore]
     public IReadOnlyList<string> StanceCandidates { get; init; } = [];
@@ -34,7 +38,14 @@ public sealed record SkillActionNotify(
     public bool HideActor { get; init; }
     public bool IsParticle => Kind is "PlayParticleEffect" or "PlayCameraParticleEffect" || TrailTrack != null;
 
+    [JsonIgnore]
+    public (LookWeapon Weapon, string Clip)? Mount { get; init; }
+
     public bool IsCamera => Kind == "PlayCameraParticleEffect";
+
+    // Editors still need disabled records (often a superseded take at the very same time and socket).
+    [JsonIgnore, MemberNotNullWhen(true, nameof(Asset))]
+    public bool IsPlaybackParticle => IsParticle && !IsCamera && !Disabled && Asset is not null;
 
     /// <summary>An effect's offset from its socket (or the character) in Unreal units, when the action sets one.</summary>
     public float[]? Offset { get; init; }
@@ -70,12 +81,13 @@ public sealed record SkillActionNotify(
     /// </summary>
     public bool? Attach { get; init; }
 
-    // A socketed beam can follow the hand's location but use the caster's axes.
+    // Use the caster's axes at the socket position, either once at launch or while attached.
     public bool ActorAligned { get; init; }
 
     /// <summary>The hit an Effect notify deals: its EFTable_SkillEffect row (shape, damage, projectile...).</summary>
     public long? SkillEffectId { get; init; }
 
+    /// <summary>Per-use turn in degrees, after the skill effect id in a hit or decal notify.</summary>
     public int EffectAngle { get; init; }
 
     // Keep inactive entries in the serialized order for tools that address the original records.
@@ -122,6 +134,30 @@ public sealed record SkillActionDecal(int DecalId, long SkillEffectId, float Fad
 public sealed record SkillActionStage(string Name, float Duration, float Rate, IReadOnlyList<SkillActionNotify> Notifies)
 {
     public int? NextStage { get; init; }
+
+    // The stage clock advances both the animation and all of its notifies.
+    // Keep the raw action unchanged for catalogue inspection and extraction.
+    [System.Text.Json.Serialization.JsonIgnore]
+    public float PlaybackRate => Rate is >= .001f and <= 32 ? Rate : 1;
+
+    /// <summary>Convert a source stage to viewer seconds. The clip still advances at its source rate.</summary>
+    public SkillActionStage ForPlayback()
+    {
+        var speed = PlaybackRate;
+        if (speed == 1) return Rate == 1 ? this : this with { Rate = 1 };
+        return this with
+        {
+            Duration = Duration / speed,
+            Notifies = Notifies.Select(n => n with
+            {
+                Start = n.Start / speed, Duration = n.Duration / speed,
+                Decal = n.Decal is not { } d ? null : d with
+                {
+                    FadeIn = d.FadeIn / speed, Time = d.Time / speed, FadeOut = d.FadeOut / speed
+                }
+            }).ToArray()
+        };
+    }
 }
 
 /// <summary>A skill as the client plays it: its stages in order, each a timeline of notifies.</summary>
@@ -276,6 +312,7 @@ public static class SkillActionReader
         var group = name is not null && start + 2 < end && tokens[start + 2].Offset == tokens[start + 1].End ? tokens[start + 2].Value : null;
         string? asset = null, socket = null, track = null, particlePath = null;
         bool? attach = null;
+        var aligned = false;
         var transformStart = -1;
         var parameters = new List<SkillEffectParameter>();
         for (var index = start + 1; index < end; index++)
@@ -302,6 +339,23 @@ public static class SkillActionReader
                     IsName(tokens[next].Value) && !IsParameter(data, tokens, next, end))
                 {
                     socket = tokens[next].Value;
+                    // CEFParticleData serialises its attachment and absolute
+                    // transform flags separately. The rotation toggle is the
+                    // fifth word, after bAttach and the translation toggle.
+                    // The two observed layouts differ in their trailing flags.
+                    if (!projectile && kind == "PlayParticleEffect" && tokens[next].Offset - token.End is 56 or 60 &&
+                        Int(data, token.End, 3) == 0 && Int(data, token.End, 5) is 0 or 1)
+                    {
+                        // Detached world placements (word 6) can still name an origin bone.
+                        // The offset and turn are already in actor coordinates. The skeleton
+                        // root's -90° bind turn would move both the origin and the whole beam
+                        // sideways (e.g. TTMR 441327 and CDKBO 4265921's ground streak).
+                        aligned = attach == true ? Int(data, token.End, 4) == 1 :
+                            attach == false && Int(data, token.End, 6) == 1 &&
+                            (socket.Equals("B_EffectRoot", StringComparison.OrdinalIgnoreCase) ||
+                             socket.Equals("B_EffectWorldZero", StringComparison.OrdinalIgnoreCase) ||
+                             socket.Equals("B_Root", StringComparison.OrdinalIgnoreCase));
+                    }
                     transformStart = tokens[next].End;
                 }
                 else transformStart = token.End;
@@ -323,19 +377,22 @@ public static class SkillActionReader
         }
         var notify = new SkillActionNotify(kind, startTime, duration, name, asset, socket, parameters)
         {
-            Group = group, Attach = attach, ParticlePath = particlePath,
+            Group = group, Attach = attach, ActorAligned = aligned, ParticlePath = particlePath,
             // The fourth header word enables the notify. Projectile particle slots use a different layout.
             Disabled = !projectile && head.End + 40 <= data.Length && Int(data, head.End, 3) == 0,
         };
-        if (!projectile && kind == "PlayParticleEffect" && attach == true && socket != null &&
-            string.Equals(name, "beam", StringComparison.OrdinalIgnoreCase) && group != null)
+        if (kind == "PlaySkeletalMesh" && !notify.Disabled)
+            return notify with { Mount = MountedWeapon(data, tokens, start, end) };
+        if (kind == "Anim" && asset != null)
         {
-            // Mordum 58 sets word 5 on all three beams. The cast, light and dust tracks
-            // alongside them leave it clear. Restrict this interpretation to beam tracks.
-            var fields = tokens[start + 2].End;
-            var limit = start + 3 < tokens.Count ? tokens[start + 3].Offset : data.Length;
-            if (fields + 24 <= limit && Int(data, fields, 0) == 100 && Int(data, fields, 5) == 1)
-                notify = notify with { ActorAligned = true };
+            // Seven variable-length animation fields precede the clip scale,
+            // blend in/out and loop flag. Some have nonempty alternate names.
+            var block = data[..(end < tokens.Count ? tokens[end].Offset : data.Length)];
+            if (CombatValuesStart(block, head.End) is { } at && Int(block, at, 0) == 100 &&
+                SkipStrings(block, at + 4, 7) is { } fields && block.Length - fields >= 16 &&
+                Float(block, fields) == 1 && Float(block, fields + 4) is >= 0 and <= 30 &&
+                Float(block, fields + 8) is >= 0 and <= 30 && Int(block, fields, 3) == 1)
+                return notify with { LoopAnimation = true };
         }
         if (kind == "Stance_Anim")
             return notify with
@@ -374,10 +431,12 @@ public static class SkillActionReader
 
     // Combat notifies (hits, stage moves, ground warnings) hold two strings after their 40-byte header: a note the
     // developers may leave (usually empty) and the notify's name ("notify"); their values follow the name.
-    internal static int? CombatValuesStart(ReadOnlySpan<byte> data, int headEnd)
+    internal static int? CombatValuesStart(ReadOnlySpan<byte> data, int headEnd) =>
+        SkipStrings(data, headEnd + 40, 2);
+
+    private static int? SkipStrings(ReadOnlySpan<byte> data, int at, int count)
     {
-        var at = headEnd + 40;
-        for (var text = 0; text < 2; text++)
+        for (var text = 0; text < count; text++)
         {
             if (at + 4 > data.Length) return null;
             var length = BinaryPrimitives.ReadInt32LittleEndian(data[at..]);
@@ -395,16 +454,17 @@ public static class SkillActionReader
     private static SkillActionNotify WithCombatValues(ReadOnlySpan<byte> data, SkillActionNotify notify, int at)
     {
         static bool IsEffect(long id) => id is > 1000 and < int.MaxValue;
+        static int Turn(int degrees) => degrees is >= -3600 and <= 3600 ? degrees : 0;
         switch (notify.Kind)
         {
             case "Effect":
                 if (!IsEffect(Int(data, at, 3))) return notify;
-                var angle = Int(data, at, 4);
-                return notify with { SkillEffectId = Int(data, at, 3), EffectAngle = angle is >= -3600 and <= 3600 ? angle : 0 };
+                return notify with { SkillEffectId = Int(data, at, 3), EffectAngle = Turn(Int(data, at, 4)) };
             case "PlayDecalEffect":
                 return IsEffect(Int(data, at, 16)) && Int(data, at, 1) > 0
                     ? notify with
                     {
+                        EffectAngle = Turn(Int(data, at, 17)),
                         Decal = new SkillActionDecal(Int(data, at, 1), Int(data, at, 16), Single(data, at, 76), Single(data, at, 84), Single(data, at, 88))
                         {
                             Modes = DecalModes(data, at),
@@ -508,6 +568,40 @@ public static class SkillActionReader
         if (index + 1 >= end || tokens[index + 1].Value != "None" || tokens[index + 1].Offset != token.End + 56) return false;
         var type = BinaryPrimitives.ReadInt32LittleEndian(data[token.End..]);
         return type is >= 0 and <= 8 && token.Value != "None" && IsName(token.Value);
+    }
+
+    // Some weapons exist only during an effect, e.g. the scythes beside Akkan's breath lanes.
+    // Recognize the untransformed, socket-mounted layout only. Other mesh cues can have their own clock or pose.
+    private static (LookWeapon Weapon, string Clip)? MountedWeapon(ReadOnlySpan<byte> data, List<Token> tokens, int start, int end)
+    {
+        const string mesh = "SkeletalMesh'";
+        const string anim = "AnimSet'";
+        for (var i = start + 1; i + 3 < end; i++)
+        {
+            var model = tokens[i];
+            if (!model.Value.StartsWith(mesh, StringComparison.Ordinal) || !model.Value.EndsWith('\'')) continue;
+            var set = tokens[i + 1];
+            var clip = tokens[i + 2];
+            var socket = tokens[i + 3];
+            if (!set.Value.StartsWith(anim, StringComparison.Ordinal) || !set.Value.EndsWith('\'') ||
+                set.Offset != model.End || clip.Offset != set.End + 12 || socket.Offset != clip.End + 76 ||
+                !IsName(clip.Value) || !IsName(socket.Value) || !socket.Value.StartsWith("WP_", StringComparison.OrdinalIgnoreCase))
+                return null;
+            var meshPath = model.Value[mesh.Length..^1];
+            var setPath = set.Value[anim.Length..^1];
+            if (!IsName(meshPath) || !IsName(setPath) || meshPath.Split('.') is not [var package, _, var name] ||
+                setPath.Split('.') is not [var animPackage, _, var animSet] ||
+                !package.Equals(animPackage, StringComparison.OrdinalIgnoreCase) || !name.StartsWith("WP_", StringComparison.OrdinalIgnoreCase))
+                return null;
+            var fields = clip.End;
+            if (Float(data, fields) != 1 || Int(data, fields, 5) != 1 || Int(data, fields, 6) != 1 ||
+                data.Slice(fields + 28, 24).ContainsAnyExcept((byte)0) ||
+                Float(data, fields + 52) != 1 || Float(data, fields + 56) != 1 || Float(data, fields + 60) != 1 ||
+                data.Slice(fields + 64, 12).ContainsAnyExcept((byte)0)) return null;
+            return (new LookWeapon(name, new LookMesh(package, name), socket.Value, animPackage, animSet)
+                { BattleSocket = socket.Value }, clip.Value);
+        }
+        return null;
     }
 
     // "FX_Post.FX_Par.Par_J_RGBNoise_01" -> "FX_Post.Par_J_RGBNoise_01": the index names objects by package and name.

@@ -12,6 +12,7 @@ internal static class PackageInstallStateSmokeTests
     public static IReadOnlyList<SmokeTestCase> Cases { get; } =
     [
         new("install state: the latest build is in the game", TestLatestInstalled),
+        new("Simple Upscale resolves clean sources once per batch and rejects a damaged backup", TestBatchSources),
         new("install state: an earlier build is still in the game", TestEarlierStillInstalled),
         new("install state: the clean original is back, so no build is in the game", TestCleanLineageRoot),
         new("install state: a project with no build has none in the game", TestNothingBuilt),
@@ -63,6 +64,28 @@ internal static class PackageInstallStateSmokeTests
 
     private static GuidedTexturePackageRevision? Active(Setup setup, GuidedTexturePackageEntry project, PackageDeploymentState? state) =>
         PackageInstallStateService.ActiveRevisionsByPhysicalName([project], setup.GameDirectory, _ => state)[setup.Key];
+
+    private static void TestBatchSources()
+    {
+        var setup = NewSetup("batch-clean");
+        var revision = Build(setup, 0.7f);
+        setup.Environment.Deployment.InstallAsync(setup.Request(revision)).GetAwaiter().GetResult();
+        var apply = CreateApplyService(setup.Environment, setup.GameDirectory);
+        var other = Path.Combine(setup.GameDirectory, "other.upk");
+        var expected = apply.ResolveCleanPackageAsync(setup.PackagePath).GetAwaiter().GetResult();
+        var before = StoreWalks.Current();
+        var sources = apply.ResolveCleanPackagesAsync([setup.PackagePath, other, setup.PackagePath]).GetAwaiter().GetResult();
+        Assert(sources.Count == 2 && sources[other] == other && sources[setup.PackagePath] == expected &&
+               expected != setup.PackagePath && StoreWalks.Since(before)?[StoreWalks.PackageProjects] == 1,
+            "batch source lookup repeated a project scan or returned a modified file");
+        File.AppendAllText(expected, "damaged");
+        try
+        {
+            apply.ResolveCleanPackagesAsync([setup.PackagePath]).GetAwaiter().GetResult();
+            throw new Exception("Accepted a damaged backup");
+        }
+        catch (ArkiveModRefusalException) { }
+    }
 
     private static void TestLatestInstalled()
     {

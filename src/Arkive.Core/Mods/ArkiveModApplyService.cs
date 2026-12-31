@@ -1261,7 +1261,8 @@ public sealed partial class ArkiveModApplyService
         }
         if (!Failed())
         {
-            await tx.ArmAsync(changing, installable, cancellationToken).ConfigureAwait(false);
+            using (timings.Start("prepare-recovery"))
+                await tx.ArmAsync(changing, installable, cancellationToken).ConfigureAwait(false);
             using var restoreTiming = timings.Start("commit-packages");
             foreach (var package in changing.Where(package =>
                          package.RestoreFirst || package.Action == ArkiveModPackageAction.Restore))
@@ -1364,6 +1365,29 @@ public sealed partial class ArkiveModApplyService
         var packages = await _context.Packages.LoadAsync(cancellationToken).ConfigureAwait(false);
         var project = packages.FirstOrDefault(package =>
             ArkiveModEditSnapshot.SamePath(package.Manifest.SourcePackagePath, packagePath));
+        return await ResolveCleanSourceAsync(packagePath, project, cancellationToken).ConfigureAwait(false);
+    }
+
+    /// <summary>One project listing for one outfit batch. Do not keep this map across Apply operations.</summary>
+    public async Task<IReadOnlyDictionary<string, string>> ResolveCleanPackagesAsync(
+        IEnumerable<string> packagePaths, CancellationToken cancellationToken = default)
+    {
+        var projects = new Dictionary<string, GuidedTexturePackageEntry>(StringComparer.OrdinalIgnoreCase);
+        foreach (var package in await _context.Packages.LoadAsync(cancellationToken).ConfigureAwait(false))
+            projects.TryAdd(Path.GetFullPath(package.Manifest.SourcePackagePath), package);
+        var clean = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var path in packagePaths.Select(path => Path.GetFullPath(path)).Distinct(StringComparer.OrdinalIgnoreCase))
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            clean.Add(path, await ResolveCleanSourceAsync(path, projects.GetValueOrDefault(path), cancellationToken)
+                .ConfigureAwait(false));
+        }
+        return clean;
+    }
+
+    private async Task<string> ResolveCleanSourceAsync(
+        string packagePath, GuidedTexturePackageEntry? project, CancellationToken cancellationToken)
+    {
         var active = project is null ? null : await _context.FindActiveDeploymentAsync(project, cancellationToken)
             .ConfigureAwait(false);
         if (active is null) return Path.GetFullPath(packagePath);
@@ -1693,6 +1717,7 @@ public sealed partial class ArkiveModApplyService
                     revisionDirectory, Path.GetFullPath(_context.BackupRootDirectory), displayName)
                 {
                     VerifiedOriginal = plan.Original,
+                    ResolveDonor = ResolveCleanPackageAsync,
                     MaterialEdits = materials,
                     StaticMeshEdits = included.Select(edit => edit.Entry).OfType<StaticMeshEditEntry>().ToArray(),
                     ParticleEdits = included.Select(edit => edit.Entry).OfType<Particles.ParticleEffectEditEntry>().ToArray(),
@@ -1933,7 +1958,8 @@ public sealed partial class ArkiveModApplyService
         mesh.Manifest.Preflight?.Readiness == SkeletalMeshEditReadiness.ReadyNoChanges ||
         edit.Entry is InterfaceMovieEditEntry movie && InterfaceMovieEditWorkspaceStore.IsUnchanged(movie) ||
         edit.Entry is Particles.ParticleEffectEditEntry particle && particle.Document.Patches.Count == 0 ||
-        edit.Entry is Physics.PhysicsAssetEditEntry physics && physics.Document.Patches.Count == 0;
+        edit.Entry is Physics.PhysicsAssetEditEntry physics && physics.Document.Patches.Count == 0 &&
+        physics.Document.Fit.Motion?.Independent == null;
 
     public static HashSet<string> RevisionContent(GuidedTexturePackageRevision revision)
     {

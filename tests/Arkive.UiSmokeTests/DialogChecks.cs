@@ -89,8 +89,16 @@ internal static class DialogChecks
             {
                 CaptureDialog(dialog, "release-notes", artwork: true);
                 Check(dialog.Title.Contains(ReleaseNotes.VersionText) && dialog.Body.Children.Count > 0 &&
-                    dialog.Footer.IsVisible && !Descendants<TextBlock>(dialog).Any(t => t.Text.Contains("**")),
+                    dialog.Footer.IsVisible && !Descendants<TextBlock>(dialog).Any(t => t.Text.Contains("**") ||
+                        t.Text.StartsWith("> ", StringComparison.Ordinal) || t.Text.Contains('`')),
                     "The release text, version or footer was not displayed correctly.");
+                foreach (var quote in ReleaseNotes.Content!.Split('\n').Where(l => l.StartsWith("> ", StringComparison.Ordinal)))
+                {
+                    var expected = quote[2..].Trim().Replace("**", "").Replace("`", "");
+                    var labels = dialog.Body.Children.OfType<Border>().Select(b => b.Child).OfType<TextBlock>()
+                        .Select(t => string.Concat(t.Inlines.OfType<System.Windows.Documents.Run>().Select(r => r.Text))).ToArray();
+                    Check(labels.Contains(expected), $"Missing release note callout. Rendered labels: {string.Join(" | ", labels)}");
+                }
                 dialog.MaxHeight = 380;
                 dialog.UpdateLayout();
                 Check(dialog.Scroller.ScrollableHeight > 0 && dialog.Footer.IsVisible, "Long notes hid the close action.");

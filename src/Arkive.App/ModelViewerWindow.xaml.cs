@@ -5,6 +5,8 @@ using System.Windows;
 using System.Windows.Threading;
 using Arkive.Core.External;
 using Arkive.Core.Viewer;
+using Arkive.Core.Physics;
+using Arkive.Core.Proportions;
 using Microsoft.Web.WebView2.Core;
 
 namespace Arkive.App;
@@ -24,10 +26,42 @@ public partial class ModelViewerWindow : Window
     private readonly Func<int, ModelViewerRequest?> _browse;
     private readonly Action<string> _log;
     private readonly string _theme;
-    private ModelViewerRequest? _request;
+    private ModelViewerRequest? _request, _detailPartner;
     internal Action<ModelViewerRequest, byte[]>? LibraryThumbnail { get; set; }
     private int _thumbnailId;
     private TaskCompletionSource<byte[]>? _modStill;
+    internal OutfitMotionResolver? BodySprings { get; init; }
+    internal OutfitMotionResolver? CleanSprings { get; init; }
+
+    private async Task<IReadOnlyList<OutfitMotionBinding>> SpringsAsync(ModelViewerRequest request, string scene,
+        BodyMotionSettings? response, CancellationToken token, IReadOnlyList<ModelViewerObject>? body = null)
+    {
+        if (BodySprings is null || !BodyProfiles.IsReshapeable(request.ObjectName)) return [];
+        try
+        {
+            using var json = JsonDocument.Parse(scene);
+            string[] names = json.RootElement.TryGetProperty("parts", out var parts) && parts.ValueKind == JsonValueKind.Array &&
+                parts.GetArrayLength() > 0 ? parts.EnumerateArray().Select(p => p.GetProperty("objectName").GetString()!).ToArray()
+                : [request.ObjectName];
+            var pieces = body is null
+                ? names.Select(name => new BodyProportionPieceRequest(request.PackagePath, request.PackageAlias,
+                    name, request.PackageSearchRoot)).ToArray()
+                : body.Select(part => new BodyProportionPieceRequest(part.PackagePath, part.PackageAlias,
+                    part.ObjectName, request.PackageSearchRoot)).ToArray();
+            return await Task.Run(async () =>
+            {
+                var live = await BodySprings.FindAsync(pieces, token);
+                if (response is not { Changed: true } || CleanSprings is null) return live;
+                var clean = await CleanSprings.FindAsync(pieces, token);
+                return live.Where(b => !b.Changed(response)).Concat(clean.Where(b => b.Changed(response))).ToArray();
+            }, token);
+        }
+        catch (Exception ex) when (ex is InvalidDataException or IOException or InvalidOperationException or UnauthorizedAccessException or KeyNotFoundException)
+        {
+            _log($"Body spring preview unavailable: {ex.Message}");
+            return [];
+        }
+    }
 
     // Only for a fresh off-screen viewer. Never feed edited art to the Asset Library's clean asset cache.
     internal async Task<byte[]> CaptureModAsync(ModelViewerRequest request, string scene, CancellationToken token)
@@ -47,7 +81,8 @@ public partial class ModelViewerWindow : Window
     // A dedicated window keeps the saved snapshot separate from a live Workshop session. Skills
     // rebuild a character from game files, so offer animations without swapping out this scene.
     internal async Task ShowSavedModAsync(string name, ModelViewerRequest request, string scene, CancellationToken token,
-        bool motionPreview = false, SkillPlayback? action = null)
+        bool motionPreview = false, SkillPlayback? action = null, BodyMotionSettings? response = null,
+        IReadOnlyList<ModelViewerObject>? body = null, OutfitMotionBinding? helperRig = null)
     {
         if (_request != null || _browserClosed) throw new InvalidOperationException("The preview window is unavailable.");
         _request = request;
@@ -57,9 +92,12 @@ public partial class ModelViewerWindow : Window
         await _nativeEffects.PrepareModelAsync(_service, request, scene, SceneCacheRoot, startup.Token, ParticleAssetRoot);
         if (action != null) _nativeEffects.SetEffects(action.Assets);
         await _pageReadyTask.Task.WaitAsync(startup.Token);
+        var bodySprings = await SpringsAsync(request, scene, response, startup.Token, body);
+        if (helperRig != null) bodySprings = [.. bodySprings, helperRig];
         var message = new { type = "load", theme = _theme, remember = RememberViewSettings, nativeHandshake = true,
-            savedMod = true, motionPreview, fullAction = action != null, baseUrl = $"https://{SceneHost}/" };
-        PageBrowser?.PostWebMessageAsJson(JsonSerializer.Serialize(message)[..^1] + ",\"scene\":" + scene + "}");
+            savedMod = true, motionPreview, bodySprings, response, fullAction = action != null,
+            creatorLighting = _nativeEffects.HasCreatorLighting && action == null, baseUrl = $"https://{SceneHost}/" };
+        PageBrowser?.PostWebMessageAsJson(JsonSerializer.Serialize(message, JsonSerializerOptions.Web)[..^1] + ",\"scene\":" + scene + "}");
         await _sceneLoaded.Task.WaitAsync(TimeSpan.FromMinutes(2), startup.Token);
         startup.Token.ThrowIfCancellationRequested();
         if (action != null) PostSkill(action.Message);
@@ -160,7 +198,9 @@ public partial class ModelViewerWindow : Window
         Func<CancellationToken, Task<ModelViewerEdits?>>? edits = null,
         bool keepView = false)
     {
-        keepView &= _request == request && _edits == edits;
+        bool changingDetail = keepView && request == _detailPartner && edits == null;
+        keepView &= changingDetail || _request == request && _edits == edits;
+        _detailPartner = null;
         _request = request;
         var thumbnailId = ++_thumbnailId;
         _edits = edits;
@@ -176,23 +216,38 @@ public partial class ModelViewerWindow : Window
             var workingFiles = edits is null ? null : await edits(loading.Token);
             var shown = _showEdits ? workingFiles : null;
             var result = await Task.Run(() => _service.PrepareAsync(request, shown, progress, loading.Token), loading.Token);
+            ModelViewerRequest? partner = null;
+            if (edits == null)
+            {
+                try { partner = await Task.Run(() => _service.DetailPartner(request), loading.Token); }
+                catch (Exception e) when (e is not OperationCanceledException and not OutOfMemoryException)
+                {
+                    _log($"Alternate detail unavailable for {request.ObjectName}: {e.Message}");
+                }
+            }
             if (loading.IsCancellationRequested) return;
+            _detailPartner = partner;
             Watch(result.Scene, workingFiles);
             var sceneJson = JsonSerializer.Serialize(result.Scene, ModelViewerSceneService.JsonOptions);
+            var springs = await SpringsAsync(request, sceneJson, null, loading.Token);
+            if (loading.IsCancellationRequested) return;
             await _nativeEffects.PrepareModelAsync(_service, request, sceneJson, result.Directory, loading.Token, ParticleAssetRoot);
             var baseUrl = $"https://{SceneHost}/{Uri.EscapeDataString(Path.GetFileName(result.Directory))}/";
             var message = $"{{\"type\":\"load\",\"theme\":\"{_theme}\",\"keepView\":{(keepView ? "true" : "false")}," +
                           $"\"nativeHandshake\":true,\"remember\":{(RememberViewSettings ? "true" : "false")}," +
+                          $"\"detailPartner\":{JsonSerializer.Serialize(partner?.ObjectName)}," +
+                          $"\"creatorLighting\":{(_nativeEffects.HasCreatorLighting ? "true" : "false")}," +
                           $"\"libraryThumbnail\":{(LibraryThumbnail is not null && edits is null ? thumbnailId : 0)}," +
                           $"\"hasEdits\":{(workingFiles is not null ? "true" : "false")}," +
+                          $"\"bodySprings\":{JsonSerializer.Serialize(springs, JsonSerializerOptions.Web)}," +
                           $"\"baseUrl\":{JsonSerializer.Serialize(baseUrl)},\"scene\":{sceneJson}}}";
             _log($"Model viewer scene ready: object={request.ObjectName}, cached={result.FromCache}, " +
                  $"geometry={result.Scene.GeometrySource}, lods={result.Scene.Lods.Count}, " +
                  $"materials={result.Scene.Materials.Count}, seconds={result.Scene.PreparationSeconds}.");
             if (_pageReady) PageBrowser?.PostWebMessageAsJson(message);
             else _pendingLoadMessage = message;
-            if (!keepView) _ = OfferAnimationsAsync(request, loading.Token);
-            if (!keepView) _ = OfferSkillsAsync(request, loading.Token);
+            if (!keepView || changingDetail) _ = OfferAnimationsAsync(request, loading.Token);
+            if (!keepView || changingDetail) _ = OfferSkillsAsync(request, loading.Token);
         }
         catch (OperationCanceledException) when (loading.IsCancellationRequested)
         {
@@ -520,6 +575,11 @@ public partial class ModelViewerWindow : Window
                 break;
             case "recolourModel":
                 _ = RecolourModelAsync(root.Clone());
+                break;
+            case "changeDetail":
+                if (_detailPartner is { } partner && _edits == null &&
+                    root.TryGetProperty("name", out var target) && target.GetString() == partner.ObjectName)
+                    _ = ShowObjectAsync(partner, keepView: true);
                 break;
             case "showEdits":
                 _showEdits = root.GetProperty("value").GetBoolean();

@@ -6,6 +6,7 @@ internal static class TextureSmokeTests
     [
         new("reconnoitres a native Texture2D payload", TestTextureReconnaissance),
         new("decodes Lost Ark extended texture property tags", TestLostArkTextureProperties),
+        new("distinguishes duplicate inline mip tails from ambiguous texture previews", TestViewMipTails),
         new("loads the native Crunch decoder runtime", TestNativeCrunchRuntime),
         new("decodes Unity Crunch DXT1 blocks exactly", TestUnityCrunchDxt1Regression),
         new("decodes Unity Crunch DXT5 blocks exactly", TestUnityCrunchDxt5Regression),
@@ -561,6 +562,32 @@ internal static class TextureSmokeTests
             .GetAwaiter().GetResult();
         Assert(result.DdsInspection.ErrorCount == 0,
             "inferred-Crunch native export failed DDS validation");
+    }
+
+    private static void TestViewMipTails()
+    {
+        Assert(NativeTextureExportService.ExpandSignedNormal([209, 220, 0, 128])
+            .SequenceEqual(new byte[] { 255, 92, 81, 255, 255, 0, 128, 255 }) &&
+            !NativeTextureFormats.Supported.Contains(NativeTextureFormats.V8U8Preview), "signed V8U8 for display only");
+        static TextureMipEvidence Mip(int i, int w, int h) => new(i, 100 + i * 32, 1100 + i * 32,
+            0x80, 8, 8, 1116 + i * 32, w, h, "Inline", 116 + i * 32, 1116 + i * 32, "checked", [34], true, true);
+        var chain = new TextureMipChainEvidence(1, 96, 1096, 5, 90, TextureReconnaissanceConfidence.StrongCandidate,
+            "PF_DXT1", [], [Mip(0, 16, 4), Mip(1, 8, 4), Mip(2, 4, 4), Mip(3, 4, 4), Mip(4, 4, 4)]);
+        var tail = chain with { ArrayRelativeOffset = 128, ArrayLogicalOffset = 1128, DeclaredMipCount = 4,
+            Mips = chain.Mips.Skip(1).Select((m, i) => m with { MipIndex = i, PackageChunkNumbers = [34] }).ToArray() };
+        Assert(NativeTextureExportService.OnlyNestedMipTails([chain, tail], 16, 4), "exact duplicate suffix");
+        var strip = chain with { DeclaredMipCount = 6, Mips = [.. chain.Mips, Mip(5, 4, 4)] };
+        var end = tail with { ArrayRelativeOffset = 160, ArrayLogicalOffset = 1160,
+            Mips = strip.Mips.Skip(2).Select((m, i) => m with { MipIndex = i }).ToArray() };
+        Assert(NativeTextureExportService.OnlyNestedMipTails([strip, tail, end], 16, 4) &&
+            !NativeTextureExportService.OnlyNestedMipTails([strip, tail with { ArrayLogicalOffset = 1112 }, end], 16, 4),
+            "a wide strip can contain multiple identical mip windows");
+        Assert(!NativeTextureExportService.OnlyNestedMipTails([chain, tail], 32, 4) &&
+            !NativeTextureExportService.OnlyNestedMipTails([chain, chain], 16, 4) &&
+            !NativeTextureExportService.OnlyNestedMipTails([chain, tail with { ArrayRelativeOffset = 132 }], 16, 4) &&
+            !NativeTextureExportService.OnlyNestedMipTails([chain, tail with { Mips =
+                [tail.Mips[0] with { StoredSize = 6 }, .. tail.Mips.Skip(1)] }], 16, 4),
+            "different dimensions, candidate origins and payloads must remain ambiguous");
     }
 
     private static void TestFaceTextureNumberOverlay()

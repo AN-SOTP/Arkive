@@ -1,7 +1,6 @@
 using System.Buffers.Binary;
 using Arkive.Core.Archives;
 using Arkive.Core.Assets;
-using Arkive.Core.Inspection;
 using Arkive.Core.StaticMeshes;
 
 namespace Arkive.Core.Particles;
@@ -290,14 +289,11 @@ public static partial class ParticleEffectModels
             try
             {
                 var bytes = ParticleEffects.Read(logical, mesh);
-                var parser = new StaticMeshNativeLayoutParser();
-                foreach (var candidate in Ue3PropertyStreamProbe.FindCandidates(bytes, mesh.SerialOffset, catalog.Names))
-                    if (parser.TryParse(bytes, mesh.SerialOffset, candidate.EndOffset, out var layout, out _) &&
-                        layout?.Lods.FirstOrDefault() is { } lod)
-                    {
-                        var decoded = new StaticMeshSemanticDecoder().DecodeOne(bytes, lod);
-                        return _surfaces[reference] = ParticleSurface.Create(decoded.Positions, decoded.Indices);
-                    }
+                if (ParticleMeshGeometry.FirstLod(catalog, mesh, bytes) is { } lod)
+                {
+                    var decoded = new StaticMeshSemanticDecoder().DecodeOne(bytes, lod);
+                    return _surfaces[reference] = ParticleSurface.Create(decoded.Positions, decoded.Indices);
+                }
             }
             catch (Exception error) when (error is InvalidDataException or IOException or NotSupportedException or OverflowException)
             {
@@ -315,11 +311,8 @@ public static partial class ParticleEffectModels
             try
             {
                 var bytes = ParticleEffects.Read(logical, mesh);
-                var parser = new StaticMeshNativeLayoutParser();
-                foreach (var candidate in Ue3PropertyStreamProbe.FindCandidates(bytes, mesh.SerialOffset, catalog.Names))
-                    if (parser.TryParse(bytes, mesh.SerialOffset, candidate.EndOffset, out var layout, out _) &&
-                        layout?.Lods.FirstOrDefault() is { } lod && lod.Sections.Count is > 0 and <= 64)
-                        return _slots[reference] = lod.Sections.Select(s => Material(s.MaterialReference)).ToArray();
+                if (ParticleMeshGeometry.FirstLod(catalog, mesh, bytes) is { Sections.Count: > 0 and <= 64 } lod)
+                    return _slots[reference] = lod.Sections.Select(s => Material(s.MaterialReference)).ToArray();
             }
             catch (Exception error) when (error is InvalidDataException or IOException or NotSupportedException or OverflowException)
             {

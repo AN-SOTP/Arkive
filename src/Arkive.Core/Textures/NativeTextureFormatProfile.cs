@@ -18,9 +18,12 @@ public sealed record NativeTextureFormatProfile(
 
     public DdsBlockFormat DdsFormat => new(DdsFourCc, BytesPerBlock, GpuFormatName);
 
-    public int CalculateMipBytes(int width, int height) => IsUncompressed
-        ? checked(width * height * 4)
-        : NativeCrunchDecoder.CalculateBlockCompressedBytes(width, height, BytesPerBlock);
+    public int CalculateMipBytes(int width, int height) => PixelFormatValue switch
+    {
+        2 => checked(width * height * 4),
+        25 => checked(width * height * 2),
+        _ => NativeCrunchDecoder.CalculateBlockCompressedBytes(width, height, BytesPerBlock)
+    };
 
     public byte[] DecodeCrunch(ICrunchDecoder decoder, ReadOnlySpan<byte> data) =>
         PixelFormatValue switch
@@ -74,6 +77,10 @@ public static class NativeTextureFormats
         "BGRA",
         -1,
         4);
+
+    // View-only. Signed XY in the package becomes unsigned XY in a BGRA preview.
+    internal static NativeTextureFormatProfile V8U8Preview { get; } = new(
+        25, "PF_V8U8", "V8U8", "", "BGRA", -1, 4);
 
     public static IReadOnlyList<NativeTextureFormatProfile> Supported { get; } = [Dxt1, Dxt5, Bc5, Bgra8];
 

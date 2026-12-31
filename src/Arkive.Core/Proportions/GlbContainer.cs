@@ -14,7 +14,7 @@ internal sealed class GlbContainer
     public JsonObject Json { get; }
     public byte[] Bin { get; }
 
-    private GlbContainer(JsonObject json, byte[] bin)
+    internal GlbContainer(JsonObject json, byte[] bin)
     {
         Json = json;
         Bin = bin;
@@ -80,10 +80,11 @@ internal sealed class GlbContainer
             5120 or 5121 => 1, 5122 or 5123 => 2, 5125 or 5126 => 4,
             _ => throw new InvalidDataException($"Unsupported component type {componentType}."),
         };
-        var offset = ((int?)view["byteOffset"] ?? 0) + ((int?)accessor["byteOffset"] ?? 0);
+        var offset = checked(((int?)view["byteOffset"] ?? 0) + ((int?)accessor["byteOffset"] ?? 0));
         var stride = (int?)view["byteStride"] ?? componentSize * components;
         var count = (int)accessor["count"]!;
-        if (count > 0 && offset + (count - 1) * stride + componentSize * components > Bin.Length)
+        if (count < 0 || offset < 0 || stride < componentSize * components ||
+            count > 0 && offset + (count - 1L) * stride + componentSize * components > Bin.Length)
             throw new InvalidDataException($"Accessor {index} lies outside the BIN chunk.");
         return new AccessorView(accessor, componentType, components, offset, stride, count);
     }

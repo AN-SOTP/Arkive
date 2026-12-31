@@ -56,7 +56,13 @@ public static partial class BodyProfiles
         yield return Zone("Waist and belly", "waistWidth", "Waist width", "Width of the waist only, side to side.");
         yield return Zone("Waist and belly", "waistDepth", "Waist depth", "Depth of the waist only, front to back.");
         yield return Zone("Waist and belly", "belly", "Belly", "How far the stomach sticks out.");
+        yield return Zone("Waist and belly", "bellyFat", "Belly fat", "Add fullness through the stomach and waist, tapering up the ribs and upper chest.", -40, 100);
+        yield return Zone("Waist and belly", "bellyUpper", "Upper belly", "Fullness above the navel.", -35, 75);
+        yield return Zone("Waist and belly", "bellyLower", "Lower belly", "Fullness below the navel, tapering into the waistband.", -35, 85);
+        yield return Zone("Waist and belly", "flanks", "Waist sides", "Soft fullness between the waist and hips.");
         yield return Zone("Hips and buttocks", "hips", "Hips", "Width of the hips.");
+        yield return Zone("Hips and buttocks", "hipCurve", "Outer hip curve", "Round out or soften the transition into the upper leg.");
+        yield return Zone("Hips and buttocks", "buttocksLower", "Lower fullness", "Shape the lower rear without lifting the waist.");
         yield return Zone("Hips and buttocks", "buttocks", "Buttocks size", "Overall size of the buttocks.", -50, 100);
         yield return Zone("Hips and buttocks", "buttocksWidth", "Buttocks width", "Wider or narrower, side to side.", -50, 80);
         yield return Zone("Hips and buttocks", "buttocksProjection", "Buttocks projection", "How far they stand out from the body.", -50, 80);
@@ -64,8 +70,12 @@ public static partial class BodyProfiles
         yield return Zone("Hips and buttocks", "buttocksLift", "Buttocks lift", "Moves them up (positive) or down (negative).", -60, 60);
         yield return Zone("Hips and buttocks", "buttocksSag", "Buttocks sag", "Lets them hang lower (positive) or makes them rounder and higher (negative).", -60, 80);
         yield return Zone("Legs", "thighs", "Thighs", "Thickness of the thighs.");
+        yield return Zone("Legs", "thighFat", "Thigh fat", "Add soft fullness around the upper leg, tapering towards the inner seam and knee.", -40, 100);
         yield return Zone("Legs", "thighWidth", "Thigh width", "Thickness of the thighs side to side only.");
         yield return Zone("Legs", "thighDepth", "Thigh depth", "Thickness of the thighs front to back only.");
+        yield return Zone("Legs", "innerThigh", "Inner thighs", "Adjust the inner contour, tapering before the knee and centre seam.", -40, 50);
+        yield return Zone("Legs", "outerThigh", "Outer thighs", "Round the outer thigh below the hip.");
+        yield return Zone("Legs", "frontThigh", "Front thighs", "Adjust fullness along the front of the upper leg.");
         yield return Zone("Legs", "calves", "Calves", "Thickness of the lower legs.");
     }
 
@@ -182,6 +192,32 @@ public static partial class BodyProfiles
     private static BodyProfile? ForNpc(string objectName) =>
         Npcs.FirstOrDefault(profile => Regex.IsMatch(objectName, profile.NpcMeshPattern!, RegexOptions.IgnoreCase));
 
+    /// <summary>The base package that supplies a player's animation, physics and lobby family.
+    /// Distinct classes can have identical body proportions.</summary>
+    public static string? BasePackageName(string objectName)
+    {
+        var match = PlayerMeshName().Match(objectName);
+        if (!match.Success) return null;
+        var code = match.Groups["code"].Value.ToLowerInvariant();
+        var sex = match.Groups["sex"].Value.ToLowerInvariant();
+        var body = (code[0], sex) switch
+        {
+            ('w', "f") => "pc_wr_f",
+            ('w', _) => "pc_wr",
+            ('f', "m") => "pc_ft_m",
+            ('f', _) => "pc_ft",
+            ('g', "f") => "pc_gn_f",
+            ('g', _) => "pc_gn",
+            ('d', _) when code is "dk" or "ddk" => "pc_dk",
+            ('d', _) => "pc_dl",
+            ('m', _) => "pc_mg",
+            ('s', "m") => "pc_sp_m",
+            ('s', _) => "pc_sp",
+            _ => null,
+        };
+        return body == null ? null : body + "_00";
+    }
+
     /// <summary>
     /// The body a mesh name belongs to: a named NPC, or a player mesh by its class code (pc_wr_f_…, pc_wbk_f_…).
     /// Class codes start with their base class's letter; _f and _m mark the less common sex of that class.
@@ -189,23 +225,17 @@ public static partial class BodyProfiles
     public static BodyProfile? ForObjectName(string objectName)
     {
         if (ForNpc(objectName) is { } npc) return npc;
-        var match = PlayerMeshName().Match(objectName);
-        if (!match.Success) return null;
-        var code = match.Groups["code"].Value.ToLowerInvariant();
-        var sex = match.Groups["sex"].Value;
-        var id = (code[0], sex) switch
+        var id = BasePackageName(objectName) switch
         {
-            ('w', "f") => "female-warrior",
-            ('w', _) => "male-warrior",
-            ('f', "m") => "male-gunner",
-            ('f', _) => "female-martial-artist",
-            ('g', "f") => "female-assassin",
-            ('g', _) => "male-gunner",
-            ('d', _) when code is "dk" or "ddk" => "guardianknight",
-            ('d', _) => "female-assassin",
-            ('m', _) => "female-mage",
-            ('s', "m") => "male-specialist",
-            ('s', _) => "female-specialist",
+            "pc_wr_f_00" => "female-warrior",
+            "pc_wr_00" => "male-warrior",
+            "pc_ft_00" => "female-martial-artist",
+            "pc_gn_00" or "pc_ft_m_00" => "male-gunner",
+            "pc_dk_00" => "guardianknight",
+            "pc_dl_00" or "pc_gn_f_00" => "female-assassin",
+            "pc_mg_00" => "female-mage",
+            "pc_sp_m_00" => "male-specialist",
+            "pc_sp_00" => "female-specialist",
             _ => null,
         };
         return Players.FirstOrDefault(profile => profile.Id == id);

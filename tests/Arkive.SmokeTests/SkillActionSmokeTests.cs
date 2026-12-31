@@ -9,13 +9,15 @@ internal static class SkillActionSmokeTests
     public static IReadOnlyList<SmokeTestCase> Cases { get; } =
     [
         new("reads a skill action's stages, effect timings, sockets and effect parameters", TestReader),
+        new("updates local timing for source speeds and reads animation loop fields", TestPlayback),
         new("matches recorded trail templates by package, particle type and full object name", TestTrailTemplates),
         new("splits a skill action into the versions the preview offers", TestBranches),
     ];
 
     // A Guardian Clash-like action as the client serialises it: classes and names as length-prefixed strings (a
     // negative length is UTF-16), fields at fixed offsets between them.
-    private static byte[] Action(string effectName = "Wing", bool attached = false, bool aligned = false)
+    private static byte[] Action(string effectName = "Wing", bool attached = false, bool aligned = false,
+        int rotationFlag = 0, int flagLength = 60, string socket = "B_Wing_Root", int placement = 0, int? loop = null)
     {
         var stream = new MemoryStream();
         var writer = new BinaryWriter(stream);
@@ -26,10 +28,19 @@ internal static class SkillActionSmokeTests
         Zeros(32);
         Text("CEFActionStage"); Zeros(48); Wide("일반 상태"); writer.Write(1.1f); writer.Write(1f); Zeros(40);
         Text("CEFActionNotify_Anim"); Zeros(16); writer.Write(0f); writer.Write(0f); writer.Write(1.1f); Zeros(12);
-        Text("Anim"); Zeros(8); Text("SK_NotosCrash_01"); Zeros(24);
+        if (loop is int repeat)
+        {
+            Zeros(4); Text("Anim"); writer.Write(100);
+            Text("SK_NotosCrash_01"); Zeros(8); Wide("FreezeStrongLoop"); Text("Other"); Zeros(8);
+            writer.Write(1f); writer.Write(.1f); writer.Write(.1f);
+            if (repeat >= 0) writer.Write(repeat);
+        }
+        else { Text("Anim"); Zeros(8); Text("SK_NotosCrash_01"); Zeros(24); }
         Text("CEFActionNotify_PlayParticleEffect"); Zeros(16); writer.Write(0.22f); writer.Write(0.22f); writer.Write(0f); Zeros(12);
         Text(effectName); Text("FX-01"); writer.Write(100); Zeros(16); writer.Write(aligned ? 1 : 0); Zeros(61); Text("CEFActionParticleData"); Zeros(36); Text("CEFParticleData"); Zeros(12);
-        Text("ParticleSystem'FX_PC_DDK_03.Group.Par_S_DDK_NotosCrash_Wing_01'"); Zeros(8); writer.Write(attached ? 1 : 0); Zeros(47); Text("B_Wing_Root");
+        Text("ParticleSystem'FX_PC_DDK_03.Group.Par_S_DDK_NotosCrash_Wing_01'"); Zeros(8);
+        writer.Write(attached ? 1 : 0); Zeros(4); writer.Write(rotationFlag); Zeros(4); writer.Write(placement);
+        Zeros(flagLength - 28); Text(socket);
         // The effect's place: two 1.0s, an offset, a second offset (a height), a turn in whole rotation units, six
         // unused floats and a scale.
         Zeros(8); writer.Write(1f); writer.Write(1f);
@@ -47,6 +58,30 @@ internal static class SkillActionSmokeTests
         return stream.ToArray();
     }
 
+    private static void TestPlayback()
+    {
+        static bool Loops(int? repeat) =>
+            SkillActionReader.Read(Action(loop: repeat)).Single().Stages.Single().Notifies[0].LoopAnimation;
+        Assert(Loops(1) && !Loops(0) && !Loops(2) && !Loops(null) && !Loops(-1),
+            "an alternate string, truncated record or non-boolean loop flag was mishandled");
+        var source = new SkillActionStage("cast", 3, .5f, [
+            new("Anim", 0, 2, null, "Cast", null, []) { LoopAnimation = true },
+            new("PlayParticleEffect", .5f, 1, null, "FX.P", null, [new("Lifetime", 1, 2, 0, 0, 0)]),
+            new("AKEvent", .75f, 0, null, "voice", null, []),
+            new("PlayDecalEffect", 1, 2, null, null, null, []) { Decal = new(1, 1001, .25f, 1, .5f) { Modes = [4] } },
+        ]);
+        var played = source.ForPlayback();
+        Assert(played is { Duration: 6, Rate: .5f } && played.Notifies is [
+            { Duration: 4, LoopAnimation: true }, { Start: 1, Duration: 2, Parameters: [{ Value: 2 }] },
+            { Start: 1.5f }, { Start: 2, Duration: 4, Decal: { FadeIn: .5f, Time: 2, FadeOut: 1, Modes: [4] } }],
+            "stage, sound, effect trigger and decal fades should share a clock while system parameters stay intact");
+        Assert(source.Duration == 3 && source.Notifies[1].Start == .5f && source.Notifies[3].Decal?.Time == 1 &&
+            (source with { Rate = 2 }).ForPlayback().Duration == 1.5f, "playback mutated the catalogue");
+        foreach (var bad in new[] { 0f, -.5f, 1e-8f, 10000f, float.NaN, float.PositiveInfinity })
+            Assert((source with { Rate = bad }).ForPlayback() is { Rate: 1, Duration: 3 },
+                "invalid playback speed changed the clock");
+    }
+
     private static void TestReader()
     {
         var actions = SkillActionReader.Read(Action());
@@ -58,9 +93,23 @@ internal static class SkillActionSmokeTests
         var effect = stage.Notifies[1];
         static bool Aligned(string name, bool attach, bool flag) =>
             SkillActionReader.Read(Action(name, attach, flag)).Single().Stages.Single().Notifies[1].ActorAligned;
-        Assert(Aligned("Beam", true, true) && !Aligned("Wing", true, true) &&
+        Assert(!Aligned("Beam", true, true) && !Aligned("Wing", true, true) &&
             !Aligned("beam", false, true) && !Aligned("beam", true, false),
-            "Only attached beams with the orientation flag should use the actor's axes.");
+            "a beam label and group flags alone must not override the particle's socket orientation");
+        static bool FollowsActor(int value, int length, bool attach = true) =>
+            SkillActionReader.Read(Action("1", attach, rotationFlag: value, flagLength: length))
+                .Single().Stages.Single().Notifies[1].ActorAligned;
+        Assert(FollowsActor(1, 56) && FollowsActor(1, 60) && !FollowsActor(1, 60, false) &&
+            !FollowsActor(0, 60) && !FollowsActor(2, 60) && !FollowsActor(1, 52),
+            "absolute rotation depends on the attached component layout, independently of the track label");
+        static bool WorldLaunch(string bone, int value, bool attached = false, int length = 56) =>
+            SkillActionReader.Read(Action(attached: attached, flagLength: length, socket: bone, placement: value))
+                .Single().Stages.Single().Notifies[1].ActorAligned;
+        Assert(WorldLaunch("B_EffectRoot", 1) && WorldLaunch("b_effectworldzero", 1, length: 60) &&
+            WorldLaunch("B_Root", 1) && !WorldLaunch("B_EffectRoot", 0) && !WorldLaunch("B_EffectRoot", 2) &&
+            !WorldLaunch("B_EffectRoot", 1, true) && !WorldLaunch("FX_Mouth_01", 1) &&
+            !WorldLaunch("B_EffectRoot", 1, length: 52),
+            "detached world launches must retain actor axes only for recognised root origins and layouts");
         Assert(effect.IsParticle && Math.Abs(effect.Start - 0.22f) < 1e-6 && effect.Name == "Wing" &&
                effect.ParticlePath == "FX_PC_DDK_03.Group.Par_S_DDK_NotosCrash_Wing_01" &&
                effect.Asset == "FX_PC_DDK_03.Par_S_DDK_NotosCrash_Wing_01" && effect.Socket == "B_Wing_Root" && effect.Group == "FX-01",

@@ -420,11 +420,8 @@ public sealed class GameDataArchive
         await gzip.CopyToAsync(output, cancellationToken).ConfigureAwait(false);
     }
 
-    internal static async Task<string> HashAsync(string path, CancellationToken cancellationToken)
-    {
-        await using var stream = File.OpenRead(path);
-        return Convert.ToHexString(await SHA256.HashDataAsync(stream, cancellationToken).ConfigureAwait(false));
-    }
+    internal static Task<string> HashAsync(string path, CancellationToken cancellationToken) =>
+        ArkiveModFileService.HashFileAsync(path, cancellationToken);
 
     private static void TryDelete(string directory)
     {

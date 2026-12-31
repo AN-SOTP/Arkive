@@ -8,8 +8,15 @@ namespace Arkive.Core.Mods;
 public sealed class NightmareWarningArchive
 {
     private const string LegacyOriginal = "01046372317714FB67AC0C44B85D0756CB17E7E6BAD396BDB2870D9E1369DCD4";
-    private const string CurrentOriginal = "4043C163D3E0CD89A9ACC5B43BDBA341E2551ED9987B9244ED8C3376C9008070";
-    private static bool Known(string? hash) => hash is LegacyOriginal or CurrentOriginal;
+    // Steam build 27780391 repacked the same action data. Keep each exact original
+    // separate so a restore always uses the backup for the installed build.
+    private static readonly string[] Originals =
+    [
+        LegacyOriginal,
+        "4043C163D3E0CD89A9ACC5B43BDBA341E2551ED9987B9244ED8C3376C9008070",
+        "A8603E44331B9C3E0A6186A3A89D785551043AF1AAE0E5B59707CE6FC3AC1907",
+    ];
+    private static bool Known(string? hash) => Array.IndexOf(Originals, hash) >= 0;
     private static readonly string[] Actions = ["MN_BOIM_01", "MN_CNBG_00", "MN_CNBZ_00", "MN_CNGP_00", "MN_CNGT_00", "MN_CNPE_00", "MN_CNPT_00"];
     private const string Folder = "/EFGame_Extra/ClientData/XmlData/Action/";
     private static readonly SemaphoreSlim Writing = new(1, 1);
@@ -75,7 +82,7 @@ public sealed class NightmareWarningArchive
         {
             Ready();
             var state = Read(writing: true);
-            var expected = restore ? state?.Applied : fingerprint == ArchivePath + ":" + CurrentOriginal ? CurrentOriginal : LegacyOriginal;
+            var expected = restore ? state?.Applied : Originals.FirstOrDefault(hash => fingerprint == ArchivePath + ":" + hash);
             if (expected == null || (restore && !Installed(state)) || fingerprint != ArchivePath + ":" + expected || !ArchiveCommit.Matches(ArchivePath, expected))
                 throw new InvalidDataException("data3.lpk changed after review. Check the plan again.");
             var original = restore ? state!.Original : expected;

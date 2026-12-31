@@ -6,6 +6,7 @@ using System.Text.Json;
 using System.Text.Json.Serialization;
 using Arkive.Core.Archives;
 using Arkive.Core.Assets;
+using Arkive.Core.Discovery;
 using Arkive.Core.External;
 using Arkive.Core.Inspection;
 using Arkive.Core.Meshes;
@@ -22,9 +23,9 @@ namespace Arkive.Core.Viewer;
 /// proven), materials and textures from UModel's export, UModel's object properties,
 /// and a colour recipe per material.
 /// </summary>
-public sealed class ModelViewerSceneService
+public sealed partial class ModelViewerSceneService
 {
-    public const int CurrentSchemaVersion = 21;
+    public const int CurrentSchemaVersion = 25;
     public const string UmodelFolder = "umodel";
     public const string ModelFile = "model.glb";
     public const string PropertiesFile = "properties.txt";
@@ -69,6 +70,36 @@ public sealed class ModelViewerSceneService
         _staticReconnaissance = new StaticMeshReconnaissanceService(reader, _protectionProvider, umodelBridge: null);
     }
 
+    public CharacterCreatorStages? CreatorStages { get; init; }
+
+    // High-detail heads are separate exports, sometimes even with different
+    // material overrides. Only offer an explicit same-package pair to browse.
+    internal static string? DetailPartnerName(ModelViewerRequest request)
+    {
+        if (!request.ClassName.Equals("SkeletalMesh", StringComparison.OrdinalIgnoreCase) ||
+            request.LookMaterials != null || request.PartialLook || request.LookTextures.Count > 0 ||
+            CharacterCreatorStages.ClassTag(request.ObjectName) == null) return null;
+        var name = request.ObjectName.ToLowerInvariant();
+        var high = name.EndsWith("_high_sk", StringComparison.Ordinal);
+        string stem = name[..(high ? ^8 : ^3)];
+        if (!stem.EndsWith("_face", StringComparison.Ordinal) && !stem.EndsWith("_hair", StringComparison.Ordinal)) return null;
+        return stem + (high ? "_sk" : "_high_sk");
+    }
+
+    public ModelViewerRequest? DetailPartner(ModelViewerRequest request)
+    {
+        if (DetailPartnerName(request) is not { } name) return null;
+        var entries = _catalogReader.Read(request.PackagePath).Assets;
+        var matches = entries.Where(a => a.ClassName.Equals(request.ClassName, StringComparison.OrdinalIgnoreCase) &&
+            a.ObjectName.Equals(name, StringComparison.OrdinalIgnoreCase)).Take(2).ToArray();
+        if (matches is not [var partner] || entries.Count(a => a.ClassName.Equals(request.ClassName, StringComparison.OrdinalIgnoreCase) &&
+            a.ObjectName.Equals(request.ObjectName, StringComparison.OrdinalIgnoreCase)) != 1) return null;
+        return request with
+        {
+            ExportIndex = partner.ExportIndex - 1, ObjectName = partner.ObjectName, ClassName = partner.ClassName,
+            SerialOffset = partner.SerialOffset, SerialSize = partner.SerialSize
+        };
+    }
     public MaterialRecipeCatalog Recipes => _recipes;
     public ModelViewerCache Cache => _cache;
 
@@ -178,6 +209,7 @@ public sealed class ModelViewerSceneService
         string geometrySource = "none";
         var units = "metres";
         IReadOnlyList<string> slotNames = [];
+        ModelViewerRequest?[]? regionalSlots = null;
 
         if (asset.Kind == AssetKind.SkeletalMesh)
         {
@@ -189,6 +221,7 @@ public sealed class ModelViewerSceneService
                 lods.AddRange(native.Lods);
                 bones.AddRange(native.Bones);
                 vertexColors = native.HasVertexColors;
+                regionalSlots = native.RegionalSlots;
                 slotNames = native.SlotNames;
                 modelUrl = ModelFile;
                 geometrySource = "arkive-native";
@@ -246,6 +279,13 @@ public sealed class ModelViewerSceneService
             slotNames = names;
         }
         else if (replacements?.Count != originalSlots) replacements = null;
+        if (regionalSlots != null)
+        {
+            var slots = replacements?.ToArray() ?? new ModelViewerRequest?[slotNames.Count];
+            for (var i = 0; i < Math.Min(slots.Length, regionalSlots.Length); i++)
+                slots[i] ??= regionalSlots[i];
+            replacements = slots;
+        }
         if (replacements is { Count: > 0 })
         {
             for (var slot = 0; slot < replacements.Count; slot++)
@@ -275,14 +315,15 @@ public sealed class ModelViewerSceneService
             if (extra is null) diagnostics.Add($"Look texture {texture.ObjectName}: {failure}");
             else objectPackages[texture.ObjectName] = Path.GetFileName(texture.PackagePath);
         }
+        using var objects = new LoadedObjects(request, objectPackages, _catalogReader, _protectionProvider);
+        var regional = await LoadRegionalTexturesAsync(objects, exportRoot, objectPackages, diagnostics, cancellationToken)
+            .ConfigureAwait(false);
         var textures = IndexTextures(directory, exportRoot);
-        var materials = MaterialInstanceDescriptionReader.ReadExportFolder(exportRoot);
+        var materials = MaterialInstanceDescriptionReader.ReadExportFolder(exportRoot, false, regional);
         Stage("materials");
         var shaderIndex = await LoadShaderIndexAsync(request, progress, cancellationToken).ConfigureAwait(false);
         Stage("shader index");
         if (shaderIndex is null && _shaderIndexFailure is not null) diagnostics.Add(_shaderIndexFailure);
-        // UModel reports which physical package each object it loaded came from.
-        using var objects = new LoadedObjects(request, objectPackages, _catalogReader, _protectionProvider);
         var viewerMaterials = new List<ModelViewerMaterial>();
         for (var slot = 0; slot < slotNames.Count; slot++)
         {
@@ -295,6 +336,35 @@ public sealed class ModelViewerSceneService
                 if (!umodelFailed) diagnostics.Add($"Material slot {slot} ({reference}) was not exported by UModel.");
                 description = MaterialInstanceDescriptionReader.Resolve(reference,
                     new Dictionary<string, (string, UmodelPropertyNode)>());
+            }
+            if (description.UnresolvedTextures is { Count: > 0 } unresolved)
+            {
+                var resolved = new Dictionary<string, string>(description.Textures, StringComparer.OrdinalIgnoreCase);
+                foreach (var (parameter, owner) in unresolved)
+                {
+                    cancellationToken.ThrowIfCancellationRequested();
+                    if (objects.Redirect(owner, parameter) is not { } target) continue;
+                    var (file, texture) = target;
+                    var name = texture.ObjectName;
+                    if (!textures.ContainsKey(name))
+                    {
+                        var entry = new UmodelAssetEntry(texture.ExportIndex - 1, texture.SerialOffset, texture.SerialSize,
+                            texture.ClassName, name);
+                        var (extra, failure) = await Tolerate(_bridge.ExportForViewerAsync(file, entry, exportRoot,
+                            request.PackageSearchRoot, cancellationToken)).ConfigureAwait(false);
+                        var path = extra?.OutputFiles.FirstOrDefault(p =>
+                            Path.GetFileName(p).Equals(name + ".png", StringComparison.OrdinalIgnoreCase));
+                        if (path is null)
+                        {
+                            diagnostics.Add($"Localized texture {name}: {failure ?? "not exported"}");
+                            continue;
+                        }
+                        textures.Add(name, DescribeTexture(directory, path));
+                    }
+                    objectPackages[name] = Path.GetFileName(file);
+                    resolved[parameter] = name;
+                }
+                description = description with { Textures = resolved };
             }
             viewerMaterials.Add(BuildMaterial(slot, reference, description, textures, shaderIndex, objects, diagnostics, progress));
         }
@@ -454,11 +524,12 @@ public sealed class ModelViewerSceneService
             foreach (var material in changed)
             {
                 var edit = edits.Materials[material.Name];
-                var description = (request.LookMaterials is null ? null : FindMaterial(descriptions, material.Name))
+                var description = FindMaterial(descriptions, material.Name)
                     ?? FindMaterial(descriptions, material.Reference ?? material.Name)
                     ?? MaterialInstanceDescriptionReader.Resolve(material.Reference ?? material.Name,
                         new Dictionary<string, (string, UmodelPropertyNode)>());
-                var textureParameters = new Dictionary<string, string>(description.Textures, StringComparer.OrdinalIgnoreCase);
+                // The prepared scene also has the localized bindings absent from the property dump.
+                var textureParameters = new Dictionary<string, string>(material.Textures, StringComparer.OrdinalIgnoreCase);
                 foreach (var (parameter, texture) in edit.Textures)
                 {
                     if (textures.ContainsKey(texture)) textureParameters[parameter] = texture;
@@ -686,10 +757,10 @@ public sealed class ModelViewerSceneService
     /// Reads exports UModel loaded for the scene (materials and textures), using UModel's
     /// "Loading Class name from package file" lines to find their physical packages.
     /// </summary>
-    private sealed class LoadedObjects : IDisposable
+    private sealed partial class LoadedObjects : IDisposable
     {
         private const string MeshKey = "\0mesh";
-        private readonly IReadOnlyDictionary<string, string> _packageByObject;
+        private readonly Dictionary<string, string> _packageByObject;
         private readonly Dictionary<string, (AssetCatalog Catalog, LogicalPackageStream Stream)?> _packages =
             new(StringComparer.OrdinalIgnoreCase);
         private readonly Dictionary<string, TextureSamplingInfo> _sampling = new(StringComparer.OrdinalIgnoreCase);
@@ -731,6 +802,28 @@ public sealed class ModelViewerSceneService
         /// <summary>Every existing package file the scene's objects came from.</summary>
         public IEnumerable<string> PackageFiles => _packageByObject.Values.Distinct(StringComparer.OrdinalIgnoreCase)
             .Select(file => Path.GetFullPath(Path.Combine(_packageFolder, file))).Where(File.Exists);
+
+        public (string File, AssetCatalogEntry Texture)? Redirect(string owner, string parameter)
+        {
+            var file = _packageByObject.GetValueOrDefault(owner) ?? _packageByObject[MeshKey];
+            if (Open(file) is not { } source || Read(owner, AssetKind.Material) is not { } material ||
+                LocalizedTexture.ImportedTexture(source.Catalog, material.Bytes, parameter) is not { } import)
+                return null;
+            if (import.Package.Length is 0 or > 128 || import.Package.Any(c => !char.IsAsciiLetterOrDigit(c) && c is not ('_' or '-')))
+                return null;
+            var package = LostArkPackageName.EncodedStem(import.Package) + ".upk";
+            if (Open(package) is not { } target) return null;
+            var candidates = target.Catalog.Assets.Where(a => a.ClassName == "locassetredirector" &&
+                a.SerialSize == 20 && a.ObjectName.Equals(import.Object, StringComparison.OrdinalIgnoreCase)).Take(2).ToArray();
+            if (candidates is not [var redirect]) return null;
+            Span<byte> bytes = stackalloc byte[20];
+            target.Stream.Position = redirect.SerialOffset;
+            target.Stream.ReadExactly(bytes);
+            if (LocalizedTexture.Destination(target.Catalog.Names, target.Catalog.Assets, bytes) is not { } texture)
+                return null;
+            _packageByObject[texture.ObjectName] = package;
+            return (Path.Combine(_packageFolder, package), texture);
+        }
 
         public TextureSamplingInfo Sampling(string name)
         {
@@ -783,7 +876,8 @@ public sealed class ModelViewerSceneService
         IReadOnlyList<ModelViewerLod> Lods,
         IReadOnlyList<ModelViewerBone> Bones,
         bool? HasVertexColors,
-        IReadOnlyList<string> SlotNames);
+        IReadOnlyList<string> SlotNames,
+        ModelViewerRequest?[]? RegionalSlots = null);
 
     private async Task<NativeSkeletalMesh> BuildNativeSkeletalMeshAsync(
         ModelViewerRequest request,
@@ -830,7 +924,8 @@ public sealed class ModelViewerSceneService
                 section.FirstIndex,
                 section.TriangleCount)).ToArray())).ToArray();
         var bones = layout.Bones.Select(bone => new ModelViewerBone(bone.BoneIndex, bone.Name, bone.ParentIndex)).ToArray();
-        return new NativeSkeletalMesh(lods, bones, decoded.Any(lod => lod.Colors is not null), slotNames);
+        return new NativeSkeletalMesh(lods, bones, decoded.Any(lod => lod.Colors is not null), slotNames,
+            RegionalSlots(request, catalog, logical, layout.MaterialReferences));
     }
 
     private async Task<NativeSkeletalMesh> BuildNativeStaticMeshAsync(
@@ -926,11 +1021,16 @@ public sealed class ModelViewerSceneService
         {
             var name = Path.GetFileNameWithoutExtension(path);
             if (result.ContainsKey(name)) continue;
-            var (width, height, format) = ReadPngHeader(path);
-            result[name] = new ModelViewerTexture(name, Relative(sceneDirectory, path), width, height, format,
-                new FileInfo(path).Length);
+            result[name] = DescribeTexture(sceneDirectory, path);
         }
         return result;
+    }
+
+    private static ModelViewerTexture DescribeTexture(string directory, string path)
+    {
+        var (width, height, format) = ReadPngHeader(path);
+        return new ModelViewerTexture(Path.GetFileNameWithoutExtension(path), Relative(directory, path), width, height,
+            format, new FileInfo(path).Length);
     }
 
     private static (int Width, int Height, string Format) ReadPngHeader(string path)

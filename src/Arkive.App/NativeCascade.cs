@@ -195,6 +195,7 @@ internal sealed partial class NativeCascade
             }
             budget -= group.Count * NativeParticleGroup.Stride;
             if (budget < 0 || !float.IsFinite(depth)) throw new InvalidDataException("Invalid particle frame.");
+            group.Depth = depth;
             _order[count] = (depth, i);
             groups[count++] = group;
         }

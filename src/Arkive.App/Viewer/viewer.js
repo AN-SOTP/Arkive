@@ -4,6 +4,7 @@ import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { VertexNormalsHelper } from 'three/addons/helpers/VertexNormalsHelper.js';
 import { VertexTangentsHelper } from 'three/addons/helpers/VertexTangentsHelper.js';
 import { secondaryMotion } from './secondary-motion.js';
+import { bodyMotion } from './body-motion.js';
 import { createSkillPreview } from './skill-preview.js';
 import { wrapping } from './particle-sim.js';
 import { animateUniforms, applyPreviewLighting } from './uniform-animation.js';
@@ -13,6 +14,7 @@ const $ = (id) => document.getElementById(id);
 // Shown in a frame of another Arkive page (Boss Attacks' 3D view), the viewer talks to Arkive through that page and
 // shows only its 3D view: the page around it has the controls.
 import { createEffectPreview } from './native-playback.js';
+import { adjacentFrame, frameDirection } from './playback-tools.js';
 import { createViewport, studio, environmentProbe, prepareCubePixels } from './viewport.js';
 
 const embeddedHost = window.parent !== window ? window.parent.arkiveEmbeddedHost ?? null : null;
@@ -127,7 +129,8 @@ function applyLighting() {
   markLightingPreset();
   if (state.light === 'game') { applyGameLighting(); return; }
   restoreStudioKey();
-  const studio = state.light === 'studio';
+  // The WebGL fallback uses studio illumination if native lighting is unavailable.
+  const studio = state.light === 'studio' || state.light === 'creator';
   lights.hemi.visible = lights.key.visible = lights.fill.visible = lights.rim.visible = studio;
   lights.head.visible = state.light === 'headlight';
   lights.ambient.visible = state.light === 'flat';
@@ -507,6 +510,13 @@ async function loadModel() {
       });
     }
     const gltf = await loader.loadAsync(state.base + part.modelUrl);
+    // Only Arkive's native exporters keep the original UE tangent determinant
+    // and append a stable editing ID after the material's UV sets.
+    if (gltf.parser.json.asset.generator?.startsWith('Arkive native Lost Ark ')) {
+      gltf.scene.traverse(mesh => {
+        if (mesh.isMesh) mesh.geometry.userData.arkiveNative = true;
+      });
+    }
     const summoned = partIndex >= (scene.summonStart ?? Infinity);
     if (summoned) {
       gltf.scene.userData.attached = true;
@@ -915,12 +925,15 @@ function toggle(name, value) {
 }
 
 $('lodSelect').addEventListener('change', (e) => showLod(Number(e.target.value)));
+$('meshDetail').addEventListener('click', () => {
+  if (state.detailPartner) post({ type: 'changeDetail', name: state.detailPartner });
+});
 $('editsToggle').addEventListener('click', () => post({ type: 'showEdits', value: $('editsToggle').getAttribute('aria-pressed') !== 'true' }));
 $('uvSelect').addEventListener('change', (e) => { state.uvSet = Number(e.target.value); requestRender(); });
 $('shadingSelect').addEventListener('change', (e) => { state.shading = e.target.value; savePreferences({ shading: state.shading }); applyMaterials(); });
 $('lightSelect').addEventListener('change', (e) => {
   state.light = e.target.value;
-  savePreferences({ light: state.light });
+  saveLightingChoice();
   applyLighting();
   requestRender();
 });
@@ -989,6 +1002,12 @@ function cycle(select, step = 1) {
 }
 
 window.addEventListener('keydown', (e) => {
+  if (embeddedHost) embeddedHost.playbackKey?.(e);
+  else {
+    const direction = frameDirection(e);
+    if (direction && stepAnimation(direction)) e.preventDefault();
+  }
+  if (e.defaultPrevented) return;
   if (e.target instanceof HTMLInputElement) return;
   const key = e.key.toLowerCase();
   if (key === 'escape') { $('texturePane').hidden = true; return; }
@@ -1057,6 +1076,7 @@ function disposeModel(root) {
 
 // Loading.
 async function load(message) {
+  configureSprings(null);
   // A refresh of the same object (its files changed) keeps the camera and view settings.
   const keep = message.keepView && state.scene && state.model ? {
     position: camera.position.clone(), target: controls.target.clone(), lod: state.lod, uvSet: state.uvSet,
@@ -1066,6 +1086,7 @@ async function load(message) {
   $('loading').textContent = `Loading ${message.scene.object.objectName}…`;
   if (message.remember === false) preferences.remember = false;
   if (!preferences.restored) restorePreferences();
+  configureCreatorLighting(message.creatorLighting === true);
   state.modStill = !!message.modStill;
   state.savedMod = state.modStill || !!message.savedMod;
   state.fullAction = !!message.fullAction;
@@ -1106,6 +1127,12 @@ async function load(message) {
   const remembered = preferences.remember ? preferences.saved.shading : null;
   state.shading = keep && usable(keep.shading) ? keep.shading : usable(remembered) ? remembered : hasGame ? 'game' : 'recipe';
   $('shadingSelect').value = state.shading;
+  state.detailPartner = message.detailPartner;
+  $('meshDetail').hidden = !state.detailPartner;
+  if (state.detailPartner) {
+    $('meshDetail').textContent = /_high_sk$/i.test(state.detailPartner) ? 'View High mesh' : 'View standard mesh';
+    $('meshDetail').title = `Open ${state.detailPartner} from this package. Materials and geometry may differ.`;
+  }
   $('editsToggle').hidden = !message.hasEdits;
   $('editsToggle').setAttribute('aria-pressed', String(!!scene.edits));
   $('lodSelect').innerHTML = scene.lods.map((l) => `<option value="${l.index}">${l.index}</option>`).join('');
@@ -1168,6 +1195,7 @@ async function load(message) {
   if (!embeddedHost && message.skillScene && state.model) grid.position.y = new THREE.Box3().setFromObject(state.model).min.y;
   $('loading').hidden = true;
   requestRender();
+  if (message.bodySprings) configureSprings(message.bodySprings, message.response);
   post({ type: 'loaded' });
 }
 
@@ -1186,6 +1214,8 @@ const proportions = { zones: [], values: {}, layout: [], bases: null, targets: [
 const originalPositions = new WeakMap();
 
 async function setProportions(message) {
+  configureSprings(message.bodySprings, message.response);
+  $('bodyPulse').hidden = true;
   Object.assign(proportions, { zones: message.zones, values: { ...message.values }, layout: message.layout, message });
   proportions.bases = new Float32Array(await (await fetch(message.basesUrl)).arrayBuffer());
   proportions.targets = [];
@@ -1347,7 +1377,56 @@ function setZone(id, value, source) {
   if (row && source !== 'number') row.querySelector('input[type=number]').value = value;
   applyProportions();
   clearTimeout(proportions.timer);
-  proportions.timer = setTimeout(() => post({ type: 'proportionValues', values: proportions.values }), 150);
+  proportions.timer = setTimeout(sendSliders, 150);
+}
+
+let springs = null;
+const motionDefaults = { chest: 100, hips: 100, chestStiffness: 100, hipsStiffness: 100, hipsDamping: 100, belly: 0, thighs: 0 };
+const response = { ...motionDefaults };
+function configureSprings(bindings, values) {
+  springs?.reset();
+  for (const key of Object.keys(motionDefaults)) response[key] = values?.[key] ?? motionDefaults[key];
+  springs = bindings?.length && state.model ? bodyMotion(state.model, bindings, response) : null;
+  if (!springs?.channels.size) springs = null;
+  $('bodyMotionGroup').hidden = !springs;
+  $('bodyPulse').hidden = !springs;
+  state.poseRevision = (state.poseRevision ?? 0) + 1;
+  requestRender();
+}
+function pulseBody() {
+  $('bodyMotion').checked = true;
+  springs?.pulse();
+}
+$('bodyMotion').addEventListener('change', () => {
+  springs?.reset();
+  state.poseRevision = (state.poseRevision ?? 0) + 1;
+  requestRender();
+});
+$('bodyPulse').addEventListener('click', pulseBody);
+
+function sendSliders() {
+  clearTimeout(proportions.timer);
+  post({ type: 'proportionValues', values: proportions.values, response });
+}
+
+function springPanel() {
+  if (!springs) return '<div class="muted">No supported body springs on these pieces.</div>';
+  const rows = [['belly', 'Belly motion'], ['thighs', 'Thigh motion'],
+    ['chest', 'Breast response'], ['chestStiffness', 'Breast stiffness'],
+    ['hips', 'Hip response'], ['hipsStiffness', 'Hip stiffness'], ['hipsDamping', 'Hip damping']]
+    .filter(([key]) => springs.channels.has(key.replace(/Stiffness|Damping/, '')))
+    .map(([key, title]) => `<div class="zone ${response[key] !== motionDefaults[key] ? 'changed' : ''}" data-response="${key}">
+      <label for="response-${key}">${title} (%)</label>
+      <input type="number" min="${motionDefaults[key] / 2}" max="200" value="${response[key]}" aria-label="${title} percent">
+      <input type="range" id="response-${key}" min="${motionDefaults[key] / 2}" max="200" value="${response[key]}">
+    </div>`);
+  return `<details class="zoneGroup" data-group="Body motion" ${proportions.openGroups?.has('Body motion') === false ? '' : 'open'}>
+    <summary>Body motion</summary>
+    ${springs.channels.has('belly') ? '<div class="muted">Belly and thigh motion add joints to compatible pieces. 0% turns a region off. 100% uses the reference motion.</div>' : ''}
+    <div class="muted">Shared across compatible outfits and classes. Higher response increases travel and softens the spring. Stiffness adjusts its return speed. Damping reduces bounce.</div>
+    ${rows.join('')}
+    <div class="proportionActions"><button id="pulse">Test motion</button><span class="muted">Approximate spring preview</span></div>
+  </details>`;
 }
 
 function renderProportions() {
@@ -1363,7 +1442,8 @@ function renderProportions() {
     <label class="row" title="Hair hangs from bones of its own. When ticked it moves with the body surface nearest to it, so the body does not grow through it.">
       <input type="checkbox" id="hairFollows" ${message.hair ? 'checked' : ''}> Hair follows the body
       <span class="muted">${message.hairVertices ? `(${message.hairVertices.toLocaleString()} hair vertices)` : '(no hair in these pieces)'}</span></label>
-    <div class="proportionActions"><button id="proportionReset">Reset all</button></div>`;
+    <div class="proportionActions"><button id="proportionReset">Reset all</button></div>
+    ${springPanel()}`;
   // Sliders come in groups (arms, breasts or chest, waist, hips, legs); each group folds away.
   let group = null;
   for (const zone of proportions.zones) {
@@ -1385,29 +1465,50 @@ function renderProportions() {
   if (group !== null) html += '</details>';
   const tab = $('tab-proportions');
   tab.innerHTML = html;
-  tab.querySelectorAll('.zone').forEach((row) => {
+  $('pulse')?.addEventListener('click', pulseBody);
+  tab.querySelectorAll('[data-response]').forEach(row => {
+    const key = row.dataset.response;
+    function update(value) {
+      const next = Math.max(motionDefaults[key] / 2, Math.min(200, Math.round(value)));
+      if (Number.isFinite(next)) response[key] = next;
+      row.querySelectorAll('input').forEach(input => { input.value = response[key]; });
+      row.classList.toggle('changed', response[key] !== motionDefaults[key]);
+      sendSliders();
+    }
+    row.querySelector('input[type=range]').addEventListener('input', e => update(e.target.valueAsNumber));
+    row.querySelector('input[type=number]').addEventListener('change', e => update(e.target.valueAsNumber));
+    row.querySelector('label').addEventListener('dblclick', () => update(motionDefaults[key]));
+  });
+  tab.querySelectorAll('.zone[data-zone]').forEach((row) => {
     const id = row.dataset.zone;
     row.querySelector('input[type=range]').addEventListener('input', (e) => setZone(id, Number(e.target.value), 'range'));
     row.querySelector('input[type=number]').addEventListener('change', (e) => setZone(id, Number(e.target.value), 'number'));
     row.querySelector('label').addEventListener('dblclick', () => setZone(id, 0));
   });
   tab.querySelectorAll('.zoneGroup').forEach((details) => details.addEventListener('toggle', () => {
-    proportions.openGroups ??= new Set(proportions.zones.map((z) => z.group));
+    proportions.openGroups ??= new Set(['Body motion', ...proportions.zones.map((z) => z.group)]);
     if (details.open) proportions.openGroups.add(details.dataset.group);
     else proportions.openGroups.delete(details.dataset.group);
   }));
   $('looseClothing').addEventListener('change', (e) => post({ type: 'proportionLoose', value: e.target.checked }));
   $('hairFollows').addEventListener('change', (e) => post({ type: 'proportionHair', value: e.target.checked }));
   $('proportionReset').addEventListener('click', () => {
+    Object.assign(response, motionDefaults);
+    springs?.reset();
+    state.poseRevision = (state.poseRevision ?? 0) + 1;
     for (const zone of proportions.zones) proportions.values[zone.id] = 0;
     renderProportions();
     applyProportions();
-    post({ type: 'proportionValues', values: proportions.values });
+    sendSliders();
   });
 }
 
 host?.addEventListener('message', (event) => {
   if (event.data?.type === 'setProportionValues' && proportions.message) {
+    clearTimeout(proportions.timer);
+    for (const key of Object.keys(motionDefaults)) response[key] = event.data.response?.[key] ?? motionDefaults[key];
+    springs?.reset();
+    state.poseRevision = (state.poseRevision ?? 0) + 1;
     proportions.values = { ...event.data.values };
     proportions.message.values = proportions.values;
     renderProportions();
@@ -1480,6 +1581,7 @@ function rememberRestPose() {
 
 let motion = null;
 function resetMotion() {
+  springs?.reset();
   motion?.solver.restore();
   motion = null;
 }
@@ -1513,8 +1615,10 @@ const poseA = new THREE.Quaternion(), poseB = new THREE.Quaternion();
 const poseKey = new THREE.Matrix4(), poseLocal = new THREE.Matrix4(), poseOne = new THREE.Vector3(1, 1, 1), posePosition = new THREE.Vector3();
 const identityMatrix = new THREE.Matrix4();
 
-function poseAt(time, playback = false) {
-  if (!playback || motion?.clip !== animation.clip || motion?.root !== state.model) resetMotion();
+function poseAt(time, playback = false, elapsed = 0) {
+  springs?.restore();
+  // Hair/cloth is optional. Its solver being absent must not reset the body springs every frame.
+  if (!playback || (motion && (motion.clip !== animation.clip || motion.root !== state.model))) resetMotion();
   else motion?.solver.restore();
   if (!window.arkiveSkills?.player.playing || animation.inspector) state.poseRevision = (state.poseRevision ?? 0) + 1;
   poseClip(animation.clip, time);
@@ -1522,15 +1626,16 @@ function poseAt(time, playback = false) {
     motion ??= { clip: animation.clip, root: state.model, solver: secondaryMotion(state.model, animation.clip) };
     motion.solver.step(time);
   }
+  if (springs && playback && elapsed > 0 && $('bodyMotion').checked) springs.step(elapsed);
 }
 
 function poseClip(clip, time, historical = false) {
   if (!clip) return;
-  const inspecting = !historical && animation.inspector && clip === animation.clip;
-  const position = inspecting && !animation.playing && animation.scrub != null
+  const manual = !historical && clip === animation.clip && !skillAnimation.saved;
+  const position = manual && !animation.playing && animation.scrub != null
     ? animation.scrub : (time * clip.rate) % Math.max(1, clip.frames - 1);
   const frame = Math.floor(position), next = Math.min(frame + 1, clip.frames - 1), blend = position - frame;
-  if (inspecting && animation.lastFrame !== frame) {
+  if (manual && (animation.inspector || !animation.playing) && animation.lastFrame !== frame) {
     animation.lastFrame = frame;
     $('motionFrame').value = frame;
     $('motionFrameLabel').textContent = `${frame + 1} / ${clip.frames}`;
@@ -1558,10 +1663,18 @@ function poseClip(clip, time, historical = false) {
 }
 
 function animationTick(now) {
+  const dt = animation.last ? (now - animation.last) / 1000 : 0;
   if (animation.clip && animation.playing) {
     const delta = animation.last ? Math.min(0.1, (now - animation.last) / 1000) : 0;
     animation.time += delta * animation.speed;
-    if (!window.arkiveSkills?.player.data?.fullAction || !window.arkiveSkills.player.playing) poseAt(animation.time, true);
+    if (!window.arkiveSkills?.player.data?.fullAction || !window.arkiveSkills.player.playing)
+      poseAt(animation.time, true, delta * animation.speed);
+  } else if (springs?.pulsing && !window.arkiveSkills?.player.playing) {
+    springs.restore();
+    springs.step(dt);
+    if (!springs.pulsing) springs.reset();
+    state.poseRevision = (state.poseRevision ?? 0) + 1;
+    requestRender();
   }
   animation.last = now;
   requestAnimationFrame(animationTick);
@@ -1571,7 +1684,8 @@ requestAnimationFrame(animationTick);
 async function playAnimation(file) {
   const request = animation.pending = (animation.pending ?? 0) + 1;
   const info = animation.list.find((item) => item.file === file);
-  $('motionFrame').hidden = $('motionFrameLabel').hidden = !(info && animation.inspector);
+  $('motionFrame').hidden = !(info && animation.inspector);
+  $('motionFrameLabel').hidden = !info || (!animation.inspector && animation.playing);
   if (!info) {
     animation.clip = null;
     restorePose();
@@ -1592,10 +1706,17 @@ async function playAnimation(file) {
   const byName = animationBones();
   clip.bones = (animation.bones ?? []).map((name) => byName.get(name.toLowerCase()) ?? null);
   animation.clip = clip;
-  if (!animation.inspector) animation.time = 0;
-  else {
-    $('motionFrame').max = info.frames - 1;
-    animation.lastFrame = -1;
+  animation.lastFrame = -1;
+  if (!animation.inspector) {
+    animation.time = 0;
+    animation.scrub = null;
+  } else {
+    $('motionFrame').max = clip.frames - 1;
+    // Keep the paused comparison on the same key, even on a shorter replacement.
+    if (animation.scrub != null) {
+      animation.scrub = Math.min(animation.scrub, clip.frames - 1);
+      animation.time = animation.scrub / clip.rate;
+    }
   }
   $('animationStatus').textContent = `${animation.inspector ? info.group + ' · ' : ''}${info.frames} frames · ${((info.frames - 1) / (info.rate || 30)).toFixed(2)} s`;
   poseAt(animation.time);
@@ -1646,13 +1767,26 @@ $('compareMotion').addEventListener('click', () => {
   select.value = animation.list.find(item => item.file !== select.value).file;
   select.dispatchEvent(new Event('change'));
 });
-$('motionFrame').addEventListener('input', () => {
-  if (!animation.inspector || !animation.clip) return;
+function seekFrame(frame) {
   animation.playing = false;
   $('animationPlay').textContent = 'Play';
-  animation.scrub = Number($('motionFrame').value);
+  $('motionFrameLabel').hidden = false;
+  animation.scrub = Math.max(0, Math.min(frame, animation.clip.frames - 1));
   animation.time = animation.scrub / animation.clip.rate;
   poseAt(animation.time);
+}
+
+function stepAnimation(direction) {
+  if (skillAnimation.saved) return skillPreview.step(direction);
+  const clip = animation.clip;
+  if (!clip || animation.playing) return false;
+  const position = animation.scrub ?? (animation.time * clip.rate) % Math.max(1, clip.frames - 1);
+  seekFrame(adjacentFrame(position, direction));
+  return true;
+}
+
+$('motionFrame').addEventListener('input', () => {
+  if (animation.inspector && animation.clip && !skillAnimation.saved) seekFrame(Number($('motionFrame').value));
 });
 $('animationSelect').addEventListener('change', (e) => {
   savePreferences({ animation: animation.list.find((item) => item.file === e.target.value)?.name ?? '' });
@@ -1661,8 +1795,16 @@ $('animationSelect').addEventListener('change', (e) => {
   });
 });
 $('animationPlay').addEventListener('click', () => {
+  if (skillAnimation.saved) { skillPreview.togglePause(); return; }
   animation.scrub = null;
   animation.playing = !animation.playing;
+  $('motionFrameLabel').hidden = !animation.inspector && animation.playing;
+  if (!animation.playing && animation.clip) {
+    const clip = animation.clip;
+    const frame = Math.floor((animation.time * clip.rate) % Math.max(1, clip.frames - 1));
+    $('motionFrameLabel').textContent = `${frame + 1} / ${clip.frames}`;
+    animation.lastFrame = frame;
+  }
   $('animationPlay').textContent = animation.playing ? 'Pause' : 'Play';
 });
 $('secondaryMotion').addEventListener('change', () => {
@@ -1743,12 +1885,16 @@ const skillPreview = createSkillPreview({
       const clip = animation.clip;
       if (!animation.inspector || !clip) return null;
       return animation.scrub != null && !animation.playing ? animation.scrub / clip.rate :
-        animation.time % ((clip.frames - 1) / clip.rate);
+        animation.time % (Math.max(1, clip.frames - 1) / clip.rate);
     },
     actionPose(time, final) {
       if (!animation.clip) return;
-      if (final) poseAt(time, animation.playing);
-      else poseClip(animation.clip, time, true);
+      if (final) {
+        const elapsed = time - (skillAnimation.lastTime ?? time);
+        if (elapsed < 0) resetMotion();
+        poseAt(time, animation.playing, elapsed);
+        skillAnimation.lastTime = time;
+      } else poseClip(animation.clip, time, true);
     },
     load: loadSkillClip,
     loadPart: loadPartClip,
@@ -1756,14 +1902,33 @@ const skillPreview = createSkillPreview({
     // True while an animation keeps a bone at its parent's very middle though the mesh binds it elsewhere: how the
     // game's animations put away a part an attack does not use (a boss's coffin).
     parked: (bone) => bone.position.lengthSq() < 1e-6 && (animation.restPlace?.get(bone)?.lengthSq() ?? 0) > 1e-4,
-    begin() { skillAnimation.saved = { clip: animation.clip, playing: animation.playing, time: animation.time }; animation.playing = false; },
-    pose(clip, time) { animation.clip = clip; poseAt(time); },
+    begin() {
+      skillAnimation.saved = { clip: animation.clip, playing: animation.playing, time: animation.time, scrub: animation.scrub };
+      animation.scrub = null;
+      $('motionFrameLabel').hidden = true;
+      resetMotion();
+      animation.playing = false;
+    },
+    pose(clip, time, dt) {
+      animation.clip = clip;
+      if (!springs) { poseAt(time); return; }
+      // Skills supply their own clock, including intermediate VFX samples.
+      // Restore the keyed pose without discarding the preceding spring state.
+      springs.restore();
+      poseClip(clip, time);
+      if (dt > 0 && $('bodyMotion').checked) springs.step(dt);
+    },
+    resetSprings() { springs?.reset(); skillAnimation.lastTime = null; },
     end() {
       const saved = skillAnimation.saved;
       skillAnimation.saved = null;
       animation.clip = saved?.clip ?? null;
       animation.playing = saved?.playing ?? true;
       animation.time = saved?.time ?? 0;
+      animation.scrub = saved?.scrub ?? null;
+      animation.lastFrame = -1;
+      $('animationPlay').textContent = animation.playing ? 'Pause' : 'Play';
+      $('motionFrameLabel').hidden = !animation.clip || (!animation.inspector && animation.playing);
       if (animation.clip) poseAt(animation.time); else restorePose();
     },
   },
@@ -1977,13 +2142,32 @@ function restoreStudioKey() {
   world.background = null;
 }
 
+function saveLightingChoice(other = {}) {
+  savePreferences({ ...other, [state.creatorLighting ? 'playerLight' : 'light']: state.light });
+}
+
+// Player previews have their own preference. Entering or leaving one must not
+// silently change lighting for the next NPC, prop or background.
+function configureCreatorLighting(available) {
+  if (!!state.creatorLighting === available) return;
+  state.creatorLighting = available;
+  const menu = $('lightSelect');
+  if (available) menu.add(new Option('Creator', 'creator'), 0);
+  else menu.querySelector('option[value="creator"]')?.remove();
+  const saved = preferences.remember && (available ? preferences.saved.playerLight : preferences.saved.light);
+  state.light = [...menu.options].some(option => option.value === saved) ? saved : available ? 'creator' : 'studio';
+  menu.value = state.light;
+  renderLighting();
+  if (state.light === 'game' && (lighting.name || lighting.sky)) rebuildEnvironment();
+}
+
 function setLighting(changes, source) {
   Object.assign(lighting, changes);
   if (state.light !== 'game' && Object.keys(changes).some(key => !['exposure', 'saturation', 'bloom'].includes(key))) {
     state.light = 'game';
     $('lightSelect').value = 'game';
   }
-  savePreferences({ light: state.light, lighting: Object.fromEntries(rememberedLighting.map((key) => [key, lighting[key]])) });
+  saveLightingChoice({ lighting: Object.fromEntries(rememberedLighting.map((key) => [key, lighting[key]])) });
   renderLighting(source);
   if (['name', 'rotation', 'brightness', 'sky', 'skyLight', 'skyHorizon'].some((key) => key in changes)) rebuildEnvironment();
   else { applyLighting(); requestRender(); }
@@ -2015,7 +2199,9 @@ function renderLighting(source) {
   tab.innerHTML = `<h3>Lighting</h3>
     <div class="muted">${lighting.environments.length ? 'Game reflection maps with adjustable sun presets, not a specific raid’s lighting.' : lighting.available === false ? 'Game maps unavailable. Check the package index. Studio and sun controls still work.' : 'Preparing the game’s environment maps…'}</div>
     <div class="proportionActions">${Object.entries(lightingPresets).map(([id, preset]) => `<button data-preset="${id}">${preset.label}</button>`).join('')}
+      ${state.creatorLighting ? '<button data-preset="creator">Creator</button>' : ''}
       <button data-preset="studio">Studio</button>${embeddedHost ? '<button data-preset="headlight">Headlight</button><button data-preset="flat">Unlit</button>' : ''}</div>
+    ${state.creatorLighting ? '<div class="muted">Creator uses the class’s character creation lights with D3D11. WebGL and previous shading use Studio.</div>' : ''}
     <div role="status" class="muted"></div>
     <label class="row"><input type="checkbox" data-legacy-materials ${state.legacyMaterials ? 'checked' : ''}> Compare previous D3D11 shading</label>
     <label class="row">Environment <select data-light="name">${options}</select></label>
@@ -2069,10 +2255,10 @@ function renderLighting(source) {
   markLightingPreset();
   tab.querySelectorAll('[data-preset]').forEach((button) => button.addEventListener('click', () => {
     const id = button.dataset.preset;
-    if (['studio', 'headlight', 'flat'].includes(id)) {
+    if (['studio', 'creator', 'headlight', 'flat'].includes(id)) {
       state.light = id;
       $('lightSelect').value = id;
-      savePreferences({ light: state.light });
+      saveLightingChoice();
       restoreStudioKey();
       applyLighting();
       requestRender();

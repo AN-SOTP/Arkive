@@ -1,4 +1,5 @@
 using System.Text.RegularExpressions;
+using Arkive.Core.Outfits;
 
 namespace Arkive.Core.Skills;
 
@@ -21,14 +22,16 @@ public sealed record LookWeapon(string Item, LookMesh Mesh, string Slot, string?
 /// <param name="DefaultMesh">The class's skeleton mesh (PC_DK_Shadow_SK), which holds the sockets its skills use.</param>
 public sealed record ClassLook(string Name, LookMesh? DefaultMesh, IReadOnlyDictionary<string, LookMesh> Parts, IReadOnlyList<LookWeapon> Weapons)
 {
-    /// <summary>The effects the look plays on the model all the time (a boss's aura, its wings' glow), as PACKAGE.Object.</summary>
+    /// <summary>All particle references in the look, including conditional part effects, for the effect browser.</summary>
     public IReadOnlyList<string> Effects { get; init; } = [];
+    /// <summary>The effects that run when the model appears, such as a boss's aura.</summary>
     public IReadOnlyList<SkillActionNotify> Attachments { get; init; } = [];
 
     /// <summary>The look's AnimSets (the body's, then the class's own, which holds its skill animations).</summary>
     public IReadOnlyList<LookMesh> AnimSets { get; init; } = [];
 
-    public IReadOnlyDictionary<string, LookMesh[]> Materials { get; init; } = new Dictionary<string, LookMesh[]>();
+    /// <summary>Each null slot retains the corresponding material of the original mesh.</summary>
+    public IReadOnlyDictionary<string, LookMesh?[]> Materials { get; init; } = new Dictionary<string, LookMesh?[]>();
 }
 
 /// <summary>
@@ -132,7 +135,6 @@ public static partial class CharacterLooks
         return first;
     }
 
-    // A look's CEFParticleData entries name the effects it attaches to a socket for as long as the model is shown.
     private static IReadOnlyList<string> LookEffects(IReadOnlyList<string> strings) => strings
         .Select(value => ObjectPath().Match(value))
         .Where(match => match.Success && match.Groups["class"].Value.Equals("ParticleSystem", StringComparison.OrdinalIgnoreCase))
@@ -221,9 +223,15 @@ public static partial class CharacterLooks
             else weapons.Add(new LookWeapon(name, mesh, socket, partAnimSet?.Package, partAnimSet?.Object) { BattleSocket = socket, PartIndex = partIndex });
         }
         var attachments = new List<SkillActionNotify>();
+        var inPart = false;
         for (var i = 0; i + 2 < strings.Count; i++)
         {
-            if (!strings[i].Equals("CEFParticleData", StringComparison.OrdinalIgnoreCase)) continue;
+            // Within a PartsMesh these describe events on the part (e.g. its
+            // destruction), not an aura. Keep them in Effects for inspection.
+            // An explicit action notify still plays at its own authored time.
+            if (strings[i].StartsWith("CEFData_", StringComparison.OrdinalIgnoreCase))
+                inPart = strings[i].Equals("CEFData_PartsMesh", StringComparison.OrdinalIgnoreCase);
+            if (inPart || !strings[i].Equals("CEFParticleData", StringComparison.OrdinalIgnoreCase)) continue;
             var path = ObjectPath().Match(strings[i + 1]);
             if (!path.Success || !path.Groups["class"].Value.Equals("ParticleSystem", StringComparison.OrdinalIgnoreCase)) continue;
             var socket = strings[i + 2];
@@ -239,11 +247,27 @@ public static partial class CharacterLooks
             }
             attachments.Add(effect);
         }
-        var materials = new Dictionary<string, LookMesh[]>(StringComparer.OrdinalIgnoreCase);
+        var materials = new Dictionary<string, LookMesh?[]>(StringComparer.OrdinalIgnoreCase);
         for (var i = 0; i < strings.Count; i++)
         {
             var path = ObjectPath().Match(strings[i]);
             if (!path.Success || path.Groups["class"].Value != "SkeletalMesh") continue;
+            if (tokens != null)
+            {
+                // A count of two can look like a one-letter string to a token scan.
+                // Read the counted list immediately following this mesh, including
+                // empty FStrings (e.g. the two space materials in Brelshaza's 12 slots).
+                if (OutfitLooks.ListAt(data, tokens[i].End) is not { Items.Count: > 0 } list) continue;
+                var assigned = new LookMesh?[list.Items.Count];
+                for (var slot = 0; slot < assigned.Length; slot++)
+                {
+                    var item = ObjectPath().Match(list.Items[slot].Text);
+                    if (item.Success && item.Groups["class"].Value.Equals("MaterialInstanceConstant", StringComparison.OrdinalIgnoreCase))
+                        assigned[slot] = new(item.Groups["package"].Value, item.Groups["object"].Value);
+                }
+                if (assigned.Any(m => m != null)) materials.TryAdd(path.Groups["object"].Value, assigned);
+                continue;
+            }
             var slots = new List<LookMesh>();
             while (i + 1 < strings.Count && ObjectPath().Match(strings[i + 1]) is { Success: true } next &&
                    next.Groups["class"].Value == "MaterialInstanceConstant")

@@ -46,6 +46,8 @@ public sealed class CascadeProgram
     internal int RandomChanges;
     internal float? RandomInterval;
     internal bool FirstDelay, KillCompleted, KillDeactivated, Flip, Square, Newest, LinearFrames, Mesh, SubImage;
+    internal bool VelocityMesh;
+    internal CascadeMeshAlignment MeshAlignment;
     internal CascadeDistribution UvPosition, UvSize;
     public bool DirectUV => UvPosition.Present;
     public bool ScaleUV { get; private set; }
@@ -117,6 +119,7 @@ public sealed class CascadeProgram
     public IReadOnlyList<string> Parameters { get; private set; } = [];
     public float Tail { get; private set; }
     public bool Persistent => Tail == 0 && !KillCompleted;
+    public bool Looping => Loops == 0;
     public int Index { get; private set; }
     private CascadeProgram() { }
 
@@ -277,7 +280,8 @@ public sealed class CascadeProgram
             if (input == null && parameter.Length > 0) (defaults ??= []).Add(parameter);
             return ParameterTable(p, input);
         }
-        bool required = false, spawning = false;
+        bool required = false, spawning = false, typeSpecific = false;
+        IReadOnlyDictionary<string, object>? mesh = null;
         foreach (var module in emitter.Modules)
         {
             var v = module.Values;
@@ -368,6 +372,8 @@ public sealed class CascadeProgram
                     plan.KillDeactivated = On("bkillondeactivate");
                     plan.Flip = On("ballowimageflipping");
                     plan.Square = Text("screenalignment") is null or "psa_square" or "psa_typespecific";
+                    plan.VelocityMesh = plan.Mesh && Text("screenalignment") == "psa_velocity";
+                    typeSpecific = Text("screenalignment") == "psa_typespecific";
                     plan.Newest = Text("sortmode") == "psortmode_age_newestfirst";
                     plan.SortByDepth = Text("sortmode") == "psortmode_viewprojdepth";
                     plan.SortByDistance = Text("sortmode") == "psortmode_distancetoview";
@@ -835,15 +841,22 @@ public sealed class CascadeProgram
                 case "particlemodulevectorfieldscaleoverlife":
                     Add(new(Op.FieldScale, Read("scaleoverlife", 1)), false, true);
                     break;
+                case "particlemoduletypedatamesh":
+                    mesh = v;
+                    break;
                 case "efparticlemoduleakevent":
                 case "particlemoduleorientationaxislock":
                 case "particlemodulematerialbyparameter":
-                case "particlemoduletypedatamesh":
                 case "particlemodulemeshmaterial":
                     break;
                 default: return null;
             }
         }
+
+        if (plan.Mesh && mesh != null)
+            plan.MeshAlignment = CascadeMeshAlignment.Read(typeSpecific, mesh.GetValueOrDefault("bcamerafacing") is true,
+                mesh.GetValueOrDefault("camerafacingoption") as string, mesh.GetValueOrDefault("axislockoption") as string,
+                mesh.GetValueOrDefault("meshalignment") as string, mesh.GetValueOrDefault("bapplyparticlerotationasspin") is true);
 
         if (!spawning && required && names != null)
         {

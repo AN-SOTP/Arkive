@@ -1,5 +1,4 @@
 using System.Diagnostics;
-using System.Security.Cryptography;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using Arkive.Core.Packages;
@@ -1089,8 +1088,8 @@ public sealed class ArkiveModDeploymentService
         await using (var stream = new FileStream(
                          path, FileMode.Open, FileAccess.Read,
                          FileShare.ReadWrite | FileShare.Delete,
-                         BufferBytes, FileOptions.Asynchronous | FileOptions.SequentialScan))
-            hash = Convert.ToHexString(await SHA256.HashDataAsync(stream, cancellationToken).ConfigureAwait(false));
+                         1, FileOptions.Asynchronous | FileOptions.SequentialScan))
+            hash = await ArkiveModFileService.HashStreamAsync(stream, cancellationToken).ConfigureAwait(false);
         // Install and restore always read every byte; the next start's status check reuses what they just read.
         ArkiveModEditSnapshot.RememberHash(path, before.Length, before.LastWriteTimeUtc, hash);
         return hash;

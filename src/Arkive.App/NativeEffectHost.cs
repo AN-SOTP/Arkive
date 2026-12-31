@@ -14,6 +14,7 @@ internal sealed class NativeEffectHost : IDisposable
     private NativeSceneSource? _scene;
     private NativeArena? _arena;
 
+    public bool HasCreatorLighting => _scene?.Creator != null;
     public bool Available => _root != null && _assets != null && (_scene != null || _assets.Systems?.Count > 0);
 
     public void Prepare(ParticleEditorAssets? assets, string? root)
@@ -35,9 +36,14 @@ internal sealed class NativeEffectHost : IDisposable
     public async Task PrepareModelAsync(ModelViewerSceneService service, ModelViewerRequest request, string json,
         string directory, CancellationToken token, string? particleRoot = null, NativeArena? arena = null)
     {
-        var index = await service.ShaderIndexAsync(request.PackageSearchRoot ?? Path.GetDirectoryName(request.PackagePath), null, token);
+        var root = request.PackageSearchRoot ?? Path.GetDirectoryName(request.PackagePath);
+        var index = await service.ShaderIndexAsync(root, null, token);
+        var player = arena == null && NativeSceneSource.IsPlayerModel(request);
+        var creator = player && root != null && service.CreatorStages is { } stages
+            ? await stages.ForModelAsync(root, request.ObjectName, token) : null;
         token.ThrowIfCancellationRequested();
-        PrepareScene(new(json, directory), new(new Dictionary<string, ParticleEditorTexture>(),
+        PrepareScene(new(json, directory) { PlayerCloseup = player, Creator = creator },
+            new(new Dictionary<string, ParticleEditorTexture>(),
             new Dictionary<string, string>()) { ShaderIndex = index }, particleRoot, arena);
     }
 

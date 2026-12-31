@@ -153,7 +153,8 @@ internal static class ArkiveModSmokeTests
         ExpectManifestRefusal(unsupported, "ARK049", "unrecognised data3.lpk changes");
         string[] actions = ["MN_BOIM_01", "MN_CNBG_00", "MN_CNBZ_00", "MN_CNGP_00", "MN_CNGT_00", "MN_CNPE_00", "MN_CNPT_00"];
         foreach (var hash in new[] { "01046372317714FB67AC0C44B85D0756CB17E7E6BAD396BDB2870D9E1369DCD4",
-                     "4043C163D3E0CD89A9ACC5B43BDBA341E2551ED9987B9244ED8C3376C9008070" })
+                     "4043C163D3E0CD89A9ACC5B43BDBA341E2551ED9987B9244ED8C3376C9008070",
+                     "A8603E44331B9C3E0A6186A3A89D785551043AF1AAE0E5B59707CE6FC3AC1907" })
         {
             Assert(NightmareWarningArchive.Supports(new(hash, actions)), "known action archive was rejected");
             Assert(!NightmareWarningArchive.Supports(new(hash, actions[..^1])), "a partial recipe was accepted");
@@ -1104,6 +1105,18 @@ internal static class ArkiveModSmokeTests
         Assert(ReferenceEquals(loaded, library.LoadAsync().GetAwaiter().GetResult()) &&
                loaded.Mods is ArkiveModLibraryEntry[] && loaded.Mods.All(item => item.Bindings is ArkiveModAssetBinding[]),
             "an unchanged mod library was parsed again, or handed out in lists a caller could add to");
+
+        var bindings = Enumerable.Range(0, 20).Select(i => new ArkiveModAssetBinding(
+            $"asset{i}", UnifiedPackageAssetKind.SkeletalMesh, $"edit{i}", packagePath, new string('A', 64))).ToArray();
+        var indexed = mod with { Bindings = bindings };
+        var snapshot = loaded with { Mods = new[] { indexed } };
+        Assert(indexed.BindingFor("ASSET17") == bindings[17] && snapshot.FindOwner("EDIT17")?.Mod == indexed,
+            "large library lookups lost case-insensitive binding matches");
+        var moved = indexed with { Bindings = bindings.Select(b => b with { EditId = b.EditId + "-new" }).ToArray() };
+        var replacement = snapshot with { Mods = new[] { moved } };
+        Assert(moved.BindingFor("asset17")?.EditId == "edit17-new" && replacement.FindOwner("edit17") is null &&
+               replacement.FindOwner("edit17-new")?.Mod == moved && snapshot.FindOwner("edit17")?.Mod == indexed,
+            "a new library or changed bindings reused stale lookup results");
 
         // Another Arkive on the same data folder, or the command line, changes the library. The second change keeps
         // the file's size and write time, as two saves in one clock tick can.

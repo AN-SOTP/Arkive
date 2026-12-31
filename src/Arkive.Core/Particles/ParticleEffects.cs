@@ -139,6 +139,33 @@ public static class ParticleEffects
             Convert.ToHexString(SHA256.HashData(Read(logical, system))), members.Count, tables);
     }
 
+    /// <summary>
+    /// A skill can name a LocAssetRedirector instead of the actual system.
+    /// Only follow a matching package-relative path with one unambiguous
+    /// destination in the same package. Preview resolution never changes
+    /// the original identifier used by the action or by the editor.
+    /// </summary>
+    public static AssetCatalogEntry? LocalizedSystem(AssetCatalog catalog, string asset, IChunkProtectionProvider protectionProvider)
+    {
+        var separator = asset.IndexOf('.');
+        if (separator < 1 || separator == asset.Length - 1) return null;
+        AssetCatalogEntry? redirect = null;
+        foreach (var entry in catalog.Assets)
+        {
+            if (!entry.ClassName.Equals("LocAssetRedirector", StringComparison.OrdinalIgnoreCase)) continue;
+            var dot = entry.ObjectPath.IndexOf('.');
+            if (dot < 1 || !entry.ObjectPath.AsSpan(dot).Equals(asset.AsSpan(separator), StringComparison.OrdinalIgnoreCase)) continue;
+            if (redirect is not null) return null;
+            redirect = entry;
+        }
+        if (redirect is null) return null;
+        using var stream = new LogicalPackageStream(catalog.Summary, protectionProvider);
+        return LocalizedAsset.Resolve(catalog, stream, redirect, "ParticleSystem");
+    }
+
+    internal static AssetCatalogEntry? LocalizedDestination(AssetCatalog catalog, ReadOnlySpan<byte> bytes) =>
+        LocalizedAsset.Destination(catalog, bytes, "ParticleSystem");
+
     public static string? ResolvePlaybackPath(AssetCatalog catalog, string asset)
     {
         int separator = asset.IndexOf('.');

@@ -11,6 +11,7 @@ import { alignFixedWarnings, exampleTurn, projectileFrame, tracePath } from './b
 import { bossCueAt, bossCueRoutes, defaultBranch, stageLength, unlinkedStages, fusionOutcomes, difficultyMode, matchesDifficulty } from './boss-cues.js';
 import { createNativePlayback } from './native-playback.js';
 import { createAttackAudio } from './boss-audio.js';
+import { attackDetails, copyDetails, frameDirection, stepTime, trackRaidCamera } from './playback-tools.js';
 
 const $ = (id) => document.getElementById(id);
 const post = (message) => window.chrome?.webview?.postMessage(message);
@@ -134,12 +135,19 @@ window.chrome?.webview?.addEventListener('message', (event) => {
     case 'viewer':
       // Arkive's messages for the model viewer's page in the frame.
       for (const listener of viewerListeners) listener({ data: message.message });
+      if (message.message.type === 'skill') {
+        const count = Object.keys(message.message.substitutions ?? {}).length;
+        $('vfxButton').textContent = count ? `Inspect VFX · ${count} approx.` : 'Inspect VFX';
+        $('substitutionGroup').hidden = !count;
+        $('substitutionSummary').textContent = count
+          ? `${count} missing ${count === 1 ? 'system uses a similar effect' : 'systems use similar effects'} from this boss. Turn off to view only the original effects.` : '';
+      }
       if (message.message.type === 'environments') view3d.hasLighting = message.message.environments.length > 0;
       break;
     case 'view3dStatus':
       // A bar of unknown length while Arkive gives no fraction; none once it has stopped (an error stays to be read).
       // Progress that arrives after the view is ready (the last step's report can trail it) is not shown.
-      if (message.request === view3d.request && (message.done || view3d.ready !== view3d.wanted)) {
+      if (message.request === view3d.request && view3d.loading) {
         if (message.done) view3d.loading = false;
         showViewStatus(message.text, message.done ? null : message.progress ?? undefined);
       }
@@ -388,6 +396,7 @@ $('attackList').addEventListener('click', (event) => {
 
 function selectAttack(attack, variant, cue) {
   if (!attack) {
+    stopTracking();
     audio.reset();
     native.stop();
     view3d.request++;
@@ -416,7 +425,7 @@ function selectAttack(attack, variant, cue) {
   $('attackName').textContent = attack ? `${attack.name} · skill ${attack.id} · ${attack.stages.length} stage${attack.stages.length === 1 ? '' : 's'}` : '';
   $('attackName').title = difficultyTip(attack?.difficulties ?? []);
   $('empty').hidden = !!attack;
-  for (const id of ['playButton', 'timeSlider']) $(id).disabled = !attack;
+  for (const id of ['playButton', 'timeSlider', 'copyAttack']) $(id).disabled = !attack;
   rebuild();
 }
 
@@ -920,11 +929,32 @@ $('timeSlider').addEventListener('input', (event) => { state.time = Number(event
 $('allCheck').addEventListener('change', () => { sync3d(true); draw(); });
 $('warnCheck').addEventListener('change', () => { refreshGround(); draw(); });
 $('otherCheck').addEventListener('change', () => { fitView(); renderEvents(); refreshGround(); draw(); });
-document.addEventListener('keydown', (event) => {
+function playbackKey(event) {
+  if (!state.attack || event.defaultPrevented || document.querySelector('dialog[open]')) return;
+  const direction = frameDirection(event);
+  if (direction && !state.playing) {
+    event.preventDefault();
+    const player = state.mode === '3d' && view3d.ready === view3d.wanted && viewerWindow()?.arkiveSkills?.player;
+    state.time = stepTime(state.time, direction, state.total, player && !player.loading ? player : null);
+    markEvents();
+    draw();
+    return;
+  }
   if (event.code === 'Space' && !['INPUT', 'SELECT', 'BUTTON'].includes(event.target.tagName) && state.attack) {
     event.preventDefault();
     setPlaying(!state.playing);
   }
+}
+document.addEventListener('keydown', playbackKey);
+
+$('copyAttack').addEventListener('click', () => {
+  const option = id => $(id).selectedOptions[0]?.textContent;
+  copyDetails($('copyAttack'), attackDetails(state, {
+    difficulty: option('difficultyFilter'),
+    warnings: $('warnCheck').checked ? option('modeSelect') : 'off',
+    renderer: native.diagnostics,
+    arena: arena.selected < 0 ? 'off' : [arena.name, option('arenaLocation')].filter(Boolean).join(' · ') || 'loading',
+  }));
 });
 
 // What the map and the 3D view draw for an item at a time: how strongly its area is filled and outlined, or null
@@ -990,6 +1020,7 @@ function resetArena(error) {
   if (arena.selected >= 0) post({ type: 'arena', index: -1, request: ++arena.request });
   arena.selected = -1;
   arena.loaded = false;
+  clearRaidView();
   $('arenaButton').setAttribute('aria-pressed', 'false');
   $('arenaLocation').hidden = true;
   $('arenaLocation').replaceChildren();
@@ -1012,6 +1043,7 @@ function loadArena(index, variant = 0) {
   $('arenaButton').setAttribute('aria-pressed', 'true');
   $('arenaStatus').hidden = false;
   $('arenaStatus').textContent = 'Preparing arena…';
+  clearRaidView();
   arena.selected = index;
   post({ type: 'arena', request: ++arena.request, index, variant, actionFile: state.boss.actionFile });
 }
@@ -1024,10 +1056,15 @@ function showArena(message) {
   arena.loaded = true;
   arena.name = message.text;
   arena.floor = undefined;
+  arena.camera = message.raidCamera;
+  $('raidView').hidden = state.mode !== '3d' || !arena.camera;
+  if (arena.camera) $('raidView').title =
+    `Centre on the boss from the arena camera angle · ${arena.camera.distance.toFixed(1)} m · ${Math.round(arena.camera.fov)}°\nFit attack restores the full attack framing.`;
   const select = $('arenaLocation');
   select.replaceChildren(...message.locations.map((label, i) => new Option(label, String(i))));
   for (let i = 1; i <= message.alternatives; i++) {
-    const option = new Option(`${message.selected + 1}. Alternate platform ${i}`, String(message.selected));
+    const label = message.platformNames?.[i - 1] ?? `Alternate platform ${i}`;
+    const option = new Option(`${message.selected + 1}. ${label}`, String(message.selected));
     option.dataset.variant = String(i);
     select.add(option);
   }
@@ -1053,6 +1090,7 @@ $('arenaButton').addEventListener('click', () => {
   else { resetArena(); native.stop(); native.start(); }
 });
 window.arkiveEmbeddedHost = {
+  playbackKey,
   renderNative: native.render,
   get preferNative() { return native.enabled; },
   get awaitingNative() { return native.awaiting; },
@@ -1073,11 +1111,12 @@ function setMode(mode) {
   $('view3d').hidden = mode !== '3d';
   $('vfxButton').hidden = mode !== '3d';
   $('audioButton').hidden = mode !== '3d';
-  if (mode !== '3d') { audio.show(false); audio.stop(); }
+  if (mode !== '3d') { stopTracking(); audio.show(false); audio.stop(); }
   $('fitAttack').hidden = mode !== '3d';
   $('nativeLive').hidden = mode !== '3d';
   $('arenaButton').hidden = mode !== '3d';
   $('arenaStatus').hidden = mode !== '3d' || !$('arenaStatus').textContent;
+  $('raidView').hidden = mode !== '3d' || !arena.camera;
   $('arenaLocation').hidden = mode !== '3d' || arena.selected < 0 || $('arenaLocation').options.length < 2;
   $('lightingButton').hidden = mode !== '3d';
   if (mode !== '3d') native.stop();
@@ -1116,11 +1155,14 @@ function request3d() {
   const related = state.overlay && state.related.find(entry => entry.match);
   const overlay = related ? { file: related.boss.actionFile, model: related.boss.model, skill: related.id, match: related.match } : null;
   const wanted = `${state.boss.actionFile}|${state.attack.id}|${overlay?.skill ?? ''}|${steps.map((step) => `${step.stage}:${step.duration}`).join(',')}`;
-  if (wanted === view3d.wanted) return;
+  // A failed load must be retryable by selecting the same attack or 3D view again.
+  if (wanted === view3d.wanted && (view3d.loading || view3d.ready === wanted)) return;
+  stopTracking();
   audio.reset();
   native.switchAttack();
   inspectVfx(false);
   view3d.wanted = wanted;
+  view3d.ready = '';
   view3d.loading = true;
   $('fitAttack').disabled = true;
   view3d.request++;
@@ -1187,6 +1229,13 @@ function inspectVfx(open) {
           stage.notifies.some(n => n.system === system) ? [i + 1] : []);
         title.title = [state.boss?.actionFile, state.attack?.id, 'Path steps: ' + steps.join(', ')].filter(Boolean).join(' · ');
         list.append(title);
+        const source = current.player.data?.substitutions?.[system];
+        if (source) {
+          const note = document.createElement('div');
+          note.className = 'muted';
+          note.textContent = `Substitute from skill ${source.skill} · ${source.asset}`;
+          list.append(note);
+        }
         for (const emitter of effect.emitters) {
           const button = document.createElement('button');
           const index = emitter.model.index;
@@ -1210,7 +1259,8 @@ function inspectVfx(open) {
       const label = `${index + 1}. ${emitter.model.name} · ${emitter.renderPath}${note}\n${emitter.materialName ?? ''}`;
       if (label !== button.textContent) button.textContent = label;
       button.title = [emitter.shaderId, emitter.source && 'Source: ' + emitter.source.model.name].filter(Boolean).join(' · ');
-      button.disabled = !emitter.visible && !(emitter.model.enabled && (emitter.isLight || emitter.distortion));
+      const excluded = !current.external.substitutions && current.player.data?.substitutions?.[system];
+      button.disabled = !!excluded || (!emitter.visible && !(emitter.model.enabled && (emitter.isLight || emitter.distortion)));
       button.setAttribute('aria-pressed', String(solo?.system === system && solo.index === index));
     }
   }
@@ -1219,6 +1269,10 @@ function inspectVfx(open) {
 }
 
 $('vfxButton').addEventListener('click', () => inspectVfx($('vfxPanel').hidden));
+$('substitutionFx').addEventListener('change', () => {
+  viewerWindow()?.arkiveSkills?.external.setSubstitutions($('substitutionFx').checked);
+  native.clear();
+});
 $('screenFx').addEventListener('change', () => {
   viewerWindow()?.arkiveSkills?.external.setPost($('screenFx').checked);
   native.clear();
@@ -1257,6 +1311,47 @@ $('nativeVfx').addEventListener('click', async () => {
   }
 });
 
+function restoreViewFov() {
+  stopTracking();
+  const viewer = viewerWindow()?.arkiveViewer;
+  if (viewer && arena.savedFov != null) {
+    viewer.camera.fov = arena.savedFov;
+    viewer.camera.updateProjectionMatrix();
+    viewer.requestRender();
+  }
+  arena.savedFov = null;
+}
+
+function clearRaidView() {
+  restoreViewFov();
+  arena.camera = null;
+  $('raidView').hidden = true;
+}
+
+// Set the initial framing once, leaving orbit and zoom under the normal controls.
+// Use the game's horizontal angle at 16:9. A wider preview shows extra width
+// without cropping off the top and bottom of a normal gameplay frame.
+$('raidView').addEventListener('click', () => {
+  const viewer = viewerWindow()?.arkiveViewer;
+  const view = arena.camera;
+  if (!viewer || !view || state.mode !== '3d') return;
+  stopTracking();
+  const { camera, controls } = viewer;
+  arena.savedFov ??= camera.fov;
+  camera.fov = 360 / Math.PI * Math.atan(Math.tan(view.fov * Math.PI / 360) / Math.min(16 / 9, Math.max(1, camera.aspect)));
+  const place = viewer.state.model?.position;
+  const x = place?.x ?? 0, z = place?.z ?? 0;
+  view3d.followed = { x, z };
+  const key = state.boss?.actionFile;
+  // For edge bosses the party stands several metres forward of the model pivot.
+  const ahead = /^mn_rpct_06$/i.test(key) ? 12 : /^mn_(tslc_03|sden_02)$/i.test(key) ? 6 : 0;
+  controls.target.set(x + ahead, ahead / 6 + 1, z);
+  camera.position.fromArray(view.offset).add(controls.target);
+  camera.updateProjectionMatrix();
+  controls.update();
+  viewer.requestRender();
+});
+
 $('fitAttack').addEventListener('click', () => frameCamera(true));
 
 function frameCamera(force = false) {
@@ -1266,6 +1361,7 @@ function frameCamera(force = false) {
   // Keep the last world position across clips. The next pose must undo any charge
   // from the previous clip while retaining the user's camera offset and zoom.
   if (!force && view3d.framed === key) return;
+  restoreViewFov();
   view3d.framed = key;
   // The first shot stays with the boss across attacks. Arena-wide markers can put that
   // camera well outside the platform. Fit attack still uses the entire attack bounds.
@@ -1274,8 +1370,17 @@ function frameCamera(force = false) {
   const focusBoss = !force && extent > 14;
   const middle = focusBoss ? [0, 0] : [(minX + maxX) / 200, (minY + maxY) / 200];
   const reach = focusBoss ? 14 : Math.max(4, Math.min(extent, 60));
-  viewer.controls.target.set(middle[0], 1, middle[1]);
-  viewer.camera.position.set(middle[0] - reach * 1.35, reach * 1.15, middle[1] + reach * 0.6);
+  // The giant forms stand beyond the playable edge. Look back from
+  // the party's side so the body doesn't hide the beam and its warning.
+  const cardTable = /^mn_rpct_06$/i.test(key);
+  const edge = cardTable || /^mn_(tslc_03|sden_02)$/i.test(key);
+  if (edge && !force) {
+    viewer.controls.target.set(cardTable ? 12 : 6, cardTable ? 3 : 1.5, 0);
+    viewer.camera.position.set(cardTable ? 40 : 24, cardTable ? 23 : 16, 0);
+  } else {
+    viewer.controls.target.set(middle[0], 1, middle[1]);
+    viewer.camera.position.set(middle[0] + reach * (edge ? 1.35 : -1.35), reach * 1.15, middle[1] + reach * 0.6);
+  }
   viewer.camera.far = Math.max(viewer.camera.far, reach * 20);
   const place = force && viewer.state.model?.position;
   view3d.followed = { x: place?.x ?? 0, z: place?.z ?? 0 };
@@ -1312,12 +1417,31 @@ function sync3d(areas) {
   }
   external.setTime(state.time);
   external.setPost($('screenFx').checked);
+  external.setSubstitutions($('substitutionFx').checked);
   const cue = cueAt(state.time);
   external.setFlash(cue ? cueColour(cue) : null, cue?.time);
 }
 
-// The camera goes with the boss as its attack moves it (a charge can take it far), keeping the angle and distance
-// the user has set.
+// A single pose change (a seek, charge, or loop) may span many camera frames.
+// Keep following after playback pauses, without resampling the animation or VFX.
+let trackingFrame = 0, trackingTime = 0;
+function stopTracking() {
+  cancelAnimationFrame(trackingFrame);
+  trackingFrame = trackingTime = 0;
+}
+
+function trackPose(now) {
+  trackingFrame = 0;
+  if (arena.savedFov == null || state.mode !== '3d' || !state.attack || view3d.ready !== view3d.wanted) return;
+  const viewer = viewerWindow()?.arkiveViewer;
+  const place = viewer?.state?.model?.position;
+  if (!place) return;
+  const elapsed = (now - trackingTime) / 1000;
+  trackingTime = now;
+  if (trackRaidCamera(viewer, view3d.followed, place, elapsed))
+    trackingFrame = requestAnimationFrame(trackPose);
+}
+
 function follow() {
   if (state.mode !== '3d' || !state.attack || view3d.ready !== view3d.wanted) return;
   const viewer = viewerWindow()?.arkiveViewer;
@@ -1326,6 +1450,13 @@ function follow() {
   const dx = place.x - view3d.followed.x;
   const dz = place.z - view3d.followed.z;
   if (!dx && !dz) return;
+  if (arena.savedFov != null) {
+    if (!trackingFrame) {
+      trackingTime = performance.now();
+      trackingFrame = requestAnimationFrame(trackPose);
+    }
+    return;
+  }
   view3d.followed = { x: place.x, z: place.z };
   viewer.camera.position.x += dx;
   viewer.camera.position.z += dz;
@@ -1441,7 +1572,7 @@ function grown(area, fraction) {
 function draw() {
   if (state.mode === '3d') audio.update(state.time, state.speed, state.playing && !!state.last);
   $('timeSlider').value = Math.min(state.time, state.total).toFixed(2);
-  $('timeText').textContent = `${state.time.toFixed(2)} s`;
+  $('timeText').textContent = `${state.time.toFixed(state.playing ? 2 : 3)} s`;
   const time = state.time;
   const activeCue = cueAt(time);
   const stagger = state.items.find((item) => item.kind === 'stagger' && time >= item.time && time <= item.time + item.duration);

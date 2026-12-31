@@ -275,7 +275,7 @@ internal sealed class ArkiveSkeletalMeshGlbWriter
             (float)(0.55 + 0.3 * Math.Cos(angle + 4.188)), 1f];
     }
 
-    private static (IReadOnlyList<Dictionary<string, object?>> Nodes, byte[] InverseBindMatrices, int[] Roots)
+    internal static (IReadOnlyList<Dictionary<string, object?>> Nodes, byte[] InverseBindMatrices, int[] Roots)
         BuildSkeleton(IReadOnlyList<SkeletalMeshNativeBoneEvidence> bones, int nodeOffset)
     {
         var nodes = new Dictionary<string, object?>[bones.Count];

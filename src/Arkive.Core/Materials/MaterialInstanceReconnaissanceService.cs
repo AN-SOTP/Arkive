@@ -44,10 +44,25 @@ public sealed class MaterialInstanceReconnaissanceService
         if (request.SerialOffset < 0 || request.SerialSize <= 0 || request.SerialSize > MaximumExportBytes)
             throw new ArgumentOutOfRangeException(nameof(request), "Material reconnaissance requires a bounded positive export range.");
 
-        var initialLength = file.Length;
-        var initialWriteTicks = file.LastWriteTimeUtc.Ticks;
         var catalog = _catalogReader.Read(packagePath);
         using var logical = new LogicalPackageStream(catalog.Summary, _protectionProvider);
+        return InspectOpenPackage(request, catalog, logical, file, cancellationToken);
+    }
+
+    // The zone reader processes a whole package in export order. Reuse that
+    // worker's catalogue and stream while retaining the per-export checks.
+    internal static MaterialInstanceReconnaissanceReport InspectOpenPackage(
+        MaterialInstanceReconnaissanceRequest request, AssetCatalog catalog, LogicalPackageStream logical,
+        FileInfo file, CancellationToken cancellationToken)
+    {
+        var packagePath = file.FullName;
+        if (!string.Equals(Path.GetFullPath(request.PackagePath), packagePath, StringComparison.OrdinalIgnoreCase) ||
+            !string.Equals(Path.GetFullPath(catalog.Summary.FilePath), packagePath, StringComparison.OrdinalIgnoreCase))
+            throw new ArgumentException("The material does not belong to the open package.", nameof(request));
+        if (request.SerialOffset < 0 || request.SerialSize <= 0 || request.SerialSize > MaximumExportBytes)
+            throw new ArgumentOutOfRangeException(nameof(request), "Material reconnaissance requires a bounded positive export range.");
+        var initialLength = file.Length;
+        var initialWriteTicks = file.LastWriteTimeUtc.Ticks;
         if (request.SerialOffset > logical.Length - request.SerialSize)
             throw new PackageFormatException("The selected material export range is outside the logical package image.");
         var bytes = new byte[checked((int)request.SerialSize)];

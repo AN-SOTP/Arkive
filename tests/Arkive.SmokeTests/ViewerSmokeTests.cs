@@ -1,3 +1,5 @@
+using Arkive.Core.Assets;
+using Arkive.Core.Discovery;
 using Arkive.Core.Viewer;
 using Arkive.Core.Skills;
 using Arkive.Core.Viewer.Shaders;
@@ -10,10 +12,13 @@ internal static class ViewerSmokeTests
     [
         new("parses UModel property text with nested arrays and inline structs", TestPropertyTree),
         new("flattens material parameters along same-named parent materials", TestMaterialDescription),
+        new("resolves localized texture pointers without overriding explicit material choices", TestLocalizedTexture),
         new("compiles colour recipes to GLSL and evaluates them identically on the CPU", TestRecipeLanguage),
         new("matches shipped colour recipes to master materials and falls back to stored textures", TestRecipeCatalog),
         new("reads and evaluates a shader map's uniform expressions", TestUniformExpressions),
         new("identifies character shader opacity switches and roughness floors", TestCharacterShader),
+        new("separates player preview rigs, detail partners and occlusion overrides", TestCharacterCreator),
+        new("declines unsupported global shader programs", TestGlobalShaderCache),
         new("keys shader permutations by their static parameter set", TestStaticParameterSet),
         new("translates pixel shader disassembly to GLSL with D3D register semantics", TestDxbcTranslation),
         new("pairs particle shaders with the factory following each counted list", TestShaderFactories),
@@ -26,8 +31,66 @@ internal static class ViewerSmokeTests
         new("binds boss and NPC skill stages to the right form and skeleton across packages", TestSkillAnimations),
     ];
 
+    private static void TestCharacterCreator()
+    {
+        (string Code, string Tag)[] families = [
+            ("wr", "warrior"), ("wr_f", "warrior_female"), ("gn", "hunter"), ("gn_f", "hunter_female"),
+            ("ft", "fighter"), ("ft_m", "fighter_male"), ("dl", "delain"), ("mg", "magician"),
+            ("sp", "specialist"), ("sp_m", "specialist_male"), ("dk", "dragon_human")
+        ];
+        foreach (var (code, tag) in families)
+            Assert(CharacterCreatorStages.ClassTag($"PC_{code}_00_face_sk") == "player_class_" + tag, code);
+        Assert(CharacterCreatorStages.ClassTag("mn_kzan_00_sk") == null &&
+            CharacterCreatorStages.ClassTag("wp_wgam_arrow_high_sk") == null, "non-player received a creator rig");
+        var face = new ModelViewerRequest("file", "pc_wr_f_face", null, 0, 0, 1, "SkeletalMesh", "PC_WR_F_00_FACE_SK");
+        string? Partner(string name) => ModelViewerSceneService.DetailPartnerName(face with { ObjectName = name });
+        Assert(Partner(face.ObjectName) == "pc_wr_f_00_face_high_sk" &&
+            Partner("pc_wr_f_00_face_high_sk") == "pc_wr_f_00_face_sk" &&
+            Partner("pc_dl_24_hair_sk") == "pc_dl_24_hair_high_sk", "detail pair");
+        Assert(Partner("pc_wr_f_av_001_dress_sk") == null && Partner("mn_cnbg_00_face_sk") == null &&
+            ModelViewerSceneService.DetailPartnerName(face with { PartialLook = true }) == null &&
+            ModelViewerSceneService.DetailPartnerName(face with { ClassName = "StaticMesh" }) == null, "unrelated model");
+        const string prop = "ambientocclusion_occlusionpower";
+        LevelProperty Power(float n) => new(prop, "floatproperty", null, 0, BitConverter.GetBytes(n), 0);
+        LevelProperty Override(byte flag) => new("boverride_" + prop, "boolproperty", null, 0, [], flag);
+        float Read(params LevelProperty[] fields) => ZoneMapSceneBuilder.ReadOcclusionPower(fields, 2);
+        Assert(Read(Override(1), Power(.8f)) == .8f && Read(Override(0), Power(.8f)) == 2 &&
+            Read(Power(0)) == 0 && Read() == 2 && Read(Power(float.NaN)) == 2 && Read(Power(-1)) == 2 &&
+            Read(Power(25)) == 25 && Read(Power(999)) == 32, "invalid occlusion inheritance");
+    }
+
+    private static void TestGlobalShaderCache()
+    {
+        using var stream = new MemoryStream();
+        using var writer = new BinaryWriter(stream);
+        writer.Write("BMSG"u8);
+        writer.Write(868); writer.Write(16); writer.Write((byte)4); writer.Write(1);
+        var name = "FFXAABlendPixelShader3\0"u8;
+        writer.Write(name.Length); writer.Write(name); writer.Write(1); writer.Write(new byte[16]);
+        writer.Write((ushort)0); writer.Write(0); writer.Write((ushort)4);
+        writer.Write(1); writer.Write(4); writer.Write(5); writer.Write((byte)0x40); writer.Write("DXBC"u8);
+        stream.Position = 0;
+        Assert(GlobalShaderCache.Read(stream) == null, "unknown program accepted by name");
+        stream.SetLength(stream.Length - 1);
+        stream.Position = 0;
+        Assert(GlobalShaderCache.Read(stream) == null, "truncated program");
+        stream.Position = 4; writer.Write(999);
+        stream.Position = 0;
+        Assert(GlobalShaderCache.Read(stream) == null, "unsupported cache header");
+    }
+
     private static void TestCharacterShader()
     {
+        const string atlas = """
+            frc r1.w, r3.x
+            mul r2.x, r1.w, l(0.125000)
+            mul r2.y, r0.z, l(0.125000)
+            sample_indexable(texture2d)(float,float,float,float) r1.xyzw, r2.xyxx, t4.xyzw, s5
+            """;
+        Assert(CharacterShaderLayout.ReadsStateAtlas(atlas, 4) && !CharacterShaderLayout.ReadsStateAtlas(atlas, 5) &&
+            !CharacterShaderLayout.ReadsStateAtlas(atlas.Replace("frc ", "mov "), 4) &&
+            !CharacterShaderLayout.ReadsStateAtlas(atlas.Replace("0.125000", "0.250000"), 4),
+            "wrong state atlas layout");
         const string code = """
             eq r2.y, cb0[41].x, l(0.000000)
             not r3.w, r2.y
@@ -117,6 +180,52 @@ internal static class ViewerSmokeTests
         Assert(socket.ChildValue("Name") == "fx_head" && socket.ChildValue("Bone") == "b_head" &&
                socket.ChildValue("Offset") == "{ X=1, Y=2 }",
             "inline struct fields (including nested braces) were not parsed");
+    }
+
+    private static void TestLocalizedTexture()
+    {
+        var root = Path.Combine(fixtureDirectory, "viewer-localized");
+        Write(root, "MaterialInstanceConstant", "body", """
+            TextureParameterValues[2] =
+            {
+                TextureParameterValues[0] =
+                {
+                    ParameterName = texture_diffuse
+                    ParameterValue = None
+                }
+                TextureParameterValues[1] =
+                {
+                    ParameterName = texture_normal
+                    ParameterValue = None
+                }
+            }
+            """);
+        Write(root, "MaterialInstanceConstant", "outfit", """
+            Parent = MaterialInstanceConstant'mat.body'
+            TextureParameterValues[1] =
+            {
+                TextureParameterValues[0] =
+                {
+                    ParameterName = texture_diffuse
+                    ParameterValue = Texture2D'tex.custom'
+                }
+            }
+            """);
+        var result = MaterialInstanceDescriptionReader.ReadExportFolder(root)["MaterialInstanceConstant'outfit'"];
+        Assert(result.UnresolvedTextures is { Count: 1 } pending && pending["texture_normal"] == "body"
+            && result.Textures["texture_diffuse"] == "custom", "explicit leaf texture lost or wrong owner");
+        UnrealNameEntry[] names = [new(0, "other", 0), new(1, "none", 0)];
+        var texture = new AssetCatalogEntry(7, "body_loc_int", "pkg.tex.body_loc_int", "texture2d", AssetKind.Texture, 512, 128);
+        var data = new byte[20];
+        data[4] = 1;
+        data[12] = 7;
+        Assert(LocalizedTexture.Destination(names, [texture], data) == texture, "expected a one-based texture export");
+        Assert(LocalizedTexture.Destination(names, [texture], data.AsSpan(0, 16)) == null &&
+            LocalizedTexture.Destination(names, [texture with { ExportIndex = 6 }], data) == null &&
+            LocalizedTexture.Destination(names, [texture with { ClassName = "material" }], data) == null,
+            "accepted a truncated redirect, invalid index or non-texture destination");
+        data[16] = 1;
+        Assert(LocalizedTexture.Destination(names, [texture], data) == null, "unknown redirect layout accepted");
     }
 
     private static void TestMaterialDescription()
@@ -214,13 +323,29 @@ internal static class ViewerSmokeTests
         Assert(MaterialInstanceDescriptionReader.ReadExportFolder(root, particleDefaults: true)[key].Textures["maintex"] == "line" &&
                !MaterialInstanceDescriptionReader.ReadExportFolder(root)[key].Textures.ContainsKey("maintex"),
             "the particle mask was not recovered or the fallback affected ordinary materials");
+        Write(root, "MaterialInstanceConstant", "wave_child", """
+            Parent = MaterialInstanceConstant'wave_inst'
+            TextureParameterValues[1] =
+            {
+                TextureParameterValues[0] =
+                {
+                    ParameterValue = Texture2D'child_texture'
+                    ParameterName = MainTex
+                }
+            }
+            """);
+        var child = MaterialInstanceDescriptionReader.Key("MaterialInstanceConstant", "wave_child");
+        var regional = MaterialInstanceDescriptionReader.ReadExportFolder(root, false,
+            new Dictionary<(string, string), string> { [("wave_inst", "maintex")] = "local_texture" });
+        Assert(regional[key].Textures["maintex"] == "local_texture" && regional[child].Textures["maintex"] == "child_texture",
+            "a regional sampler must participate in ordinary material inheritance");
+    }
 
-        static void Write(string root, string className, string name, string text)
-        {
-            var directory = Path.Combine(root, "PKG", className);
-            Directory.CreateDirectory(directory);
-            File.WriteAllText(Path.Combine(directory, name + ".props.txt"), text);
-        }
+    private static void Write(string root, string className, string name, string text)
+    {
+        var directory = Path.Combine(root, "PKG", className);
+        Directory.CreateDirectory(directory);
+        File.WriteAllText(Path.Combine(directory, name + ".props.txt"), text);
     }
 
     private static void TestRecipeLanguage()

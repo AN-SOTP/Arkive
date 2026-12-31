@@ -14,7 +14,7 @@ namespace Arkive.App;
 
 /// <summary>
 /// What effects draw with: each emitter material's texture, settings and compiled game shaders, and each mesh
-/// particle's mesh, exported once with UModel and kept in a cache folder. Objects are found through the packages that
+/// particle's mesh, converted once to glTF and kept in a cache folder. Objects are found through the packages that
 /// refer to them (their imports name the package; the index's alias map gives its file), falling back to an index
 /// search, and several materials are prepared at once.
 /// </summary>
@@ -34,7 +34,6 @@ public sealed partial class ParticleAssetFinder(
     private readonly AssetCatalogCache _catalogs = new(new AssetCatalogReader(reader, protectionProvider));
     private readonly ParticleShaderCache _shaders = new(reader, protectionProvider, umodel);
     private readonly ConcurrentDictionary<string, Task<LocatedObject?>> _searches = new(StringComparer.OrdinalIgnoreCase);
-    private Task<IReadOnlyDictionary<string, string>?>? _packageFiles;
 
     /// <summary>The folder the cached textures and meshes are in (the pages' asset host).</summary>
     public string CacheRoot => cacheRoot;
@@ -42,31 +41,44 @@ public sealed partial class ParticleAssetFinder(
     /// <summary>The shared catalogue cache, for reading the effects' own packages too.</summary>
     public AssetCatalogCache Catalogs => _catalogs;
 
-    /// <summary>Each package's file by its alias, once the index's routing is known.</summary>
+    /// <summary>The store shares the directory across viewers and invalidates it on game updates.</summary>
     public Task<IReadOnlyDictionary<string, string>?> PackageFilesAsync(CancellationToken cancellationToken)
     {
-        if (_packageFiles is { IsCompletedSuccessfully: true, Result: not null }) return _packageFiles;
-        return _packageFiles = libraryRoot() is { Length: > 0 } root
+        return libraryRoot() is { Length: > 0 } root
             ? index.PackageFilesByAliasAsync(root, metadata(), cancellationToken)
             : Task.FromResult<IReadOnlyDictionary<string, string>?>(null);
     }
+
+    // Keep short keys for ordinary effects. If two packages supply a name,
+    // each emitter and mesh section must retrieve its own version. An unnamed
+    // reference in such a set is ambiguous and must not inherit the first one.
+    internal static IEnumerable<(string Key, string Name, string? Package)> Requests(IEnumerable<ParticleMeshMaterial> slots)
+    {
+        foreach (var group in slots.GroupBy(s => s.Name, StringComparer.OrdinalIgnoreCase))
+        {
+            var packages = group.Select(s => s.Package).OfType<string>().Where(p => p.Length > 0)
+                .Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+            if (packages.Length < 2)
+                yield return (group.Key, group.Key, packages.FirstOrDefault());
+            else
+                foreach (var package in packages)
+                    yield return (QualifiedKey(group.Key, package), group.Key, package);
+        }
+    }
+
+    private static string QualifiedKey(string name, string package) => (name + "@" + package).ToLowerInvariant();
 
     /// <summary>The textures, shaders and meshes the emitters draw with; progress goes from 0 to 1.</summary>
     public async Task<ParticleEditorAssets> FindAsync(IEnumerable<ParticleEmitterModel> emitters, IProgress<double>? progress,
         CancellationToken cancellationToken)
     {
         var list = emitters.ToArray();
-        var materials = list.Where(emitter => emitter.Material is not null)
-            .Select(emitter => new ParticleMeshMaterial(emitter.Material!, emitter.MaterialPackage))
+        var materials = Requests(list.Where(e => e.Material != null)
+            .Select(e => new ParticleMeshMaterial(e.Material!, e.MaterialPackage))
             .Concat(list.SelectMany(e => e.MeshMaterials ?? []).OfType<ParticleMeshMaterial>())
-            .Concat(list.Select(e => e.MeshFallback).OfType<ParticleMeshMaterial>())
-            .GroupBy(slot => slot.Name, StringComparer.OrdinalIgnoreCase)
-            .Select(group => (Name: group.Key, Package: group.Select(slot => slot.Package).FirstOrDefault(alias => alias is not null)))
-            .ToArray();
-        var meshes = list.Where(emitter => emitter.Mesh is not null)
-            .GroupBy(emitter => emitter.Mesh!, StringComparer.OrdinalIgnoreCase)
-            .Select(group => (Name: group.Key, Package: group.Select(emitter => emitter.MeshPackage).FirstOrDefault(alias => alias is not null)))
-            .ToArray();
+            .Concat(list.Select(e => e.MeshFallback).OfType<ParticleMeshMaterial>())).ToArray();
+        var meshes = Requests(list.Where(e => e.Mesh != null)
+            .Select(e => new ParticleMeshMaterial(e.Mesh!, e.MeshPackage))).ToArray();
         var textures = new ConcurrentDictionary<string, ParticleEditorTexture>(StringComparer.OrdinalIgnoreCase);
         var meshFiles = new ConcurrentDictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         var total = Math.Max(1, materials.Length + meshes.Length);
@@ -76,13 +88,13 @@ public sealed partial class ParticleAssetFinder(
         await Parallel.ForEachAsync(materials, new ParallelOptions { MaxDegreeOfParallelism = Parallelism, CancellationToken = cancellationToken },
             async (material, token) =>
             {
-                if (await TextureAsync(material.Name, material.Package, shaders, token) is { } texture) textures[material.Name] = texture;
+                if (await TextureAsync(material.Name, material.Package, shaders, token) is { } texture) textures[material.Key] = texture;
                 Step();
             });
         await Parallel.ForEachAsync(meshes, new ParallelOptions { MaxDegreeOfParallelism = Parallelism, CancellationToken = cancellationToken },
             async (mesh, token) =>
             {
-                if (await MeshAsync(mesh.Name, mesh.Package, token) is { } file) meshFiles[mesh.Name] = file;
+                if (await MeshAsync(mesh.Name, mesh.Package, token) is { } file) meshFiles[mesh.Key] = file;
                 Step();
             });
         var fields = new Dictionary<string, ParticleVectorField>(StringComparer.OrdinalIgnoreCase);
@@ -116,6 +128,8 @@ public sealed partial class ParticleAssetFinder(
         try
         {
             var folder = MaterialFolder(cacheRoot, material, package);
+            if (shaders != null && await NativeMaterialAsync(material, package, folder, shaders, cancellationToken) is { } native)
+                return native;
             var record = Path.Combine(folder, "texture5.json");
             ParticleEditorTexture? texture = null;
             if (File.Exists(record))
@@ -131,8 +145,9 @@ public sealed partial class ParticleAssetFinder(
             {
                 if (found is null) return null;
                 if (Directory.Exists(folder)) Directory.Delete(folder, recursive: true);
-                var files = await umodel.ExportNamedObjectAsync(found.PackagePath, material, Path.Combine(folder, "export"), cancellationToken);
-                var info = ParticleMaterialInfo.Read(files, material);
+                var target = found.Entry.ObjectName;
+                var files = await umodel.ExportNamedObjectAsync(found.PackagePath, target, Path.Combine(folder, "export"), cancellationToken);
+                var info = ParticleMaterialInfo.Read(files, target);
                 texture = new ParticleEditorTexture(info.TexturePath is null ? null : Path.GetRelativePath(cacheRoot, info.TexturePath),
                     info.Additive ? "additive" : "translucent", info.Tint, info.Scalars);
                 Directory.CreateDirectory(folder);
@@ -141,7 +156,8 @@ public sealed partial class ParticleAssetFinder(
             if (shaders is null) return texture;
             return texture with
             {
-                Shader = await _shaders.GetAsync(shaders, material, found?.PackagePath, folder, cacheRoot, LocateAsync, log, cancellationToken),
+                Shader = await _shaders.GetAsync(shaders, found?.Entry.ObjectName ?? material, found?.PackagePath,
+                    folder, cacheRoot, LocateAsync, log, cancellationToken),
             };
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or JsonException or UmodelBridgeException)
@@ -165,37 +181,131 @@ public sealed partial class ParticleAssetFinder(
             ? legacy : qualified;
     }
 
-    // The mesh as glTF (mesh.txt holds its path).
+    // Preview LODs are read from the package before trying the external exporter.
+    // A bare mesh name is not unique, and a game update can change the buffers
+    // in place. Key the GLB by package, revision and concrete export.
     private async Task<string?> MeshAsync(string mesh, string? package, CancellationToken cancellationToken)
     {
-        var folder = Path.Combine(cacheRoot, "meshes", SafeFolderName(mesh));
-        var record = Path.Combine(folder, "mesh.txt");
         try
         {
+            if (await FindObjectAsync(mesh, "staticmesh", package, cancellationToken) is not { } found) return null;
+            var entry = found.Entry;
+            var source = new FileInfo(found.PackagePath);
+            var key = $"{source.Name}|{source.Length}|{source.LastWriteTimeUtc.Ticks}|{entry.ExportIndex}|{entry.SerialOffset}|{entry.SerialSize}";
+            var stamp = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(key)))[..20];
+            var folder = Path.Combine(cacheRoot, "meshes", SafeFolderName(mesh) + "@" + stamp);
+            var native = Path.Combine(folder, "particle1.glb");
+            var record = Path.Combine(folder, "mesh.txt");
+            if (File.Exists(native))
+            {
+                Core.Mods.ArkiveCacheCleanup.MarkUsed(folder);
+                return Path.GetRelativePath(cacheRoot, native);
+            }
             if (File.Exists(record))
             {
                 var cached = (await File.ReadAllTextAsync(record, cancellationToken)).Trim();
-                Core.Mods.ArkiveCacheCleanup.MarkUsed(folder);
-                return cached.Length > 0 && File.Exists(Path.Combine(cacheRoot, cached)) ? cached : null;
+                if (cached.Length > 0 && File.Exists(Path.Combine(cacheRoot, cached)))
+                {
+                    Core.Mods.ArkiveCacheCleanup.MarkUsed(folder);
+                    return cached;
+                }
             }
-            if (await FindObjectAsync(mesh, "staticmesh", package, cancellationToken) is not { } found) return null;
-            if (Directory.Exists(folder)) Directory.Delete(folder, recursive: true);
-            var entry = found.Entry;
+            cancellationToken.ThrowIfCancellationRequested();
+            if (ReadParticleMesh(found) is { } geometry)
+            {
+                var glb = geometry.ToGlb();
+                Directory.CreateDirectory(folder);
+                var temp = native + "." + Guid.NewGuid().ToString("N") + ".tmp";
+                try
+                {
+                    await File.WriteAllBytesAsync(temp, glb, cancellationToken);
+                    File.Move(temp, native, overwrite: true);
+                }
+                finally
+                {
+                    if (File.Exists(temp)) File.Delete(temp);
+                }
+                return Path.GetRelativePath(cacheRoot, native);
+            }
             var export = await umodel.ExportForViewerAsync(found.PackagePath,
                 new UmodelAssetEntry(entry.ExportIndex, entry.SerialOffset, entry.SerialSize, entry.ClassName, entry.ObjectName),
                 Path.Combine(folder, "export"), libraryRoot(), cancellationToken);
             var model = export.OutputFiles.FirstOrDefault(path => path.EndsWith(".gltf", StringComparison.OrdinalIgnoreCase) ||
                                                             path.EndsWith(".glb", StringComparison.OrdinalIgnoreCase));
-            var relative = model is null ? string.Empty : Path.GetRelativePath(cacheRoot, model);
-            Directory.CreateDirectory(folder);
+            if (model == null) return null;
+            var relative = Path.GetRelativePath(cacheRoot, model);
             await File.WriteAllTextAsync(record, relative, cancellationToken);
-            return relative.Length > 0 ? relative : null;
+            return relative;
         }
-        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or UmodelBridgeException)
+        catch (Exception exception) when (exception is IOException or InvalidDataException or UnauthorizedAccessException or UmodelBridgeException)
         {
             log($"Particle mesh not exported: mesh={mesh}, error={exception.Message}");
             return null;
         }
+    }
+
+    private ParticleMeshGeometry? ReadParticleMesh(LocatedObject found)
+    {
+        try
+        {
+            return ParticleMeshGeometry.Read(found.Catalog, found.Entry, protectionProvider);
+        }
+        catch (Exception e) when (e is InvalidDataException or IOException or NotSupportedException or ArgumentException or OverflowException)
+        {
+            log($"Particle mesh {found.Entry.ObjectName} could not be read natively. {e.Message}");
+            return null;
+        }
+    }
+
+    public async Task<LocatedObject?> FindPlaybackSystemAsync(string asset, CancellationToken cancellationToken)
+    {
+        var separator = asset.IndexOf('.');
+        if (separator < 1 || asset.EndsWith('.')) return null;
+        var name = asset[(asset.LastIndexOf('.') + 1)..];
+        var alias = asset[..separator];
+        if ((await PackageFilesAsync(cancellationToken))?.GetValueOrDefault(alias) is { } file && File.Exists(file))
+        {
+            if (InPackage(file, name, "particlesystem") is { } direct) return direct;
+            var catalog = _catalogs.Read(file);
+            if (ParticleEffects.LocalizedSystem(catalog, asset, protectionProvider) is { } target)
+                return new LocatedObject(file, catalog, target);
+        }
+        return await LocateAsync(name, "particlesystem", null, cancellationToken);
+    }
+
+    // Only after the normal resolver (including localized exports and the full index) has missed.
+    // Never fall through to a short name in another group or package for a substitute.
+    internal ParticleEffectModel? ReadFallback(BossParticleFallbacks.Source source,
+        IReadOnlyDictionary<string, string>? files, CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        var asset = source.Asset;
+        var alias = asset[..asset.IndexOf('.')];
+        if (files is null || !files.TryGetValue(alias, out var file) || !File.Exists(file)) return null;
+        var catalog = _catalogs.Read(file);
+        if (ParticleEffects.ResolvePlaybackPath(catalog, asset) is not { } path) return null;
+        var model = ParticleEffectModels.Build(file, alias, asset[(asset.LastIndexOf('.') + 1)..], path,
+            protectionProvider, other => files.GetValueOrDefault(other), _catalogs.Read);
+        return model.Emitters.Any(e => e.Enabled) ? model : null;
+    }
+
+    /// <summary>LookInfo slot references are package-specific. A same-named material
+    /// in another boss's package is not a valid fallback.</summary>
+    public async Task<LocatedObject?> FindLookMaterialAsync(string package, string name, CancellationToken token)
+    {
+        if ((await PackageFilesAsync(token))?.GetValueOrDefault(package) is not { } file || !File.Exists(file))
+            return null;
+        token.ThrowIfCancellationRequested();
+        var catalog = _catalogs.Read(file);
+        var local = catalog.Assets.Where(asset => asset.ObjectName.Equals(name, StringComparison.OrdinalIgnoreCase) &&
+            (asset.ClassName.Equals("MaterialInstanceConstant", StringComparison.OrdinalIgnoreCase) ||
+             asset.ClassName.Equals("LocAssetRedirector", StringComparison.OrdinalIgnoreCase))).Take(2).ToArray();
+        if (local is not [var entry]) return null;
+        if (entry.ClassName.Equals("MaterialInstanceConstant", StringComparison.OrdinalIgnoreCase))
+            return new LocatedObject(file, catalog, entry);
+        using var stream = new LogicalPackageStream(catalog.Summary, protectionProvider);
+        return LocalizedAsset.Resolve(catalog, stream, entry, "MaterialInstanceConstant") is { } target
+            ? new LocatedObject(file, catalog, target) : null;
     }
 
     /// <summary>An object in the package named by its alias, else wherever the index finds it.</summary>
@@ -224,7 +334,7 @@ public sealed partial class ParticleAssetFinder(
                 {
                     var outer = import.OuterIndex;
                     string? alias = null;
-                    while (outer < 0 && -outer <= catalog.Imports.Count)
+                    for (int depth = 0; depth < 16 && outer < 0 && outer >= -catalog.Imports.Count; depth++)
                     {
                         var item = catalog.Imports[-outer - 1];
                         if (item.OuterIndex == 0) alias = item.ObjectName.Resolve(catalog.Names);
@@ -239,7 +349,24 @@ public sealed partial class ParticleAssetFinder(
             }
             return null;
         }
-        return await _searches.GetOrAdd($"{classFragment}|{name}", _ => SearchAsync(name, classFragment, cancellationToken));
+        if (libraryRoot() is not { Length: > 0 } root) return null;
+        var key = $"{root}|{classFragment}|{name}";
+        while (true)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            var lookup = _searches.GetOrAdd(key, _ => SearchAsync(root, name, classFragment, cancellationToken));
+            try
+            {
+                return await lookup.WaitAsync(cancellationToken);
+            }
+            catch when (lookup.IsCanceled || lookup.IsFaulted)
+            {
+                // A previous preview may have started this lookup and been
+                // cancelled by a selection change. Never poison future loads.
+                _searches.TryRemove(new KeyValuePair<string, Task<LocatedObject?>>(key, lookup));
+                if (!lookup.IsCanceled || cancellationToken.IsCancellationRequested) throw;
+            }
+        }
     }
 
     private LocatedObject? InPackage(string file, string name, string classFragment)
@@ -248,12 +375,24 @@ public sealed partial class ParticleAssetFinder(
         var catalog = _catalogs.Read(file);
         var entry = catalog.Assets.FirstOrDefault(asset => asset.ObjectName.Equals(name, StringComparison.OrdinalIgnoreCase) &&
                                                            asset.ClassName.Contains(classFragment, StringComparison.OrdinalIgnoreCase));
-        return entry is null ? null : new LocatedObject(file, catalog, entry);
+        if (entry != null) return new LocatedObject(file, catalog, entry);
+        if (classFragment is not ("staticmesh" or "material" or "texture")) return null;
+        var redirects = catalog.Assets.Where(a => a.ObjectName.Equals(name, StringComparison.OrdinalIgnoreCase) &&
+            a.ClassName.Equals("LocAssetRedirector", StringComparison.OrdinalIgnoreCase)).Take(2).ToArray();
+        if (redirects is not [var redirect]) return null;
+        using var stream = new LogicalPackageStream(catalog.Summary, protectionProvider);
+        var target = classFragment switch
+        {
+            "staticmesh" => LocalizedAsset.Resolve(catalog, stream, redirect, "StaticMesh"),
+            "texture" => LocalizedAsset.Resolve(catalog, stream, redirect, "Texture2D"),
+            _ => LocalizedAsset.Resolve(catalog, stream, redirect, "MaterialInstanceConstant") ??
+                 LocalizedAsset.Resolve(catalog, stream, redirect, "Material")
+        };
+        return target == null ? null : new LocatedObject(file, catalog, target);
     }
 
-    private async Task<LocatedObject?> SearchAsync(string name, string classFragment, CancellationToken cancellationToken)
+    private async Task<LocatedObject?> SearchAsync(string root, string name, string classFragment, CancellationToken cancellationToken)
     {
-        if (libraryRoot() is not { Length: > 0 } root) return null;
         var search = await index.SearchAsync(root, name, null, metadata(), PackageIndexSearchScope.ObjectName, null, resultLimit: 20,
             cancellationToken: cancellationToken);
         var match = search.Matches.FirstOrDefault(item => item.ObjectName.Equals(name, StringComparison.OrdinalIgnoreCase) &&

@@ -5,6 +5,7 @@ using System.Runtime.InteropServices;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
 using Arkive.Core.Particles;
+using Arkive.Core.Textures;
 using Arkive.Core.Viewer.Shaders;
 using Vortice.Direct3D;
 using Vortice.Direct3D11;
@@ -37,6 +38,7 @@ public sealed partial class NativeParticleRenderer : IDisposable
     internal static void Warmup(bool arena = false)
     {
         _ = Pass.SceneWarmup.Value;
+        _ = Pass.OcclusionWarmup.Value;
         _ = NativeSceneCompositor.Warmup.Value;
         if (arena)
         {
@@ -115,6 +117,9 @@ public sealed partial class NativeParticleRenderer : IDisposable
         private sealed record Pipeline(ID3D11VertexShader VS, ID3D11PixelShader PS, ID3D11InputLayout Layout,
             IReadOnlyDictionary<uint, uint[]> SamplerSlots);
         private readonly Dictionary<(byte[] Vertex, byte[] Pixel, bool InstanceStream), Pipeline> _pipelines = [];
+        // Buffer copies immediately into mapped GPU memory; nothing retains these between draws.
+        private readonly Vector4[] _instanceScratch = new Vector4[NativeParticleGroup.InstanceVectors];
+        private readonly Vector4[] _meshScratch = new Vector4[NativeParticleGroup.ConstantVectors];
         private readonly Dictionary<SamplerDescription, ID3D11SamplerState> _samplers = [];
         private readonly Dictionary<string, ID3D11BlendState> _blends = [];
         internal static readonly Lazy<Task> SceneWarmup = NativeShaders.Warmup(SceneShader,
@@ -425,7 +430,9 @@ public sealed partial class NativeParticleRenderer : IDisposable
                     offsets > 0 ? _offsets : null, frame.Scene == null || _mapView?.Environment == -1 ? null : _zoneGrade, _zoneLut,
                     _modulated ? _transmission : null, _hdrScene && arena != null ? (_mapEnvironment ?? arena.Lighting).PostProcess.BloomKernelSize : 0,
                     slot, frame.Output == NativeOutput.Live,
-                    frame.Scene is { Lighting.Channel: 0 } && arena == null && (_flags & 7) == 0, frame.Resolve2x, adjustments, bloom);
+                    frame.Scene is { Lighting.Channel: 0 } && arena == null && (_flags & 7) == 0, frame.Resolve2x, adjustments, bloom,
+                    frame.Scene is { Lighting.Channel: 0 } && !LegacyMaterials && (_flags & 15) == 0 ? index : null,
+                    opaqueBackdrop: frame.Scene == null && frame.Output == NativeOutput.Live);
                 return new(null, summary, drawn, 0, true, _hdrScene && arena != null ? _floorFound : null, readback);
             }
             using var staging = device.CreateTexture2D(Hdr, width, height, mipLevels: 1,
@@ -570,7 +577,7 @@ public sealed partial class NativeParticleRenderer : IDisposable
             _submittedLeft -= total * passes;
             _drawsLeft -= draws * passes;
             bool projectScene = scene && shader.ConstantBuffers.GetValueOrDefault("ark_cb1")?.Length == 16;
-            bool worldSpace = projectScene && !g.Mesh && !g.Ribbon && !g.Decal && g.Alignment == 2;
+            bool worldSpace = projectScene && !g.Mesh && !g.Ribbon && !g.Decal && g.Planar;
             if (worldSpace)
             {
                 world = NativeParticleFrame.UnrealAxes * Matrix4x4.CreateScale(100);
@@ -599,10 +606,14 @@ public sealed partial class NativeParticleRenderer : IDisposable
                 return "parameters";
             var submitted = false;
             bool streamed = mesh == null && !g.Decal;
+            var determinant = cull ? transform.GetDeterminant() : 0;
+            var perInstanceColour = !streamed && shader.FirstParameterRegister >= 2 && g.Constants.Length >= 8;
+            var dynamicRegister = !streamed && shader.MeshDynamicRegister is int r && r >= 0 && r < g.Constants.Length / 4 ? r : -1;
+            var scratch = g.InstanceStream ? _instanceScratch : _meshScratch;
             for (var i = 0; i < draws; i++)
             {
                 Vector4[] drawConstants = [];
-                var data = mesh != null ? g.MeshVertices(mesh, transform, inputs, i, out drawConstants, geometry == null) :
+                var data = mesh != null ? g.MeshVertices(mesh, transform, inputs, i, out drawConstants, geometry == null, scratch) :
                     g.Decal ? g.DecalVertices(transform, inputs, i, out drawConstants) : [];
                 if (!streamed && data.Length == 0 && (geometry == null || drawConstants.Length == 0)) continue;
                 if (reuseMesh && geometry == null)
@@ -620,7 +631,7 @@ public sealed partial class NativeParticleRenderer : IDisposable
                     var at = i * NativeParticleGroup.Stride + 12;
                     var scale = g.Instances[at] * g.Instances[at + 1] * g.Instances[at + 2];
                     // Mesh triangles come from glTF, with counter-clockwise front faces.
-                    var mirrored = scale * transform.GetDeterminant() * (camera == worldCamera ? -1 : 1) < 0;
+                    var mirrored = scale * determinant * (camera == worldCamera ? -1 : 1) < 0;
                     context.RSSetState(mirrored
                         ? _mirrored ??= device.CreateRasterizerState(RasterizerDescription.CullBack)
                         : _front ??= device.CreateRasterizerState(RasterizerDescription.CullFront));
@@ -631,21 +642,24 @@ public sealed partial class NativeParticleRenderer : IDisposable
                     context.IASetVertexBuffer(1, Buffer(drawConstants, BindFlags.VertexBuffer, 1), NativeParticleGroup.InstanceVectors * 16);
                 else if (drawConstants.Length != 0)
                     context.VSSetConstantBuffer(0, Buffer(drawConstants, BindFlags.ConstantBuffer));
-                if (mesh != null || g.Decal)
+                if (g.Constants.Length > 0 && (!submitted || perInstanceColour || dynamicRegister >= 0))
                 {
-                    if (shader.FirstParameterRegister >= 2 && g.Constants.Length >= 8)
+                    if (perInstanceColour)
                         Array.Copy(g.Instances, i * 20 + 4, g.Constants, 4, 4);
-                    if (shader.MeshDynamicRegister is int reg && reg >= 0 && reg < g.Constants.Length / 4)
-                        Array.Copy(g.Instances, i * 20 + 8, g.Constants, reg * 4, 4);
+                    if (dynamicRegister >= 0)
+                        Array.Copy(g.Instances, i * 20 + 8, g.Constants, dynamicRegister * 4, 4);
+                    context.PSSetConstantBuffer(0, Buffer(g.Constants, BindFlags.ConstantBuffer, 2));
                 }
-                var pixelConstants = g.Constants.Length > 0 ? Buffer(g.Constants, BindFlags.ConstantBuffer, 2) : null;
-                if (pixelConstants != null) context.PSSetConstantBuffer(0, pixelConstants);
-                var vb = streamed ? ParticleBuffer(g, transform, inputs, worldSpace ? eye : Vector3.Zero, (int)total,
-                    !distortion && scene && shader.Samplers.Values.Contains(ParticleShaderPlanner.SceneColour),
-                    !distortion && material.BlendMode.Equals("blend_additive", StringComparison.OrdinalIgnoreCase)) :
-                    geometry?.Vertices ?? Buffer(data, BindFlags.VertexBuffer);
-                context.IASetVertexBuffer(0, vb, (uint)inputs.Length * 16);
-                if (geometry?.Indices is { } ib) context.IASetIndexBuffer(ib, Format.R32_UInt, 0);
+                // Slot zero and the index buffer stay bound throughout a shared mesh group.
+                if (!submitted || geometry == null)
+                {
+                    var vb = streamed ? ParticleBuffer(g, transform, inputs, worldSpace ? eye : Vector3.Zero, (int)total,
+                        !distortion && scene && shader.Samplers.Values.Contains(ParticleShaderPlanner.SceneColour),
+                        !distortion && material.BlendMode.Equals("blend_additive", StringComparison.OrdinalIgnoreCase)) :
+                        geometry?.Vertices ?? Buffer(data, BindFlags.VertexBuffer);
+                    context.IASetVertexBuffer(0, vb, (uint)inputs.Length * 16);
+                    if (geometry?.Indices is { } ib) context.IASetIndexBuffer(ib, Format.R32_UInt, 0);
+                }
                 void Submit()
                 {
                     if (g.InstanceStream)
@@ -812,7 +826,11 @@ public sealed partial class NativeParticleRenderer : IDisposable
         };
 
         private long _modelTexelsLeft = 160 * 1024 * 1024;
-        private sealed record ImageData(int Width, int Height, byte[] Pixels);
+        private sealed record ImageData(int Width, int Height, byte[] Pixels)
+        {
+            public DdsBlockTexture? Chain { get; init; }
+            public int FirstMip { get; init; }
+        }
 
         private ID3D11ShaderResourceView? Texture(string relative, bool srgb, bool model = false)
         {
@@ -831,6 +849,18 @@ public sealed partial class NativeParticleRenderer : IDisposable
             var path = Path.GetFullPath(relative, folder);
             if (!path.StartsWith(Path.TrimEndingDirectorySeparator(folder) + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase)
                 || !path.EndsWith(".png", StringComparison.OrdinalIgnoreCase) || !File.Exists(path)) return null;
+            if (!model && relative.StartsWith("image-", StringComparison.Ordinal) && ParticleChain(path) is { } dds &&
+                ParticleMip(dds, maxDimension, Volatile.Read(ref budget), allowReduction) is >= 0 and var first)
+            {
+                var top = dds.Mips[first];
+                if (Interlocked.Add(ref budget, -(long)top.Width * top.Height) < 0)
+                {
+                    Interlocked.Add(ref budget, (long)top.Width * top.Height);
+                    return null;
+                }
+                if (first > 0) _reducedTextures++;
+                return new(top.Width, top.Height, []) { Chain = dds, FirstMip = first };
+            }
             using var stream = File.OpenRead(path);
             BitmapSource decoded = BitmapFrame.Create(stream, BitmapCreateOptions.IgnoreColorProfile, BitmapCacheOption.OnDemand);
             int w = decoded.PixelWidth, h = decoded.PixelHeight;
@@ -857,6 +887,7 @@ public sealed partial class NativeParticleRenderer : IDisposable
 
         private ID3D11ShaderResourceView UploadTexture((string Path, bool Srgb) key, ImageData image)
         {
+            if (image.Chain is { } dds) return _textures[key] = UploadMipChain(dds, key.Srgb, image.FirstMip);
             var (w, h, pixels) = image;
             var format = key.Srgb ? Format.B8G8R8A8_UNorm_SRgb : Format.B8G8R8A8_UNorm;
             using var texture = device.CreateTexture2D(format, (uint)w, (uint)h, mipLevels: 0,

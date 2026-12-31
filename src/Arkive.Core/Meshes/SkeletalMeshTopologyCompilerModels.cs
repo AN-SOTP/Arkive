@@ -2,7 +2,16 @@ namespace Arkive.Core.Meshes;
 
 public sealed record SkeletalMeshTopologyCompilationRequest(
     SkeletalMeshEditWorkspaceEntry Edit,
-    string OutputDirectory);
+    string OutputDirectory)
+{
+    internal bool OutfitHelpers { get; init; }
+    internal string? SwimwearDonor { get; init; }
+    internal bool SwimwearCustom { get; init; }
+    internal bool StrongOutfitHelpers { get; init; }
+    internal bool AnatomicalHelpers { get; init; }
+    internal bool MotionProbes { get; init; }
+    internal bool ControlledProbes { get; init; }
+}
 
 public sealed record SkeletalMeshTopologyCompiledLodEvidence(
     int LodIndex,

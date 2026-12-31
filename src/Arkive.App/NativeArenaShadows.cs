@@ -43,15 +43,31 @@ public sealed partial class NativeParticleRenderer
                     frame[83].Y = extent / ShadowSize;
                 }
                 var light = directional ? Vector3.Normalize(new Vector3(frame[75].X, frame[75].Y, frame[75].Z)) : Vector3.UnitY;
-                var up = MathF.Abs(light.Y) > .98f ? Vector3.UnitZ : Vector3.UnitY;
                 float distance = extent * (80f / 72);
-                var vp = Matrix4x4.CreateLookAt(centre + light * distance, centre, up) *
-                         Matrix4x4.CreateOrthographic(extent, extent, distance / 800, 2 * distance);
+                var origin = centre + light * distance;
+                Matrix4x4 projection;
+                if (portrait && frame[83].W > 0)
+                {
+                    // Project from the actual lamp. Fit a single cone around the
+                    // posed model and leave receivers outside the cone unshadowed.
+                    origin = new(frame[82].X, frame[82].Y, frame[82].Z);
+                    distance = Vector3.Distance(origin, centre);
+                    if (distance < .005f) { frame[83].Y = 0; return; }
+                    light = (origin - centre) / distance;
+                    float radius = extent / 2.7f;
+                    float angle = 2 * MathF.Asin(Math.Clamp(radius * 1.08f / distance, .01f, .97f));
+                    float near = Math.Max(.003f, distance - radius * 1.1f);
+                    projection = Matrix4x4.CreatePerspectiveFieldOfView(angle, 1, near, distance + radius * 1.1f);
+                    frame[83].Y = 2 * distance * MathF.Tan(angle * .5f) / ShadowSize;
+                }
+                else projection = Matrix4x4.CreateOrthographic(extent, extent, distance / 800, 2 * distance);
+                var up = MathF.Abs(light.Y) > .98f ? Vector3.UnitZ : Vector3.UnitY;
+                var vp = Matrix4x4.CreateLookAt(origin, centre, up) * projection;
                 var data = (Vector4[])frame.Clone();
                 var matrices = System.Runtime.InteropServices.MemoryMarshal.Cast<Vector4, Matrix4x4>(data.AsSpan(0, 8));
                 matrices[0] = vp;
                 Matrix4x4.Invert(vp, out matrices[1]);
-                data[8] = new(centre + light * distance, 1);
+                data[8] = new(origin, 1);
                 if (_shadowCamera == null) _shadowCamera = Keep(device.CreateBuffer<Vector4>(data, BindFlags.ConstantBuffer));
                 else context.UpdateSubresource(data, _shadowCamera);
                 // The game mesh factories take centimetres; the scene and its light projection use metres.

@@ -1,5 +1,5 @@
 // Positions are shared between GLTF material sections. Upload each vertex stream and section index list once.
-function vertices({ geometry, morphTargetInfluences }) {
+function vertices({ geometry, morphTargetInfluences, userData }, gameInputs) {
   const { attributes, morphAttributes, morphTargetsRelative } = geometry;
   const weights = morphTargetInfluences?.some(w => w !== 0) ? morphTargetInfluences : null;
   const data = new Float32Array(attributes.position.count * 30);
@@ -23,6 +23,16 @@ function vertices({ geometry, morphTargetInfluences }) {
         }
         data[at++] = value;
       }
+    }
+  }
+  if (gameInputs && geometry.userData?.arkiveNative) {
+    const id = userData?.arkiveStableVertexIdUvSet;
+    for (let i = 0; i < data.length; i += 30) {
+      // The decoder swaps UE Y/Z but retains the UE sign for lossless editing.
+      // In the reflected viewer frame B = -sign * cross(N,T).
+      if (attributes.tangent) data[i + 9] *= -1;
+      if (Number.isInteger(id) && id > 0 && id < 4)
+        data[i + 10 + 2 * id] = data[i + 11 + 2 * id] = 0;
     }
   }
   return data;
@@ -133,7 +143,8 @@ export function sceneLights(player) {
 }
 
 function captureLighting(viewer, cached) {
-  const mode = ['studio', 'headlight', 'flat', 'game'].indexOf(viewer.state.light);
+  const creator = viewer.state.light === 'creator' && !!viewer.state.creatorLighting;
+  const mode = creator ? 0 : ['studio', 'headlight', 'flat', 'game'].indexOf(viewer.state.light);
   if (mode < 0) throw new Error('unknown lighting mode');
   const light = viewer.nativeLighting?.();
   const maps = [light?.target, light?.sky];
@@ -146,7 +157,7 @@ function captureLighting(viewer, cached) {
         map.pixels?.byteLength !== map.width * map.height * 4) throw new Error('unsupported environment map');
     return map;
   });
-  return { mode, maps, pixels, legacy, grade: light?.grade, background: light?.background ?? 0, blur: light?.blur ?? 0,
+  return { mode, creator, maps, pixels, legacy, grade: light?.grade, background: light?.background ?? 0, blur: light?.blur ?? 0,
     sun: light?.sun ?? [0, 1, 0], colour: light?.colour ?? [1, 1, 1] };
 }
 
@@ -154,7 +165,9 @@ export function captureScene(viewer, player, cached) {
   const { model } = viewer.state;
   if (!model && !viewer.centimetres && !viewer.map) return null;
   model?.updateMatrixWorld(true);
+  const gameInputs = !viewer.state.legacyMaterials && (viewer.state.shading ?? 'game') === 'game';
   const upload = !cached || cached.model !== model || cached.lod !== viewer.state.lod ||
+    (cached.gameInputs !== gameInputs && cached.sections.some(({ mesh }) => mesh.geometry.userData?.arkiveNative)) ||
     cached.geometryRevision !== viewer.state.geometryRevision ||
     cached.sections.some(({ mesh, weights }) => weights?.some((w, i) => w !== mesh.morphTargetInfluences[i]));
   const scene = upload ? build(viewer.state) : cached;
@@ -179,7 +192,9 @@ export function captureScene(viewer, player, cached) {
   if (output) lighting.channel = 1 + 4 * '0235'.indexOf(output[1]) + 'xyzw'.indexOf(output[2]);
   const lights = sceneLights(player);
   if (viewer.centimetres) for (let i = 0; i < lights.length; i++) if (i % 8 < 4) lights[i] *= .01;
-  return { scene: { ...scene, maps: lighting.maps, legacy: lighting.legacy }, lighting, upload, parts,
+  const orbit = viewer.arena && viewer.controls?.target
+    ? viewer.camera.position.distanceTo(viewer.controls.target) * (viewer.centimetres ? .01 : 1) : 0;
+  return { scene: { ...scene, gameInputs, maps: lighting.maps, legacy: lighting.legacy }, lighting, upload, parts, orbit,
     gridY: (viewer.grid?.position.y ?? 0) * (viewer.centimetres ? .01 : 1), background: viewer.backdrop(),
     overlays: overlays(player, viewer), lights, map: viewer.map?.() };
 }
@@ -195,7 +210,7 @@ export function writeScene(sceneData, int, float, array, indices, pixels) {
     for (const { mesh, stream } of scene.sections) {
       if (sent.has(stream)) continue;
       sent.add(stream);
-      const data = vertices(mesh);
+      const data = vertices(mesh, scene.gameInputs);
       int(data.length); array(data);
     }
   }
@@ -230,8 +245,10 @@ export function writeScene(sceneData, int, float, array, indices, pixels) {
   }
   int(sceneData.lights.length / 8); array(sceneData.lights);
   const l = sceneData.lighting;
-  int(l.mode | (l.flags << 2) | (sceneData.map ? 128 : 0) | (l.channel << 8) | (l.legacy ? 8192 : 0) | (l.grade ? 16384 : 0));
+  int(l.mode | (l.flags << 2) | (sceneData.map ? 128 : 0) | (l.channel << 8) | (l.legacy ? 8192 : 0) |
+    (l.grade ? 16384 : 0) | (l.creator ? 32768 : 0) | (sceneData.orbit > 0 ? 65536 : 0));
   int(l.background); float(l.blur); array(l.sun); array(l.colour);
+  if (sceneData.orbit > 0) float(sceneData.orbit);
   if (l.grade) array(l.grade);
   for (const map of l.pixels) {
     int(map?.kind ?? 0);

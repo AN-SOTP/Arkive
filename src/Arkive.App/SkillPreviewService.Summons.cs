@@ -9,7 +9,7 @@ public sealed partial class SkillPreviewService
 {
     public Func<long, CancellationToken, Task<BossActor?>>? BossActorLookup { get; init; }
 
-    private sealed record SummonStage(string? Animation, float Duration, float Rate, SkillActionNotify[] Effects,
+    private sealed record SummonStage(string? Animation, float Duration, float Rate, bool Loop, SkillActionNotify[] Effects,
         SkillActionNotify[] Hidden, BossAttackStage Timeline, SkillActionNotify[] Sounds);
     private sealed record SummonModel(float Scale, List<ModelViewerSceneResult> Pieces, object[] Animations, List<SummonStage> Stages);
     public sealed record RelatedAction(string File, string Model, int Skill, string Match);
@@ -80,10 +80,14 @@ public sealed partial class SkillPreviewService
         {
             var stage = attack.Stages[i];
             if (stage.End > 0)
-                stages.Add(new(stage.Anim, stage.End, action.Stages[i].Rate,
-                    action.Stages[i].Notifies.Where(n => n.IsParticle && !n.IsCamera && n.Asset != null && n.Start <= stage.End).ToArray(),
-                    action.Stages[i].Notifies.Where(n => n.HideActor || n.Kind == "MaintainHidePawn").ToArray(), stage,
-                    action.Stages[i].Notifies.Where(n => n.Kind == "AKEvent" && n.Asset != null && n.Start <= stage.End).ToArray()));
+            {
+                var source = action.Stages[i].ForPlayback();
+                var loop = source.Notifies.FirstOrDefault(n => n.Kind == "Anim")?.LoopAnimation ?? false;
+                stages.Add(new(stage.Anim, stage.End, source.Rate, loop,
+                    source.Notifies.Where(n => n.IsPlaybackParticle && n.Start <= stage.End).ToArray(),
+                    source.Notifies.Where(n => n.HideActor || n.Kind == "MaintainHidePawn").ToArray(), stage,
+                    source.Notifies.Where(n => n.Kind == "AKEvent" && n.Asset != null && n.Start <= stage.End).ToArray()));
+            }
             if (stage.Exit is not { Stages: { Count: > 0 } choices } exit) break;
             var next = choices[0];
             if (next <= i || (exit.Condition != "Next" && (choices.Count < 2 || choices.Any(c => c != next)))) break;
@@ -101,28 +105,40 @@ public sealed partial class SkillPreviewService
             if (await FindMeshAsync(root, part, token) is { } extra)
                 pieces.Add(await SummonPieceAsync(extra, look, token));
         if (look.Attachments.Count > 0)
-            stages[0] = stages[0] with { Effects = [.. stages[0].Effects, .. look.Attachments.Where(n => n.IsParticle && n.Asset != null)] };
+            stages[0] = stages[0] with { Effects = [.. stages[0].Effects, .. look.Attachments.Where(n => n.IsPlaybackParticle)] };
         return new(actor.Scale, pieces, sets.Select(set => AnimationMessage(set, clips)).ToArray(), stages);
     }
 
     private async Task<ModelViewerSceneResult> SummonPieceAsync(ModelViewerRequest request, ClassLook look, CancellationToken token)
     {
-        if (look.Materials.TryGetValue(request.ObjectName, out var slots))
+        request = await ApplyNpcMaterialsAsync(request, look, token);
+        return await Task.Run(() => scenes.PrepareAsync(request, null, null, token), token);
+    }
+
+    // LookInfo supplies an ordered list for each piece. Only use a complete list.
+    // The scene builder checks its length against the actual mesh's section slots.
+    internal async Task<ModelViewerRequest> ApplyNpcMaterialsAsync(ModelViewerRequest request, ClassLook look, CancellationToken token)
+    {
+        if (request.LookMaterials != null || request.PartialLook ||
+            !look.Materials.TryGetValue(request.ObjectName, out var slots) || slots.Length == 0) return request;
+        var materials = new List<ModelViewerRequest?>(slots.Length);
+        try
         {
-            var materials = new List<ModelViewerRequest>();
-            var files = await assets.PackageFilesAsync(token);
             foreach (var slot in slots)
             {
-                if (files?.GetValueOrDefault(slot.Package) is not { } source ||
-                    await assets.FindObjectAsync(slot.Object, "material", slot.Package, token) is not { } found ||
-                    !source.Equals(found.PackagePath, StringComparison.OrdinalIgnoreCase)) break;
+                if (slot == null) { materials.Add(null); continue; }
+                if (await assets.FindLookMaterialAsync(slot.Package, slot.Object, token) is not { } found) return request;
                 var entry = found.Entry;
-                materials.Add(new(found.PackagePath, slot.Package, request.PackageSearchRoot, entry.ExportIndex,
+                materials.Add(new(found.PackagePath, slot.Package, request.PackageSearchRoot, entry.ExportIndex - 1,
                     entry.SerialOffset, entry.SerialSize, entry.ClassName, entry.ObjectName));
             }
-            if (materials.Count == slots.Length) request = request with { LookMaterials = materials };
         }
-        return await Task.Run(() => scenes.PrepareAsync(request, null, null, token), token);
+        catch (Exception ex) when (ex is IOException or InvalidDataException or UnauthorizedAccessException or NotSupportedException)
+        {
+            log($"Skill preview could not resolve the materials of {request.ObjectName}. {ex.Message}");
+            return request;
+        }
+        return request with { LookMaterials = materials };
     }
 
     private void AppendSummons(List<ModelViewerSceneResult> pieces, List<SummonInstance> summons)

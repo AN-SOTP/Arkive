@@ -43,7 +43,11 @@ public sealed record PhysicsAssetReport(
     string PackageSha256,
     AssetCatalogEntry Asset,
     string AssetExportSha256,
-    IReadOnlyList<PhysicsShape> Shapes);
+    IReadOnlyList<PhysicsShape> Shapes)
+{
+    internal OutfitMotion? Motion { get; init; }
+    internal IReadOnlyList<ParticleEffectPatch> MotionPatches { get; init; } = [];
+}
 
 /// <summary>
 /// Reads and rewrites a character's physics asset (pc_wr_f_00_physics). The class's look names one for every outfit:
@@ -138,6 +142,9 @@ public static class PhysicsAssets
     /// </summary>
     public static IReadOnlyList<ParticleEffectPatch> Patches(PhysicsAssetReport report, BodyPhysicsFit fit)
     {
+        if (fit.Motion != report.Motion || fit.Motion != null && fit.Shapes.Count != 0)
+            throw new InvalidDataException("Controller recipe does not match the inspected asset.");
+        if (fit.Motion != null) return report.MotionPatches;
         var patches = new List<ParticleEffectPatch>();
         foreach (var change in fit.Shapes)
         {

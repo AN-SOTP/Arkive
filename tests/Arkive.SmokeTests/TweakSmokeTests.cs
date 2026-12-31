@@ -592,7 +592,17 @@ internal static class TweakSmokeTests
         {
             Edits = environment.Edits,
         };
+        var before = Arkive.Core.Diagnostics.StoreWalks.Current();
         var released = service.ReleaseDraftsAsync([]).GetAwaiter().GetResult();
+        var walks = Arkive.Core.Diagnostics.StoreWalks.Since(before);
+        Assert(walks?.Count == 1 && walks.GetValueOrDefault(Arkive.Core.Diagnostics.StoreWalks.InterfaceMovieEdits) == 1,
+            "releasing tweak drafts should read only interface movie records, once");
+        var packages = Path.GetDirectoryName(packagePath)!;
+        var encoded = Path.Combine(packages, LostArkPackageName.EncodedStem("efui_test") + ".upk");
+        File.Copy(packagePath, encoded);
+        var found = TweakModService.FindTargets(packages, ["efui_test", "EFUI_TEST", "efui_missing"]);
+        Assert(found.Count == 1 && found["EFUI_TEST"] == TweakModService.FindPackages(packages)["efui_test"],
+            "direct tweak package lookup differed from the full scan");
         var left = ArkiveModEditSnapshot.LoadAsync(environment.Edits).GetAwaiter().GetResult();
         Assert(released == 1 && left.Find(stale.Manifest.EditId) is null && left.Find(own.Manifest.EditId) is { Included: true },
             $"stale tweak edits were not deleted, or the player's own edit was touched (released {released})");
@@ -737,6 +747,12 @@ internal static class TweakSmokeTests
 
     private static void TestAudioLimits()
     {
+        const string old = "810F0CC887B12E4305D630DDBFD40BD445483EFFA6681A4BC7DDE2DECDB49293";
+        const string patched = "DD5F316EE088755312B1ECCA376C396B755394EDAB3212566B97DFFC654AD638";
+        Assert(TweakAudioLimits.ExtendedFor(old) == "F0A8C552593FD1642937723F78756334FA1F4442A85C1D433102825C6164A84E" &&
+               TweakAudioLimits.ExtendedFor(patched) == "B5E9D5D3B0FFD68ADCA5204C94EABB227B39C3A3381943A2A73BFFEBA1563548" &&
+               TweakAudioLimits.ExtendedFor(new string('0', 64)) is null,
+            "Audio Limits should verify each supported settings archive against its own output.");
         var root = Path.Combine(fixtureDirectory, "audio-limits");
         var game = Path.Combine(root, "EFGame");
         var packages = Directory.CreateDirectory(Path.Combine(game, "ReleasePC", "Packages")).FullName;

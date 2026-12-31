@@ -17,6 +17,7 @@ internal static class SoundSmokeTests
         new("searches music for actual gates without matching event fragments or source digits", TestMusicSearch),
         new("links music to exact levels, triggers and scene handoffs", TestMusicReferences),
         new("maps raid and dungeon checkpoints, story areas and verified music titles", TestMusicActivities),
+        new("names Akkan raid music by boss form and separates the Red Moon from the hard clear", TestAkkanMusic),
         new("preserves the Lightqueller music sequence and loops Ready at the last source frame", TestLightquellerMusic),
         new("orders raid gates by map, separates endings and resolves resumed playlists", TestRaidGates),
         new("preserves Brelshaza battle music and separates original gates from current gates", TestBrelshazaMusic),
@@ -277,12 +278,12 @@ internal static class SoundSmokeTests
 
     private static void TestRaidGates()
     {
-        static MusicEntry Cue(string suffix, uint source)
+        static MusicEntry Cue(string suffix, uint source, params MusicReference[] links)
         {
             var sound = new SoundEvent("bgm_death_" + suffix, "s_bgm_kazerothraid_finalact", source, [source]);
             var (group, album, stage) = MusicLibrary.Classify(sound);
-            return new(RaidMusic.Title(sound.Name) ?? sound.Name, album, group, stage,
-                [new MusicVersion("Timed", sound, [new(source, ExitMs: 10)])]);
+            return new(MusicActivities.Label(sound.Name, album, stage, links), album, group, stage,
+                [new MusicVersion("Timed", sound, [new(source, ExitMs: 10)])]) { Assignments = links };
         }
         Assert(RaidMusic.Position("bgm_pandemcl_ed_02_m05_battle_illiakan1stphase").Gate == 2 &&
             RaidMusic.Position("bgm_pandemcl_ed_02_m08_ready3").Gate == 3 &&
@@ -299,8 +300,27 @@ internal static class SoundSmokeTests
         var fight = Cue("04_m05_battle_kazeroth", 6);
         var first = Cue("03_m04_battle_kazeroth_1stphase", 7);
         var act4 = Cue("02_m01_scene_entry", 8);
+        var reversal = Cue("05_m05_monsterskill_kazeroth_light_start", 12);
+        var replay = new MusicReference(37545, "Land of Death and Order", "level", "scene",
+            "s_bgm_kazerothraid_finalact.bgm_death_05_m06_scene_tohl", "timeline", Track: 1, Seconds: 0,
+            Replay: 3755112, Scene: "Brilliance of Twisted Order");
+        var finalHour = Cue("05_m06_scene_tohl", 13, replay);
+        var protector = Cue("05_m07_battle_kazeroth_hl", 14);
+        var skip = Cue("05_m06_scene_tohl_skip", 14);
+        Assert(reversal.Title == "Kazeros · Time Reversal · Mechanic" && finalHour.Title == "The Final Hour" &&
+            skip.Title == "The Final Hour · Skip" && protector.Title == "Protector of Order Kazeros" &&
+            new MusicQuery("Brilliance of Twisted Order").Matches(finalHour) &&
+            new MusicQuery("The Final Hour").Matches(finalHour),
+            "Denouement lost its listening titles or original replay search");
+        var second = new MusicQuery("Denouement 2-2");
+        var third = new MusicQuery("Denouement Gate 2-3");
+        Assert(reversal.Stage == "Gate 2-2 · 05 · Mechanic" && second.Matches(reversal) && !third.Matches(reversal) &&
+            finalHour.Stage == "Gate 2-3 · 06 · Cutscene" && skip.Stage == "Gate 2-3 · 06 · Skip" &&
+            protector.Stage == "Gate 2-3 · 07 · Battle" &&
+            new[] { finalHour, skip, protector, end }.All(e => third.Matches(e) && !second.Matches(e)),
+            "Denouement labels and search must switch to Gate 2-3 at The Final Hour");
         MusicEntry[] cues = [end, hidden, extra, normal, fight, first, act4, start, Cue("04_m02_keepgoing", 5),
-            Cue("05_m05_monsterskill_kazeroth_light_start", 12),
+            reversal, finalHour, skip, protector,
             Cue("06_m02_field_clearzone", 9), Cue("04_m04_scene_meetkazeroth_skipend", 10),
             Cue("04_m03_ready", 11) with { SetupOnly = true }];
         Assert(act4.Album != end.Album && first.Album == end.Album && first.Raid.Gate == 1 && end.Raid.Gate == 2 &&
@@ -309,7 +329,7 @@ internal static class SoundSmokeTests
         Assert(RaidMusic.InOrder(new[] { end, extra, fight, first, normal }).SequenceEqual([first, fight, normal, extra, end]),
             "Cue numbers from separate maps were interleaved");
         Assert(RaidMusic.GateQueue(cues, fight, false).SequenceEqual([start, fight, normal]) &&
-            RaidMusic.GateQueue(cues, end, true).SequenceEqual([start, fight, hidden, extra, end]),
+            RaidMusic.GateQueue(cues, end, true).SequenceEqual([start, fight, hidden, extra, finalHour, protector, end]),
             "Gate route included another gate, alternative, duplicate, skip, setup or aftermath");
         Assert(RaidMusic.ActiveTarget([new(1, 0x0300, 22), new(2, 0x0400, 33), new(3, 0x0200, 33)]) == 22 &&
             RaidMusic.ActiveTarget([new(1, 0x0400, 33), new(2, 0x0300, 22)]) == null &&
@@ -395,6 +415,48 @@ internal static class SoundSmokeTests
         Assert(MusicLibrary.Classify(new("bgm_valhatrond_ed_04_m05_scene_fakeclear", sound.Set, 8, [101])).Stage.EndsWith("Cutscene") &&
                MusicLibrary.Classify(new("bgm_valhatrond_ed_04_m07_scene_2ndfakeclear_skipend", sound.Set, 9, [101])).Stage.EndsWith("Skip"),
             "Alternate scene exits were reported as a victory");
+    }
+
+    private static void TestAkkanMusic()
+    {
+        const string map = "bgm_pandemcl_ed_02_";
+        const string replay = "Akkan and the Disappearing Red Moon";
+        const string redMoon = "m11_scene_illiakan2ndphasedeath";
+        const string defeat = "m14_scene_giantilliakan3rdphasedeath";
+        MusicEntry Cue(string suffix, uint source, string? scene = null)
+        {
+            var sound = new SoundEvent(map + suffix, "s_bgm_commanderraid", source, [source]);
+            var (group, album, stage) = MusicLibrary.Classify(sound);
+            MusicReference[] links = scene == null ? [] : [new(37072, "Pandemonium", "level", "scene",
+                sound.Set + "." + sound.Name, "timeline", Track: 1, Seconds: 0, Scene: scene)];
+            return new(MusicActivities.Label(sound.Name, album, stage, links), album, group, stage,
+                [new("Test", sound, [new(source, ExitMs: 1000)])]) { Assignments = links };
+        }
+
+        var first = Cue("m05_battle_illiakan1stphase", 1046402577);
+        var blinded = Cue("m06_scene_illiakan1stphasedeath", 9619762, "Blinded Akkan");
+        var commander = Cue("m10_battle_illiakan2ndphase", 347832076);
+        var solo = Cue("m10_battle_illiakan2ndphase_fromsolo", 903772615);
+        var moon = Cue(redMoon, 2025324, replay);
+        var skip = Cue(redMoon + "_skipend", 690955226);
+        var giant = Cue("m13_battle_giantilliakan3rdphase", 690955226);
+        var clear = Cue(defeat, 452506959);
+        MusicEntry[] all = [first, blinded, commander, solo, moon, skip, giant, clear];
+        Assert(RaidMusic.GateQueue(all, first, false).Select(e => e.Title)
+            .SequenceEqual(["Lord of Degradation Akkan", "Blinded Akkan"]), "Akkan Gate 2 titles changed");
+        Assert(RaidMusic.GateQueue(all, commander, false).Select(e => e.Title).SequenceEqual([
+            "Plague Legion Commander Akkan", "Akkan and the Red Moon", "Lord of Kartheon Akkan",
+            "Lord of Kartheon Akkan · Defeat"]), "Akkan Gate 3 titles or queue order changed");
+        Assert(solo.Title == commander.Title && skip.Title == giant.Title && clear.Location == giant.Title &&
+            Cue(defeat, 452506959, replay).Title == clear.Title && Cue(redMoon, 2025324).Title == moon.Title,
+            "Akkan variants or replay references changed the listening titles");
+        Assert(new MusicQuery(replay).Matches(moon) && new MusicQuery("Kartheon G3").Matches(giant) &&
+            first.Stage.Contains("Phase 1") && commander.Stage.Contains("Phase 2") && giant.Stage.Contains("Phase 3"),
+            "Akkan lost scene search, form search or phase metadata");
+        var other = new SoundEvent("bgm_aeuvekv_ed_01_m05_battle_illiakan1phase", "s_bgm_commanderraid", 1, [1]);
+        var (_, otherAlbum, otherStage) = MusicLibrary.Classify(other);
+        Assert(MusicActivities.Label(other.Name, otherAlbum, otherStage) == "Akkan, Lord of Death · Phase 1",
+            "Legion Raid titles leaked into Aegir");
     }
 
     private static void TestLightquellerMusic()

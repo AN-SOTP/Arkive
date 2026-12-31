@@ -37,8 +37,12 @@ internal static class Program
                     await LibraryChecks.CaptureAsync(CreateWindow(root), packages, index, mapping, images);
                 else if (args is ["--studio", var indexPath, var metadataPath])
                     await StudioChecks.VerifyAsync(CreateWindow(root), indexPath, metadataPath);
+                else if (args is ["--creator", var gameRoot, var libraryIndex, var toolPath, var imageFolder])
+                    await CreatorChecks.VerifyAsync(root, gameRoot, libraryIndex, toolPath, imageFolder);
                 else if (args is ["--particles", ..])
                     await ParticlePreviewChecks.VerifyAsync(root, args);
+                else if (args is ["--boss-viewer", var packagePath, var dataPath, ..])
+                    await BossViewerChecks.RunAsync(CreateWindow(root), root, packagePath, dataPath, args.ElementAtOrDefault(3));
                 else if (args is ["--zone-viewer", ..])
                     await ZoneViewerChecks.VerifyAsync(root, args.ElementAtOrDefault(1));
                 else if (args is ["--release-screenshots", var shots])
@@ -49,6 +53,8 @@ internal static class Program
                     await ActionChecks.Run(root, args[1], args[2], args[3], args[4], int.Parse(args[5]), int.Parse(args[6]));
                 else if (args is ["--motion-still", var game, var still, .. var parts])
                     await AnimationChecks.CaptureAsync(root, game, still, parts);
+                else if (args is ["--upscale-motion", var stock])
+                    await CheckMotionBatchAsync(CreateWindow(root), root, stock);
                 else if (args is ["--animations"])
                     await AnimationChecks.VerifyAsync(root);
                 else if (args is ["--music", ..])
@@ -65,6 +71,8 @@ internal static class Program
                     await FontChecks.VerifyAsync(root, args.ElementAtOrDefault(1));
                 else if (args is ["--tooltips", ..])
                     await ToolTipChecks.VerifyAsync(root, args.ElementAtOrDefault(1));
+                else if (args is ["--headers", var output])
+                    BannerHeaderChecks.Capture(root, output);
                 else if (args is ["--mod-gallery", ..])
                 {
                     CreateLibraryFixture(root);
@@ -74,6 +82,15 @@ internal static class Program
                     await CheckStorageInventoryAsync(root, Path.GetFullPath(folder));
                 else if (args is ["--deployment"])
                     await RunAsync(root, null, deploymentOnly: true);
+                else if (args is ["--audio-limits"])
+                {
+                    CreateLibraryFixture(root);
+                    var window = CreateWindow(root);
+                    await ReadyCheckedChecks.VerifyFirstLaunchAsync(window);
+                    window.MainTabControl.SelectedItem = window.TweaksTab;
+                    CheckAudioLimitsLayout(window);
+                    window.Close();
+                }
                 else if (args is ["--dialogs", ..])
                     await DialogChecks.VerifyAsync(args.ElementAtOrDefault(1));
                 else
@@ -132,6 +149,30 @@ internal static class Program
             Console.WriteLine($"First rows: {first:N2}s. {storage.Size.Text}. {storage.Status.Text}");
         }
         finally { storage.Close(); owner.Close(); }
+    }
+
+    private static void CheckAudioLimitsLayout(MainWindow window)
+    {
+        var launch = window.TweaksFasterLaunchButton;
+        var install = window.AudioLimitsInstall;
+        var remove = window.AudioLimitsRemove;
+        double Left(Button button) => button.TranslatePoint(new Point(), window).X;
+        double Top(Button button) => button.TranslatePoint(new Point(), window).Y;
+        foreach (var (sliders, mixer) in new[] { (false, true), (true, false), (true, true), (false, false) })
+        {
+            window.ShowAudioLimits(new(sliders, mixer, true));
+            window.UpdateLayout();
+            Check(launch.IsVisible && install.IsVisible == !(sliders && mixer) && remove.IsVisible == (sliders || mixer),
+                "The wrong Audio Limits actions were offered.");
+            foreach (var button in new[] { install, remove }.Where(b => b.IsVisible))
+                Check(Math.Abs(Left(button) - Left(launch)) < 1 && Math.Abs(button.ActualWidth - launch.ActualWidth) < 1,
+                    "Audio Limits actions are not aligned with Faster Launch.");
+            if (sliders != mixer)
+                Check(install.Content as string == "Repair Audio Limits" && Top(remove) - Top(install) - install.ActualHeight >= 7,
+                    "The two partial-install actions should be spaced apart.");
+            else Check(!window.AudioLimitsActionGap.IsVisible, "A single action retained a blank gap.");
+        }
+        Console.WriteLine("PASS: Audio Limits actions aligned in all four installation states");
     }
 
     private static async Task RunAsync(string root, string? screenshotDirectory, bool deploymentOnly = false)
@@ -224,6 +265,7 @@ internal static class Program
         Check(Control<Button>(window, "AudioLimitsInstall") is { Visibility: Visibility.Visible, Content: "Install Audio Limits" } &&
               Control<Button>(window, "AudioLimitsRemove").Visibility == Visibility.Collapsed,
             "The Tweaks tab should offer Audio Limits separately and hide removal on a fresh install.");
+        CheckAudioLimitsLayout(window);
         Console.WriteLine($"PASS: the Tweaks tab lists {tweakRows.Length} interface tweaks including Audio Limits, with separate install controls");
         Check(tweakRows.Single(row => row.BuffPickerVisibility == Visibility.Visible).Tweak.Id == "buffstack",
             "Choose buffs should appear only on Buff Icon Stacking.");
@@ -444,6 +486,36 @@ internal static class Program
         Console.WriteLine("PASS: Report a problem packs the summary, recent logs, mod list and mesh checks into one zip");
     }
 
+    // Optional integration fixture: read clean packages, write only to the disposable test root.
+    private static async Task CheckMotionBatchAsync(MainWindow window, string root, string stock)
+    {
+        var folder = Directory.CreateDirectory(Path.Combine(root, "EFGame", "ReleasePC", "Packages")).FullName;
+        foreach (var alias in new[] { "pc_wr_f_av_237a", "pc_wr_f_av_237b", "pc_dl_av_237a", "pc_dl_av_237b" })
+        {
+            var path = Arkive.Core.Physics.OutfitMotionResolver.PackagePath(stock, alias);
+            File.Copy(path, Path.Combine(folder, Path.GetFileName(path)));
+        }
+        const BindingFlags flags = BindingFlags.Instance | BindingFlags.NonPublic;
+        typeof(MainWindow).GetField("_libraryRootPath", flags)!.SetValue(window, folder);
+        var library = (ArkiveModLibrary)typeof(MainWindow).GetField("_arkiveModLibrary", flags)!.GetValue(window)!;
+        await library.SetGamePackagesDirectoryAsync(folder);
+        BodyProportionPieceRequest Part(string alias, string slot) =>
+            new(Arkive.Core.Physics.OutfitMotionResolver.PackagePath(folder, alias), alias, $"{alias}_{slot}_sk", folder);
+        var request = new ProportionSaveRequest("Motion preset", BodyProfiles.All.Single(p => p.Id == "female-warrior"),
+            [Part("pc_wr_f_av_237b", "upper"), Part("pc_wr_f_av_237b", "lower"), Part("pc_wr_f_av_237a", "dress")],
+            new Dictionary<string, double>(), default)
+        {
+            Motion = new(125, 100) { Belly = 100, Thighs = 80 }, EveryOutfit = true
+        };
+        var coverage = new List<string>();
+        var saved = await Invoke<Task<ArkiveModLibraryEntry>>(window, "CreateProportionModAsync", request, new List<string>(), coverage);
+        var settings = BodyProportionModTags.Read(saved.Manifest.Tags, null);
+        Check(settings?.Motion == request.Motion && settings.EveryOutfit && settings.MotionOutfit != null &&
+              saved.Manifest.Assets.Count(a => a.Mesh != null) == 2 && saved.Manifest.Assets.Count(a => a.Physics != null) == 2 &&
+              coverage.Any(c => c.Contains("2/2")), "Body-wide preset lost settings, duplicated shared springs or wrote unchanged geometry.");
+        Console.WriteLine("PASS: body-wide motion preset combines two outfits with one controller pair");
+    }
+
     private static void CheckSimpleUpscalePresets(MainWindow window, string root)
     {
         var presets = Control<ComboBox>(window, "ProportionPresetComboBox");
@@ -635,10 +707,14 @@ internal static class Program
 
     internal static void Capture(Window window, string directory, string name)
     {
-        Directory.CreateDirectory(directory);
         window.UpdateLayout();
         // WPF renders only the client area. Avoid an empty strip for the native frame and title bar.
-        var visual = window.Content as FrameworkElement ?? window;
+        CaptureElement(window.Content as FrameworkElement ?? window, directory, name);
+    }
+
+    internal static void CaptureElement(FrameworkElement visual, string directory, string name)
+    {
+        Directory.CreateDirectory(directory);
         var bitmap = new RenderTargetBitmap((int)Math.Ceiling(visual.ActualWidth), (int)Math.Ceiling(visual.ActualHeight),
             96, 96, PixelFormats.Pbgra32);
         bitmap.Render(visual);

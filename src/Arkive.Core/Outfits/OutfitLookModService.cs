@@ -75,7 +75,9 @@ public sealed class OutfitLookResolution
 /// <summary>How a mod's change to one item look compares with the game's look now.</summary>
 public sealed record OutfitLookCheck(ArkiveModLibraryEntry Mod, string Entry, IReadOnlyList<OutfitLookEdit> Edits, OutfitLook? GameLook)
 {
-    public bool Exact => GameLook is { } look && Edits.All(edit => edit.Settings
+    public bool Exact => GameLook is { } look && Edits.All(edit => edit.Controller
+        ? look.Controller == "" && Meshes.SwimwearRig.ValidLink(edit, OutfitLooks.ObjectName(look.Mesh))
+        : edit.Settings
         ? look.Settings.Equals(edit.OriginalMaterial, StringComparison.Ordinal)
         : edit.Added
         ? edit.Slot >= look.Materials.Count && Edits.Where(item => item.Added).Min(item => item.Slot) == look.Materials.Count
@@ -120,6 +122,19 @@ public sealed class OutfitLookModService
         var resolution = OutfitLookResolution.Resolve(mods);
         var problems = new List<string>();
         var needUpdate = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        if (mods.Any(m => m.Enabled && m.Manifest.Assets.Any(a => Meshes.SwimwearRig.IsRoute(a.Mesh?.ImportRoute))))
+        {
+            var meshes = ArkiveModConflictResolver.Resolve(mods);
+            foreach (var mod in mods.Where(m => m.Enabled))
+            foreach (var asset in mod.Manifest.Assets.Where(a => Meshes.SwimwearRig.IsRoute(a.Mesh?.ImportRoute)))
+            {
+                var meshWins = meshes.OutcomeFor(mod.ModId, asset.AssetId) == ArkiveModAssetOutcome.Winning;
+                var linkWins = resolution.Looks.Any(l => !l.Tied && l.Winner.Mod.ModId == mod.ModId &&
+                    l.Winner.Edits.Any(e => Meshes.SwimwearRig.ValidLink(e, asset.Target.ObjectName)));
+                if (meshWins != linkWins)
+                    problems.Add($"{mod.Manifest.Name}: the {asset.Target.ObjectName} mesh and its motion link must win together. Check priorities.");
+            }
+        }
         foreach (var tie in resolution.Ties)
             problems.Add($"The item look {Path.GetFileNameWithoutExtension(tie.Entry.Split('/')[^1])} is changed by " +
                          $"{string.Join(" and ", new[] { tie.Winner }.Concat(tie.Others).Where(item => item.Mod.Priority == tie.Winner.Mod.Priority).Select(item => item.Mod.Manifest.Name).Distinct())} " +
@@ -175,6 +190,8 @@ public sealed class OutfitLookModService
                 edits.AddRange(check.Edits);
                 continue;
             }
+            if (check.Edits.Any(edit => edit.Controller))
+                throw new InvalidDataException($"{check.Name}: the motion binding changed. Recheck the donor and target before rebuilding.");
             if (check.GameLook is not { } game)
             {
                 messages.Add(check.Message + " Its changes were removed from the mod.");
@@ -184,7 +201,7 @@ public sealed class OutfitLookModService
             var count = game.Materials.Count;
             var kept = check.Edits.Where(edit => edit.Settings && game.Settings.Length > 0)
                 .Select(edit => edit with { OriginalMaterial = game.Settings })
-                .Concat(check.Edits.Where(edit => !edit.Added && !edit.Settings && edit.Slot < count)
+                .Concat(check.Edits.Where(edit => !edit.Added && edit.Slot >= 0 && edit.Slot < count)
                     .Select(edit => edit with { OriginalMaterial = game.Materials[edit.Slot], OriginalDyeMaterial = game.DyeMaterials[edit.Slot] }))
                 .Concat(check.Edits.Where(edit => edit.Added).Select((edit, index) => edit with { Slot = count + index }))
                 .ToArray();

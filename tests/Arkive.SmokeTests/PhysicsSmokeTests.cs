@@ -9,6 +9,7 @@ internal static class PhysicsSmokeTests
 {
     public static IReadOnlyList<SmokeTestCase> Cases { get; } =
     [
+        new("physics: native outfit response is bounded and versioned separately from collision fitting", TestMotion),
         new("fits a body capsule to a reshaped body: grown all round, or moved toward a one-sided change", TestFit),
         new("writes a fitted capsule's radius and centre as same-size value patches", TestPatches),
         new("finds the physics asset each class's outfit pieces are worn with", TestTargets),
@@ -111,6 +112,143 @@ internal static class PhysicsSmokeTests
                BodyPhysicsTargets.ForPiece("pc_sp_m_av_010_upper_sk")?.ObjectName == "pc_sp_m_00_physics",
             "a class's outfit pieces were matched to another class's physics");
         Assert(BodyPhysicsTargets.ForPiece("mn_cuas_01_sk") is null, "an NPC was given a player physics asset");
+    }
+
+    private static void TestMotion()
+    {
+        var response = new OutfitMotion(1.5f);
+        var tuned = response with { Stiffness = 1.25f, Damping = .75f };
+        Assert(tuned.Valid && tuned.Scale("springstiffness", 60) == 50 && tuned.Scale("springdamping", 4) == 3 &&
+               tuned.Scale("maxdisplacement", 4) == 6 && !(tuned with { Damping = float.NaN }).Valid &&
+               !(tuned with { Stiffness = 0 }).Valid, "invalid spring tuning or travel coupling");
+        Assert(response.Valid && response.Scale("springstiffness", 60) == 40 &&
+            response.Scale("maxdisplacement", 4) == 6, "incorrect spring settings");
+        foreach (var invalid in new[] { float.NaN, float.PositiveInfinity, .49f, 1f, 2.01f })
+            Assert(!new OutfitMotion(invalid).Valid, "accepted unsupported response");
+        try
+        {
+            response.Scale("gravityscale", 1);
+            throw new Exception("Allowed an unrelated property.");
+        }
+        catch (InvalidDataException) { }
+        var fit = new BodyPhysicsFit([]) { Motion = response };
+        Assert(!fit.IsEmpty, "discarded motion-only recipe");
+        var target = new ArkiveModAssetTarget("pc_test", "example.upk", OutfitMotion.GroupClass,
+            "control", 1, new string('0', 64), new string('1', 64));
+        var asset = new ArkiveModFileAsset(new string('1', 32), UnifiedPackageAssetKind.PhysicsAsset, "Motion", target, [])
+            { Physics = new ArkiveModPhysicsData(fit, []) };
+        var manifest = ArkiveModAuthoringService.CreateManifest(new string('f', 32), new ArkiveModMetadata("test", "1"),
+            DateTimeOffset.UnixEpoch, DateTimeOffset.UnixEpoch) with { Assets = [asset] };
+        Assert(ArkiveModFileFormat.VersionFor(manifest) == 7, "motion must not be silently read by old clients");
+        var advanced = manifest with { Assets = [asset with {
+            Target = target with { ObjectName = OutfitMotionResolver.Hips },
+            Physics = new ArkiveModPhysicsData(fit with { Motion = tuned }, []) }] };
+        Assert(ArkiveModFileFormat.VersionFor(advanced) == 8, "advanced tuning needs a distinct format");
+        var extra = asset with { Physics = new ArkiveModPhysicsData(fit with
+            { Motion = response with { ExtraSprings = true } }, []) };
+        var trial = manifest with { Assets = [extra] };
+        Assert(ArkiveModFileFormat.VersionFor(trial) == 9, "helper rigs need a distinct format");
+        Assert(ArkiveModFileService.ComputeContentSha256(asset) != ArkiveModFileService.ComputeContentSha256(extra),
+            "helper controllers must not reuse a cached hip-only build");
+        var helpers = OutfitMotionTransfer.HelperPreview().Springs;
+        var strong = extra with { Physics = new ArkiveModPhysicsData(fit with
+            { Motion = response with { ExtraSprings = true, StrongHelpers = true } }, []) };
+        Assert(ArkiveModFileFormat.VersionFor(trial with { Assets = [strong] }) == 10 &&
+            ArkiveModFileService.ComputeContentSha256(strong) != ArkiveModFileService.ComputeContentSha256(extra),
+            "the stronger recipe must not reuse the previous helper build");
+        Assert(!(response with { StrongHelpers = true }).Valid, "strong helpers require extra springs");
+        var boosted = OutfitMotionTransfer.HelperPreview(true).Springs;
+        var probes = extra with { Physics = new ArkiveModPhysicsData(fit with
+            { Motion = response with { ExtraSprings = true, ProbeMode = MotionProbeMode.Active } }, []) };
+        var frozen = probes with { Physics = new ArkiveModPhysicsData(fit with
+            { Motion = response with { ExtraSprings = true, ProbeMode = MotionProbeMode.Disabled } }, []) };
+        Assert(ArkiveModFileFormat.VersionFor(trial with { Assets = [probes] }) == 11 &&
+            ArkiveModFileFormat.VersionFor(trial with { Assets = [frozen] }) == 11 &&
+            new[] { extra, strong, probes, frozen }.Select(ArkiveModFileService.ComputeContentSha256).Distinct().Count() == 4 &&
+            OutfitMotionTransfer.HelperPreview(probes: true).Springs.All(s => s.TravelCm == 10) &&
+            !(response with { ProbeMode = MotionProbeMode.Active }).Valid,
+            "marker controls must remain independently selectable and cacheable");
+        var controlled = extra with { Physics = new ArkiveModPhysicsData(fit with
+            { Motion = response with { ExtraSprings = true, ProbeMode = MotionProbeMode.Controlled } }, []) };
+        var rig = OutfitMotionTransfer.ControlledPreview();
+        Assert(ArkiveModFileFormat.VersionFor(trial with { Assets = [controlled] }) == 12 &&
+            ArkiveModFileService.ComputeContentSha256(controlled) != ArkiveModFileService.ComputeContentSha256(probes) &&
+            rig.Drivers is [{ Bone: "b_skirt_l_04", Axis: 0 }, { Bone: "bip001-spine_901", Axis: 2 }] &&
+            rig.Springs.Count == 5 && rig.Springs.All(s => s.Bone != "bip001-spine_904") &&
+            rig.Springs.Single(s => s.Bone == "bip001-spine_902").Stiffness >
+                rig.Springs.Single(s => s.Bone == "bip001-spine_903").Stiffness,
+            "controlled probes need distinct bindings, a passive reference and a separate cache key");
+        var anatomical = extra with { Physics = new ArkiveModPhysicsData(fit with
+            { Motion = response with { ExtraSprings = true, AnatomicalHelpers = true } }, []) };
+        var wearable = OutfitMotionTransfer.HelperPreview(anatomical: true);
+        var verified = wearable with { SupportsAnatomical = true };
+        var bellyOnly = new BodyMotionSettings { Belly = 100 };
+        var thighOnly = new BodyMotionSettings { Thighs = 200 };
+        ArkiveModFileAsset Independent(BodyMotionSettings settings) => extra with
+        {
+            Physics = new ArkiveModPhysicsData(fit with { Motion = verified.Recipe(settings) }, [])
+        };
+        Assert(verified.Changed(bellyOnly) && !wearable.Changed(bellyOnly) &&
+            verified.Recipe(bellyOnly) is { Valid: true, Response: 1, Independent: { Belly: 100, Thighs: 0 } } &&
+            verified.Recipe(thighOnly) is { Valid: true, Response: 1, Independent: { Belly: 0, Thighs: 200 } } &&
+            !verified.Recipe(new() { Thighs = 201 }).Valid && !verified.Recipe(new() { Belly = -1 }).Valid &&
+            !verified.Recipe(new()).ExtraSprings && !wearable.Recipe(thighOnly).ExtraSprings &&
+            ArkiveModFileFormat.VersionFor(trial with { Assets = [Independent(bellyOnly)] }) == 16 &&
+            new[] { Independent(bellyOnly), Independent(thighOnly), anatomical }
+                .Select(ArkiveModFileService.ComputeContentSha256).Distinct().Count() == 3,
+            "independent motion must respect verified meshes, bounds, format and per-channel cache keys");
+        var transplant = new ArkiveModFileAsset(new string('b', 32), UnifiedPackageAssetKind.SkeletalMesh,
+            "Swimwear", target with { ObjectName = "pc_wr_f_av_142a_upper_sk" }, [])
+            { Mesh = new ArkiveModMeshData("SwimwearBodyV1", null) };
+        var pair = trial with { Assets = [transplant, anatomical] };
+        var trousers = transplant with { Target = target with { ObjectName = "pc_wr_f_av_142a_lower_sk" } };
+        var donorOnly = transplant with { Mesh = new ArkiveModMeshData("SwimwearNaturewearV1", null) };
+        Assert(ArkiveModFileFormat.VersionFor(pair) == 15 &&
+            ArkiveModFileFormat.VersionFor(pair with { Assets = [donorOnly] }) == 14 &&
+            OutfitMotionTransfer.SavedHelpers(transplant, pair) is { Part: 1 } &&
+            OutfitMotionTransfer.SavedHelpers(trousers, pair) is { Part: 0 } &&
+            OutfitMotionTransfer.SavedHelpers(donorOnly, pair) is null &&
+            OutfitMotionTransfer.SavedHelpers(transplant, manifest) is null,
+            "Transplants must be versioned and apply the extra springs only to the lower mesh.");
+        Assert(ArkiveModFileFormat.VersionFor(trial with { Assets = [anatomical] }) == 13 &&
+            new[] { strong, controlled, anatomical }.Select(ArkiveModFileService.ComputeContentSha256).Distinct().Count() == 3 &&
+            !(response with { AnatomicalHelpers = true }).Valid &&
+            !(response with { ExtraSprings = true, AnatomicalHelpers = true, ProbeMode = MotionProbeMode.Active }).Valid &&
+            !(response with { ExtraSprings = true, AnatomicalHelpers = true, StrongHelpers = true }).Valid &&
+            wearable.Drivers.Count == 0 && wearable.Springs.Count == 6 &&
+            wearable.Springs.Select(s => s.Bone).Distinct().Count() == 6 &&
+            wearable.Springs.Chunk(2).All(pair => pair[0] with { Bone = pair[1].Bone } == pair[1]) &&
+            rig.Drivers.All(d => d.PeriodSeconds == .65f),
+            "marker-free paired helpers must be distinct from the controlled and strong recipes");
+        Assert(helpers.Select(s => s.TravelCm).SequenceEqual(new[] { 3f, 2f, 2f }) &&
+               boosted.Select(s => s.TravelCm).SequenceEqual(new[] { 4.2f, 4f, 4f }) &&
+               boosted.Select((s, i) => s with { TravelCm = helpers[i].TravelCm }).SequenceEqual(helpers),
+            "helper profiles must preserve the same bindings and stiffness");
+        Assert(helpers.Count == 3 && helpers.Select(s => s.Bone).Distinct().Count() == 3 &&
+               helpers.All(s => s.TranslateX && s.TranslateY && s.TranslateZ &&
+                   !s.RotateX && !s.RotateY && !s.RotateZ && s.TravelCm is > 0 and <= 3),
+            "expected three independent translation-only springs");
+        foreach (int version in new[] { 8, 9 })
+        {
+            try
+            {
+                ArkiveModFileService.ValidateManifest(trial with { FormatVersion = version });
+                throw new Exception("Allowed helper springs on an unsupported controller group.");
+            }
+            catch (ArkiveModRefusalException ex) when (ex.Code == "ARK053") { }
+        }
+        try
+        {
+            ArkiveModFileService.ValidateManifest(advanced with { FormatVersion = 7 });
+            throw new Exception("Allowed tuned springs in an old response-only mod.");
+        }
+        catch (ArkiveModRefusalException ex) when (ex.Code == "ARK052") { }
+        try
+        {
+            ArkiveModFileService.ValidateManifest(manifest with { FormatVersion = 4 });
+            throw new Exception("Allowed motion in a legacy physics mod.");
+        }
+        catch (ArkiveModRefusalException ex) when (ex.Code == "ARK051") { }
     }
 
     private static void TestSettingsAndFormat()

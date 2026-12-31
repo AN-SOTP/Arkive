@@ -1,5 +1,4 @@
 using System.Collections.Concurrent;
-using System.Security.Cryptography;
 using System.Text.Json;
 using Arkive.Core.Interface;
 using Arkive.Core.Materials;
@@ -111,6 +110,12 @@ public sealed class ArkiveModEditSnapshot
 
     /// <summary>A snapshot of edits made from the working-file index, some of them read again from their records.</summary>
     internal static ArkiveModEditSnapshot FromIndexedEdits(IReadOnlyList<ArkiveModLocalEdit> edits) => new(edits, fromIndex: true);
+
+    // For interface-only maintenance. Read actual records, but never publish this
+    // subset to FullReadCompleted (which replaces the entire working-file index).
+    internal static async Task<ArkiveModEditSnapshot> LoadMoviesAsync(
+        InterfaceMovieEditWorkspaceStore movies, CancellationToken cancellationToken) =>
+        new((await movies.LoadAsync(cancellationToken).ConfigureAwait(false)).Select(From).ToArray());
 
     /// <summary>This snapshot with the given edits, as just saved, in place of the ones read from the same files.</summary>
     internal ArkiveModEditSnapshot Replace(IReadOnlyCollection<ArkiveModLocalEdit> saved)
@@ -417,9 +422,9 @@ public sealed class ArkiveModEditSnapshot
         long bytesRead;
         await using (var stream = new FileStream(
             full, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete,
-            1024 * 1024, FileOptions.Asynchronous | FileOptions.SequentialScan))
+            1, FileOptions.Asynchronous | FileOptions.SequentialScan))
         {
-            hash = Convert.ToHexString(await SHA256.HashDataAsync(stream, cancellationToken).ConfigureAwait(false));
+            hash = await ArkiveModFileService.HashStreamAsync(stream, cancellationToken).ConfigureAwait(false);
             bytesRead = stream.Position;
         }
         // Keep the long read shareable. Windows can return the old stamp while a writer is still

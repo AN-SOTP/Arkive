@@ -159,28 +159,17 @@ public sealed partial class PackageIndexStore
     private void InvalidateSearchRouting()
     {
         _searchRouting = null;
-        _packageFilesByAlias = null;
+        InvalidatePackageDirectory();
     }
 
-    private IReadOnlyDictionary<string, string>? _packageFilesByAlias;
-
-    /// <summary>
-    /// Each package's file by its alias (fx_bs_03 -> YGI3....upk), from the search routing document, which is built with
-    /// the game metadata when <paramref name="metadata"/> is given and otherwise read as last built. Null when there is none.
-    /// </summary>
+    /// <summary>Live package paths, independent of the optional game-name search index.</summary>
     public async Task<IReadOnlyDictionary<string, string>?> PackageFilesByAliasAsync(
         string rootPath,
         GameAssetMetadataIndex? metadata,
         CancellationToken cancellationToken = default)
     {
-        if (_packageFilesByAlias is not null) return _packageFilesByAlias;
-        if (metadata is not null) await PrepareSearchRoutingAsync(rootPath, metadata, null, cancellationToken).ConfigureAwait(false);
-        if (await TryLoadSearchRoutingAsync(cancellationToken).ConfigureAwait(false) is not { } document) return null;
-        var files = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-        foreach (var package in document.Packages.Where(package => !package.HasError))
-            files.TryAdd(package.PackageAlias, Path.Combine(Path.GetFullPath(rootPath),
-                Path.HasExtension(package.PhysicalPackageName) ? package.PhysicalPackageName : package.PhysicalPackageName + ".upk"));
-        return _packageFilesByAlias = files;
+        var directory = await PackageDirectoryAsync(rootPath, cancellationToken).ConfigureAwait(false);
+        return directory.Files.Count == 0 ? null : directory.Files;
     }
 
     private async Task<SearchRoutingPreparation> PrepareSearchRoutingAsync(
@@ -249,13 +238,10 @@ public sealed partial class PackageIndexStore
     {
         ArgumentNullException.ThrowIfNull(packageNames);
         ArgumentNullException.ThrowIfNull(metadata);
-        var routing = await PrepareSearchRoutingAsync(
-            rootPath,
-            metadata,
-            progress,
-            cancellationToken).ConfigureAwait(false);
-        var files = routing.Index.ResolvePackages(packageNames, _cacheDirectory);
-        var documents = new List<PackageIndexDocument>(files.Count);
+        var directory = await PackageDirectoryAsync(rootPath, cancellationToken).ConfigureAwait(false);
+        var files = packageNames.SelectMany(name => directory.Caches[GameAssetMetadataIndex.NormalizePackageName(name)])
+            .Distinct(StringComparer.OrdinalIgnoreCase).Order(StringComparer.OrdinalIgnoreCase).ToArray();
+        var documents = new List<PackageIndexDocument>(files.Length);
         foreach (var file in files)
         {
             cancellationToken.ThrowIfCancellationRequested();
@@ -266,7 +252,7 @@ public sealed partial class PackageIndexStore
                     stream,
                     JsonOptions,
                     cancellationToken).ConfigureAwait(false);
-                if (document is not null && document.Error is null)
+                if (document is { Error: null } && IsUnder(document.SourcePath, directory.Root))
                 {
                     documents.Add(document);
                 }

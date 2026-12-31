@@ -145,6 +145,7 @@ public sealed record UnifiedPackageCompositionRequest(
     string DisplayName)
 {
     internal string? VerifiedOriginal { get; init; }
+    internal Func<string, CancellationToken, Task<string>>? ResolveDonor { get; init; }
     public IReadOnlyList<MaterialInstanceEditEntry> MaterialEdits { get; init; } = [];
 
     public IReadOnlyList<StaticMeshEditEntry> StaticMeshEdits { get; init; } = [];
@@ -428,7 +429,7 @@ public sealed class UnifiedPackageComposerService
             if (particle.Document.Patches.Count == 0)
                 throw new NotSupportedException($"{particle.Document.DisplayName} has no colour change to write.");
         foreach (var physics in request.PhysicsEdits)
-            if (physics.Document.Patches.Count == 0)
+            if (physics.Document.Patches.Count == 0 && physics.Document.Fit.Motion is not { Independent: not null, Valid: true })
                 throw new NotSupportedException($"{physics.Document.DisplayName} has no body shape change to write.");
         if (string.IsNullOrWhiteSpace(request.DisplayName))
             throw new NotSupportedException("The package mod display name is empty.");
@@ -623,7 +624,7 @@ public sealed class UnifiedPackageComposerService
         var materialAssets = new List<GuidedMaterialPackageAssetRevision>(materialInputs.Count);
         var particleAssets = new List<GuidedParticlePackageAssetRevision>(request.ParticleEdits.Count);
         var physicsAssets = new List<GuidedParticlePackageAssetRevision>(request.PhysicsEdits.Count);
-        if (materialInputs.Count > 0 || request.ParticleEdits.Count > 0 || request.PhysicsEdits.Count > 0)
+        if (materialInputs.Count > 0 || request.ParticleEdits.Count > 0 || request.PhysicsEdits.Any(e => e.Document.Patches.Count > 0))
         {
             var valuesRoot = Path.Combine(root, "v01-values");
             Directory.CreateDirectory(valuesRoot);
@@ -704,8 +705,10 @@ public sealed class UnifiedPackageComposerService
                 }
                 foreach (var physics in request.PhysicsEdits.OrderBy(edit => edit.Document.AssetExportIndex))
                 {
+                    if (physics.Document.Patches.Count == 0) continue; // pure helper addition is staged below
                     cancellationToken.ThrowIfCancellationRequested();
-                    Report(physics.Document.AssetObjectName, "Physics", "Writing the body's new collision shapes into the package...");
+                    Report(physics.Document.AssetObjectName, "Physics", physics.Document.Fit.Motion != null
+                        ? "Writing the outfit's spring response..." : "Writing the body's new collision shapes into the package...");
                     physicsExports.Add((physics, WritePatches(physics.Document.Patches)));
                 }
             }
@@ -792,7 +795,9 @@ public sealed class UnifiedPackageComposerService
                 pictureGroups.Add((asset.ExportIndex, asset.ObjectName, checked((int)group.ValueRelativeOffset), group.ValuePreview, larger));
             }
         }
-        var groupNames = pictureGroups.Select(item => item.To).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+        var donorNames = meshInputs.Where(i => i.Edit.Manifest.SwimwearMotion)
+            .SelectMany(i => SwimwearRig.Names(i.Source.ObjectName));
+        var groupNames = pictureGroups.Select(item => item.To).Concat(donorNames).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
 
         // The imports go in before the meshes are compiled against the package. Every original name, import and export
         // keeps its index and bytes, so the stages before and after still find what they were proven against.
@@ -955,9 +960,19 @@ public sealed class UnifiedPackageComposerService
             {
                 Report(edit.Manifest.ObjectName, "Topology compilation",
                     "Compiling variable-size native LODs and decoding them back semantically...");
+                string? donor = null;
+                if (edit.Manifest.SwimwearMotion)
+                {
+                    var file = Physics.OutfitMotionResolver.PackagePath(Path.GetDirectoryName(targetPath)!, SwimwearRig.Donor);
+                    donor = request.ResolveDonor == null ? file : await request.ResolveDonor(file, cancellationToken).ConfigureAwait(false);
+                }
                 var compilation = await _meshTopologyCompiler.CompileAsync(
                     new SkeletalMeshTopologyCompilationRequest(
-                        rebased.Entry, Path.Combine(meshRoot, "04-topology-compilation")),
+                        rebased.Entry, Path.Combine(meshRoot, "04-topology-compilation"))
+                        { OutfitHelpers = edit.Manifest.OutfitHelpers, StrongOutfitHelpers = edit.Manifest.StrongOutfitHelpers,
+                            AnatomicalHelpers = edit.Manifest.AnatomicalHelpers,
+                            SwimwearDonor = donor, SwimwearCustom = edit.Manifest.SwimwearCustom,
+                            MotionProbes = edit.Manifest.MotionProbes, ControlledProbes = edit.Manifest.ControlledProbes },
                     cancellationToken).ConfigureAwait(false);
                 if (!compilation.Manifest.PackageIntegrationEnabled ||
                     !compilation.Manifest.DecodeBackPassed ||
@@ -1235,6 +1250,44 @@ public sealed class UnifiedPackageComposerService
                 staged.Manifest.AppendedSerialOffset, staged.Manifest.AppendedSerialSize));
         }
 
+        var helperEdit = request.PhysicsEdits.SingleOrDefault(e => e.Document.Fit.Motion?.ExtraSprings == true);
+        string? helperHash = null;
+        if (helperEdit != null)
+        {
+            // The shared controller package also holds the Assassin outfit. A stock
+            // reshape changes vertex data in place; it does not move any exports or
+            // grow tables. The spring writer verifies every incoming export again.
+            var inPlaceOnly = helperEdit.Document.Fit.Motion?.Independent != null &&
+                meshAssets.All(m => !m.VariableSizeReplacement);
+            if (sourceHash != OutfitHelperRig.ControllerPackage ||
+                helperEdit.Document.AssetObjectName != Physics.OutfitMotionResolver.Hips ||
+                importStage != null || meshAssets.Count != 0 && !inPlaceOnly ||
+                staticMeshAssets.Count + movieAssets.Count + motionAssets.Count > 0)
+                throw new InvalidDataException("Extra springs require the tested, unmodified Wavewear controller layout.");
+            var inputHash = await HashFileAsync(currentPackagePath, cancellationToken).ConfigureAwait(false);
+            var built = await _meshStaging.AddOutfitSpringsAsync(currentPackagePath, inputHash,
+                Path.Combine(root, "extra-springs"), helperEdit.Document.Fit.Motion!, cancellationToken).ConfigureAwait(false);
+            currentPackagePath = built.File;
+            helperHash = built.Hash;
+            if (helperEdit.Document.Patches.Count == 0)
+            {
+                // With neutral native hips the only changed original export is the enlarged group.
+                var doc = helperEdit.Document;
+                var catalogue = _catalogReader.Read(built.File);
+                var group = catalogue.Assets.Single(a => a.ExportIndex == doc.AssetExportIndex &&
+                    a.ObjectName == Physics.OutfitMotionResolver.Hips);
+                var hash = await HashLogicalExportAsync(catalogue.Summary, group, cancellationToken).ConfigureAwait(false);
+                physicsAssets.Add(new GuidedParticlePackageAssetRevision(doc.EditId, doc.DisplayName,
+                    doc.AssetObjectName, doc.AssetExportIndex, helperEdit.DocumentPath, doc.ContentSha256, built.Receipt,
+                    [new(group.ExportIndex, group.ClassName, group.ObjectName, group.SerialOffset, group.SerialSize,
+                        doc.AssetExportSha256, hash, group.SerialSize)]));
+            }
+            importStage = built.Imports;
+            stages.Add(new UnifiedPackageCompositionStage(stages.Count + 1, UnifiedPackageAssetKind.PhysicsAsset,
+                helperEdit.Document.AssetObjectName, helperEdit.Document.AssetExportIndex, inputHash, built.Hash,
+                built.File, built.Receipt));
+        }
+
         Report("Package", "Final validation", "Verifying the final catalogue and clean-source identity...");
         var finalHash = await HashFileAsync(currentPackagePath, cancellationToken).ConfigureAwait(false);
         var finalInfo = new FileInfo(currentPackagePath);
@@ -1452,6 +1505,9 @@ public sealed class UnifiedPackageComposerService
                 VariableSizeDeploymentGatePassed = false,
                 AddedNames = importStage?.Manifest.AddedNames ?? 0,
                 AddedImports = importStage?.Manifest.AddedImports ?? 0,
+                VerifiedHelperPayloadHash = helperHash,
+                ControlledHelpers = helperEdit?.Document.Fit.Motion?.ProbeMode == Physics.MotionProbeMode.Controlled,
+                AnatomicalHelpers = helperEdit?.Document.Fit.Motion?.AnatomicalHelpers == true,
                 Animations = request.AnimationEdits.ToDictionary(e => e.Asset.Target.NativeExportIndex!.Value, e => e.Asset.Animation!),
                 ReferencedMaterials = meshMaterials,
             },

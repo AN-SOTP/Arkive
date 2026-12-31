@@ -247,7 +247,8 @@ public static class ArkiveModConflictResolver
                     : enabled.Where(item => item.Priority == top.Priority).ToArray();
                 // Matched physics come with Simple upscale mods, and several are often on at once (one per outfit):
                 // at the same priority the most recently saved one's physics win instead of blocking the package.
-                if (tied.Length > 1 && tied.All(item => item.Asset.Kind == UnifiedPackageAssetKind.PhysicsAsset))
+                if (tied.Length > 1 && tied.All(item => item.Asset.Kind == UnifiedPackageAssetKind.PhysicsAsset &&
+                                                       item.Asset.Physics?.Fit?.Motion is null))
                 {
                     top = tied.MaxBy(item => saved[item.ModId])!;
                     tied = [top];

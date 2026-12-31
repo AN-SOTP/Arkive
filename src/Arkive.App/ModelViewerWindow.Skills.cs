@@ -130,10 +130,14 @@ public partial class ModelViewerWindow
             if (playback.SceneJson is { } sceneJson && sceneJson != _skillScene)
             {
                 await _nativeEffects.PrepareModelAsync(_service, request, sceneJson, SceneCacheRoot, loading.Token, ParticleAssetRoot);
+                var springs = await SpringsAsync(request, sceneJson, null, loading.Token, playback.BodyObjects);
+                loading.Token.ThrowIfCancellationRequested();
                 if (_sceneLoaded.Task.IsCompleted) _sceneLoaded = new(TaskCreationOptions.RunContinuationsAsynchronously);
                 PageBrowser?.PostWebMessageAsJson(
                     $"{{\"type\":\"load\",\"theme\":\"{_theme}\",\"keepView\":true,\"skillScene\":true,\"hasEdits\":{(edits is { IsEmpty: false } ? "true" : "false")}," +
+                    $"\"creatorLighting\":{(_nativeEffects.HasCreatorLighting ? "true" : "false")}," +
                     $"\"remember\":{(RememberViewSettings ? "true" : "false")}," +
+                    $"\"bodySprings\":{JsonSerializer.Serialize(springs, SkillJson)}," +
                     $"\"baseUrl\":\"https://{SceneHost}/\",\"scene\":{sceneJson}}}");
                 await _sceneLoaded.Task.WaitAsync(TimeSpan.FromMinutes(5), loading.Token);
                 _skillScene = sceneJson;

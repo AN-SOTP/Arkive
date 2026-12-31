@@ -14,18 +14,26 @@ internal sealed class ArenaHeightField
     public short?[]? Samples { get; private set; }
     public CascadeCollision Walls { get; } = new();
 
-    public float PlatformHeight()
+    public float? PlatformHeight(int metresAhead = 0)
     {
+        var centreX = Radius + Math.Clamp(metresAhead, -56, 56) * 2;
         // The boss can occupy a hole. Sample the surrounding eight metres, excluding distant storeys.
         Span<short> samples = stackalloc short[33 * 33];
         int count = 0;
         for (int z = -16; z <= 16; z++)
         for (int x = -16; x <= 16; x++)
-            if (x * x + z * z <= 256 && _heights[(Radius + z) * Side + Radius + x] is short h && h is > -150 and < 150)
+            if (x * x + z * z <= 256 && _heights[(Radius + z) * Side + centreX + x] is short h && h is > -150 and < 150)
                 samples[count++] = h;
-        if (count < 32) return 0;
+        if (count < 32) return null;
         samples[..count].Sort();
-        return samples[count / 2] * .01f;
+        var median = samples[count / 2];
+        // A boss beside the platform can have no triangle at its own origin. Require
+        // at least eight square metres of nearby floor at a consistent height, so a
+        // post, a steep pile of debris or a distant storey cannot qualify on its own.
+        int flat = 0;
+        foreach (short h in samples[..count])
+            if (Math.Abs(h - median) <= 20 && ++flat == 32) return median * .01f;
+        return null;
     }
 
     // Local, half-metre grid. Keep the surface nearest the recorded spawn plane, not overhead scenery.

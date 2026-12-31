@@ -225,7 +225,7 @@ Use a trusted local folder, not the game's Packages directory. Avoid simultaneou
 
 <a name="gui-workflow" id="user-content-gui-workflow"></a>
 
-Press **Ctrl+K** to find a tool, mod or asset from any workspace. Use the picture button in the header to change the artwork and accent colour.
+Press **Ctrl+K** to find a tool, mod or asset from any workspace. Use the picture button in the header to change the artwork and accent colour, including **Serca** and **Belgardin**, or choose **Random on each launch**.
 
 | Workspace | Start here to… |
 | --- | --- |
@@ -257,6 +257,10 @@ The index is resumable and keeps itself up to date: each time the Asset Library 
 - **Animation** plays the character's own animations (idles, emotes, dances, walking and running), so clipping shows in motion. **Hair and cloth motion** adds spring motion to supported weighted bones during ordinary animation playback. Turn it off to inspect the original clip. Keyed bones keep their animation. The preview has no cloth collision solver. **Lighting**, **Game environment** and **Sky** light the model with the game's own environment maps and skies, with a sun you can aim and recolour and a few presets.
 - **Preview with edits** shows a mod's edited mesh, pictures and material values on the clean asset and refreshes when they are saved; **Your edits** (E) switches back to the original. The view also refreshes when a package it reads changes, for example after Apply.
 - For renderer controls, fallback modes and performance information, see [3D viewers and Direct3D 11](#user-content-3d-viewers-and-direct3d-11).
+
+Pause an animation, full action or skill and press **←** or **→** to step one frame at a time. If a dropdown or text field has focus, click the preview first.
+
+When both versions exist in a package, choose **View High mesh** or **View standard mesh** to switch between them. These are separate assets and can have different materials. For compatible outfits, toggle **Body motion** during an animation or choose **Test motion** to see a brief impulse. These preview controls do not change the mod.
 
 **Skills** (a tab of the Asset Viewer) plays a class's or an NPC's skills from the game's own action files: each stage's animation, equipment and supported effects with their timing, attachments and scale. Open a boss model such as Kazeros's `MN_CNCS_00_SK` to list the skills of every NPC that uses it. Tripods and alternative effect sets are listed separately, and skills play at 0.1× to 1× speed. NPC skills have no names in the game's text, so they are listed by the developers' (Korean) names.
 
@@ -323,11 +327,15 @@ This is an approximation: slider mapping, regional faces and hairstyles, cosmeti
 
 For a skirt stored on a separate top, include the matching lower piece in the selection. Preview and export use the lower surface to keep close-fitting fabric outside the body as thigh depth changes. The correction respects the loose-clothing switch; it cannot predict every pose or in-game cloth movement.
 
+- **Contour sliders** adjust belly and thigh fullness, upper and lower belly, waist sides, outer hip curve, lower buttocks and inner, outer and front thighs. **Belly fat** tapers up through the ribs and chest.
+- **Body motion** shows controls for the selected pieces. Adjust breast and hip response and stiffness separately, and use hip damping to reduce bounce. Double-click a label to reset it. Play an animation or choose **Test motion** for an approximate preview. Changing shared spring settings can affect other outfits and classes that use them.
+- **Belly motion** and **Thigh motion** add joints to verified pieces only. Try Female Warrior `237a` with **Open the whole outfit** checked. Set each to 0% for off, 100% for the reference motion or up to 200% for a stronger response. Other outfits may support only some controls or none at all.
+- **Custom mesh…** works on one selected piece. Pick a matching saved mod or an Arkive replacement GLB with a single LOD, shared vertex buffer and matching skeleton. Choose **Reshape · keep weights** to preserve its skinning, or **Restore motion…** to transfer missing breast or hip weights where supported. Save as a separate mesh mod, keep the original textures enabled and give the new mod higher priority.
 - Each area is found from the bones that move it, so tight clothing and the body under it change together and an outfit's pieces keep meeting at their seams. Every class of a base body shares its tuning.
 - **Loose clothing follows the body** and **Hair follows the body** (on by default) move skirts, capes, sashes and hair with the body so it does not grow through them.
 - Thickness, shape and placement change; height and limb length do not, because the skeleton and animations set them. Saving runs the usual skeleton and animation checks.
 - **Match physics** (in the editor beside **Save as mod**, and beside the preset buttons) also fits the body's collision shapes, the chest, pelvis, thigh and spine capsules that hair, skirts and capes swing against, to the new shape and saves them in the mod. The game keeps one set per class (every Slayer and Female Warrior class shares one), so a mod with Match physics changes the physics for all of that class's outfits; when several such mods are on, the one with the higher priority wins, and at the same priority the most recently saved one.
-- **Presets** keep a body's sliders. **Apply preset to selected outfits** reshapes several outfits into one mod without opening the editor, and **Apply preset to every outfit of its body** does every outfit of that body (about 290 outfits for Female Warrior, around half an hour, about 9 MB per piece). Arkive says how long and how much space it needs first, can work on several pieces at once on PCs with four or more threads, and **Stop** keeps the pieces done so far.
+- **Presets** keep both shape and motion settings. **Apply preset to selected outfits** or **Apply preset to every outfit of its body** saves one mod and reports motion coverage by outfit. If none of the selected pieces support a requested motion control, turn it off or choose compatible pieces. When reshaping a batch, review the time and space estimate first. **Stop** keeps finished pieces in a draft.
 - To change a saved upscale mod, right-click it in **Mods** and choose **Edit Simple Upscale** (or open it in **Edit Mods** and choose **Edit in proportion editor**). The editor's button then reads **Update mod** and saves into that mod; if it is on, choose **Apply changes** to put the new shape in the game. A body-wide mod (or one with more than 20 pieces) opens in one outfit as a preview, Nightwear when it has it; saving reshapes every outfit of its body again (or all of the mod's pieces), with progress and **Stop** in **Simple Upscale**.
 - A mod changes the outfit for every character you see wearing it. Very large values can still make pieces overlap.
 
@@ -582,18 +590,19 @@ Arkive follows play, pause, stop, resume and mute actions when they identify a s
 
 <a name="kazeros-and-the-death-maps"></a>
 
-The local level minimaps name zones 37541–37546 `LV_KUR_DEATH_ED_01_PS` through `06_PS`. The order in `ZoneBase`, checkpoints in `ZoneEpicGate`, boss names in `ZoneEpicGateCheckPointRewardDisplay` and English `GameMsg` text give the following grouping.
+The local level minimaps name zones 37541–37546 `LV_KUR_DEATH_ED_01_PS` through `06_PS`. Arkive uses `ZoneBase` for map order, `ZoneEpicGate` for checkpoints and the English text in `ZoneEpicGateCheckPointRewardDisplay` and `GameMsg` for boss names. The music list follows the encounter phases, so one map can span two subgates.
 
-| Event prefix | Album and gate | Boss or area |
+| Event prefix and cues | Album and gate | Boss or area |
 | --- | --- | --- |
 | `death_01` | Act 4 · Fortress of Destruction, Gate 1 | Covetous Master Echidna |
 | `death_02` | Act 4, Gate 2 | Armoche, Sentinel of the Abyss |
 | `death_03` | Denouement · Final Day, Gate 1 | Abyss Lord Kazeros |
 | `death_04` | Denouement, Gate 2-1 | Archdemon Kazeros |
-| `death_05` | Gate 2-2, Hard+ | Land of Death and Order |
+| `death_05` cues 01–05 | Gate 2-2, Hard+ | Land of Death and Order |
+| `death_05` cues 06–07 | Gate 2-3, Hard+ | Land of Death and Order |
 | `death_06` | Gate 2-3, Hard+ | Collapsed Diaspero |
 
-Cue numbers restart on each map. Solo and Normal end at **Raging Sandstorm Within Illusions** (`04_m11`, trigger 203 in zone 37544). Hard and above take **Beyond the Storm** (`04_m12`, trigger 204) to zone 37545 and then zone 37546. Only this route includes **Diaspero Collapses** (replay 3755113, `06_m01_scene_fallingcastle`). The later field music and the conditional **Kazeros · Light** mechanic remain individually selectable. Existing personal queues retain their saved choices.
+Cue numbers restart on each map. Solo and Normal end at **Raging Sandstorm Within Illusions** (`04_m11`, trigger 203 in zone 37544). Hard and above take **Beyond the Storm** (`04_m12`, trigger 204) to zone 37545. Gate 2-3 begins there with **The Final Hour** and **Protector of Order Kazeros**, then continues into zone 37546 with **Diaspero Collapses** (replay 3755113, `06_m01_scene_fallingcastle`). The conditional **Kazeros · Time Reversal · Mechanic** in Gate 2-2 and the later field music remain individually selectable. Existing personal queues retain their saved choices.
 
 </details>
 
@@ -688,9 +697,9 @@ Open **Explore → Sounds** (**Customise → Sounds** in 0.9.0) to play the game
 
 **Audio Limits** raises the maximum for system voice, UI, music, dialogue, ambient sounds, effects and jukebox to 140%. It leaves current volume levels, master volume, microphone and voice chat alone. It has its own controls here, separate from **Install All Tweaks**, **Remove All Tweaks** and the Mods list.
 
-1. Close Lost Ark. Switch back to English and disable and apply any Game Data mods before installing. Arkive checks the settings archive and mixer against the supported Western build (27436153) and refuses unrecognised files.
+1. Close Lost Ark. Switch back to English and disable and apply any Game Data mods before installing. Arkive checks the settings archive and mixer against supported Western builds (including 27436153 and 27780391) and refuses unrecognised files.
 2. Choose **Install Audio Limits**. Arkive backs up and verifies both changes. You can then reapply your language and compatible table mods. Mods editing the same slider limits are blocked.
-3. Use **Repair Audio Limits** if only one change is installed, or **Remove Audio Limits** to restore both. Keep the original backups in Arkive’s data folder. Arkive recognises the previous test installation without importing a mod.
+3. If an update resets only the sliders or the mixer, the status tells you which part is still at 140%. Choose **Repair Audio Limits** to restore the missing change or **Remove Audio Limits** to undo the remaining one. Keep the original backups in Arkive’s data folder.
 
 In game, press Esc and choose **Arkive Tweaks** at the bottom of the menu: tick a tweak to turn it on, untick it to turn it off, and change its options there. Keep Arkive running while you play so those choices are kept for next time.
 
@@ -720,9 +729,13 @@ Arkive uses **D3D11** by default when available in the Asset Viewer, Character S
 2. Open **Lighting** to compare the same model under different lights. The **Studio** preset is useful for judging edits without the map’s lighting. For a raid location, use **Explore → Boss attacks → 3D view → Arena** where available.
 3. Hover over **D3D11** to see the active backend. **Hardware** uses your GPU; **WARP** is a software fallback and can be slower. Toggle **D3D11** off to compare with WebGL.
 
+For supported player meshes, **Lighting → Creator** uses the class’s character creation lights in Direct3D 11. WebGL and previous shading use Studio instead.
+
+Click **ⓘ** next to **D3D11** for a snapshot of the renderer and its last frame. If the renderer reports a problem, the button changes to **⚠ Renderer**. Choose **Copy diagnostics** to include the fallback reason and available timings in a report.
+
 **Native scene** means Direct3D draws the model and effects. **Hybrid** uses WebGL colour and depth for the scene and Direct3D for supported effects. Unsupported materials can use a colour recipe or stored textures. A matching game shader does not guarantee that lighting, reflections or glow will match the game.
 
-For supported game cubemaps, Direct3D reads six reflection levels from the package and uses the stored spherical harmonics for diffuse light. The model and map viewers share the same sampling code. Older probes can still use the filtered PNG path. The reflection maps are static, so nearby characters and effects do not appear in them.
+For supported game cubemaps, Direct3D reads six reflection levels from the package and uses the stored spherical harmonics for diffuse light. The model and map viewers share the same sampling code. Older probes can still use the filtered PNG path. The reflection maps are static. Supported arenas can also use screen-space reflections, which depend on what the camera sees.
 
 The first preview can take longer while Arkive indexes shaders and uploads textures. Switching attacks on the same model reuses its native shaders and textures. Seeking through long effects can be slower than playback because the simulation has to rebuild particle history.
 
@@ -747,6 +760,8 @@ To export the catalogue as a tab-separated file, run `arkive boss-attacks "<Pack
 
 The 3D preview follows the model’s animation sets, equipment switches and timed part visibility where the action data provides them. Scrub across a switch to see the change.
 
+Pause and use **←** or **→** to step through the selected path. The 3D view uses the animation’s frame rate and stage speed when available. The 2D map and sections without a clip step in 1/60-second increments. **Copy attack details** beside the timeline copies the boss, skill ID, variant, branches, timestamp, difficulty filter and warning settings. In 3D it also includes the arena and renderer diagnostics.
+
 **Audio** lists timed events for the selected 3D path, with the actor, animation and time within each stage. Click a timestamp to jump to the cue. Turn on **Sync audio with attack** and wait for the ready count before playing. **New take** rolls a fresh preview. Scrubbing keeps the selected sounds and looping prepares another take.
 
 **Auto** follows supported Wwise step playlists, weights, shuffle, repeat avoidance, switch defaults, simultaneous layers, play probability, delay, fades and targeted stops. The preview applies inherited gain and pitch with their random ranges. Use the switch selector to try a different bank case. Volume curves, live game state and the game’s precise random choices remain unknown. Single clips can still play without a complete rule tree. Continuous playlists and parameter-driven blends with several clips remain manual.
@@ -758,6 +773,10 @@ Click **Audition** to preview a source. **Override with this clip** replaces tha
 **Inspect VFX → Screen effects** enables supported blur, noise and distortion materials for this session. They can flash and are off by default. The inspector distinguishes effects with the same short name and flags missing emitter sources. **Unavailable** lists the effect path and attack step when Arkive cannot load a system, including effects on spawned actors. Hover a loaded effect path for the action file, skill and steps that use it.
 
 The initial 3D view stays close to the boss even if the first attack covers the arena. Changing attacks on the same boss keeps your camera angle and zoom. Select **Fit attack** to frame the new attack, including known summon locations. In **Arena**, warnings and supported ground effects follow the visible floor instead of competing with the platform surface. With Arena off, the preview keeps the flat studio grid.
+
+With an arena loaded, **Raid view** centres the camera on the fight using the arena’s viewing distance and field of view where available. **Fit attack** returns to the wider attack framing.
+
+For a small number of effects missing from the Western game files, **Inspect VFX** shows an approximation count. Uncheck **Show substitute effects** to hide the stand-ins. They only appear in previews and are never used for exports or edits.
 
 Abyss Lord Kazeros has two platforms across three phases. In **Arena**, choose **Phase 1 · Gold** for the opening, **Phase 2 · Abyss** for the second platform or **Phase 3 · Red** for the return to the first platform under red light. The preview starts at Gold when all three placements are available. Choose phases manually because the action file does not specify when the encounter changes platforms.
 

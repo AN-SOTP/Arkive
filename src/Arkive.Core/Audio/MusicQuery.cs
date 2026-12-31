@@ -10,7 +10,7 @@ public sealed class MusicQuery
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
     private readonly AssetQuery _text;
     private readonly List<(int Gate, bool Exclude)> _gates = [];
-    private readonly int? _section;
+    private readonly int? _subgate;
     private readonly bool _legacy;
     public bool? HardRoute { get; }
 
@@ -28,19 +28,19 @@ public sealed class MusicQuery
         if (search.Contains("denouement", StringComparison.OrdinalIgnoreCase))
         {
             var difficulty = Regex.Match(search, @"(?<!\S)(solo|normal|hard\+?|hidden)(?!\S)", RegexOptions.IgnoreCase);
-            var section = Regex.Match(search, @"(?<!\S)(?:g|gate:?\s*)?2-([123])(?!\S)", RegexOptions.IgnoreCase);
-            if (section.Success)
+            var subgate = Regex.Match(search, @"(?<!\S)(?:g|gate:?\s*)?2-([123])(?!\S)", RegexOptions.IgnoreCase);
+            if (subgate.Success)
             {
-                _section = 3 + (section.Groups[1].Value[0] - '0');
-                if (_section > 4) HardRoute = true;
-                search = search.Replace(section.Value, " ");
+                _subgate = subgate.Groups[1].Value[0] - '0';
+                if (_subgate > 1) HardRoute = true;
+                search = search.Replace(subgate.Value, " ");
             }
             if (difficulty.Success)
             {
                 HardRoute = difficulty.Value.ToLowerInvariant() is "hidden" or "hard" or "hard+";
                 search = search.Replace(difficulty.Value, " ");
             }
-            if (difficulty.Success || section.Success) _gates.Add((2, false));
+            if (difficulty.Success || subgate.Success) _gates.Add((2, false));
         }
         _text = new AssetQuery(GateTerm.Replace(search, match =>
         {
@@ -55,7 +55,7 @@ public sealed class MusicQuery
     {
         // These original numbers were reused. Original Brelshaza G5 has no current counterpart.
         if (entry.Raid is { Legacy: true, Gate: <= 3 } && HasGate && !legacyAlbum && !_legacy) return false;
-        if (_section.HasValue && _section != entry.Raid.Section) return false;
+        if (_subgate.HasValue && _subgate != entry.Raid.Subgate) return false;
         foreach (var (gate, exclude) in _gates)
         {
             if ((entry.Raid.Gate == gate) == exclude) return false;

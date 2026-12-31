@@ -1777,7 +1777,7 @@
                         <StackPanel DockPanel.Dock="Top" Margin="0,0,0,8">
                             <TextBlock Text="Simple upscale" FontSize="20" Margin="0,0,0,6" />
                             <TextBlock TextWrapping="Wrap" Foreground="{DynamicResource TextSecondaryBrush}" Margin="0,0,0,8"
-                                       Text="Reshape a player outfit or a supported NPC: search, open it in the proportion editor, move the sliders and save the result as a mod. Only player bodies and outfit pieces, and the NPCs Brelshaza, Echidna, Nineveh, Serca and Beatrice, are listed here; faces, hair, headwear, weapons, other NPCs and objects are left out." />
+                                       Text="Search for a player outfit or a supported NPC, then open it in the proportion editor. For belly and thigh motion, try Female Warrior 237a with Open the whole outfit checked. Body motion shows the controls supported by the selected pieces." />
                             <WrapPanel>
                                 <TextBox x:Name="ProportionSearchTextBox" Width="240" KeyDown="ProportionSearchTextBox_KeyDown"
                                          ToolTip="An outfit's or NPC's in-game name, or part of an object name, for example pc_wr_f_av, 226a or Echidna." />
@@ -1791,6 +1791,9 @@
                             <WrapPanel Margin="0,6,0,0">
                                 <Button x:Name="ProportionOpenButton" Content="Open in proportion editor" IsEnabled="False"
                                         Style="{StaticResource PrimaryButtonStyle}" Click="ProportionOpenButton_Click" />
+                                <Button x:Name="ProportionRestoreButton" Content="Custom mesh…" IsEnabled="False"
+                                        ToolTip="Reshape a saved mod or matching Arkive GLB, or restore missing body motion. Select one outfit piece."
+                                        Click="ProportionRestoreButton_Click" />
                                 <Button x:Name="ProportionPreviewButton" Content="Preview original" IsEnabled="False" Click="ProportionPreviewButton_Click" />
                                 <TextBlock Text="Preset" VerticalAlignment="Center" Margin="14,0,6,0" />
                                 <ComboBox x:Name="ProportionPresetComboBox" Width="220" VerticalAlignment="Center"
@@ -1802,7 +1805,7 @@
                                         ToolTip="Reshape every selected outfit (and, with Open the whole outfit, its other pieces) with the chosen preset and save them all as one new mod." />
                                 <Button x:Name="ProportionApplyBodyButton" Content="Apply preset to every outfit of its body" IsEnabled="False"
                                         Click="ProportionApplyBodyButton_Click"
-                                        ToolTip="Reshape every player outfit of the preset's body (for example every Female Warrior outfit) with the chosen preset and save them all as one new mod. This takes a long time; Arkive asks first." />
+                                        ToolTip="Save one mod for the preset's body. Shape applies to all outfits; motion applies only to compatible rigs. Shared spring settings can also affect other classes." />
                                 <CheckBox x:Name="ProportionMatchPhysicsCheckBox" Content="Match physics" VerticalAlignment="Center" Margin="8,0,0,0"
                                           ToolTip="When applying a preset, also fit the body's collision shapes (chest, pelvis, thighs…) to the new shape, so hair, skirts and capes rest on the reshaped body instead of sinking into it. It changes the physics of every outfit of that body's classes." />
                                 <Button x:Name="ProportionCancelButton" Content="Stop" Visibility="Collapsed"
@@ -2493,9 +2496,10 @@
                                             BorderBrush="{DynamicResource BorderStrongBrush}" Background="{DynamicResource SurfaceBrush}">
                                         <DockPanel>
                                             <StackPanel DockPanel.Dock="Right" Margin="12,0,0,0" VerticalAlignment="Center">
-                                                <Button x:Name="AudioLimitsInstall" MinWidth="190" Height="40" Content="Install Audio Limits"
+                                                <Button x:Name="AudioLimitsInstall" MinWidth="190" Height="40" Margin="0" Content="Install Audio Limits"
                                                         Click="AudioLimits_Click" ToolTip="Extend the slider limits and playback mixer together." />
-                                                <Button x:Name="AudioLimitsRemove" MinWidth="190" Height="40" Content="Remove Audio Limits"
+                                                <Border x:Name="AudioLimitsActionGap" Height="8" Visibility="Collapsed" />
+                                                <Button x:Name="AudioLimitsRemove" MinWidth="190" Height="40" Margin="0" Content="Remove Audio Limits"
                                                         Click="AudioLimits_Click" ToolTip="Restore the original mixer and settings limits." />
                                             </StackPanel>
                                             <StackPanel>

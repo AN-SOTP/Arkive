@@ -1,6 +1,9 @@
 namespace Arkive.Core.Skills;
 
-public sealed record MotionSection(int Stage, MotionClip Clip, double Seconds, double Rate, float Start = 0);
+public sealed record MotionSection(int Stage, MotionClip Clip, double Seconds, double Rate, float Start = 0)
+{
+    public bool Loop { get; init; }
+}
 
 /// <summary>One reachable animation path. Stage destinations restart at each variant.</summary>
 public sealed record MotionPath(int Variant, IReadOnlyList<MotionSection> Parts)
@@ -15,11 +18,14 @@ public sealed record MotionPath(int Variant, IReadOnlyList<MotionSection> Parts)
     public SkillBranch Playback(SkillAction action) => new(Label, Parts.Select((part, index) =>
     {
         var stage = action.Stages[part.Stage - 1];
-        float rate = stage.Rate is > 0 and <= 32 ? stage.Rate : 1;
+        float rate = stage.PlaybackRate;
         float duration = (float)part.Seconds;
         bool first = index == 0 || Parts[index - 1].Stage != part.Stage;
         var next = index + 1 < Parts.Count && Parts[index + 1].Stage == part.Stage ? Parts[index + 1] : null;
-        var events = new List<SkillActionNotify> { new("Anim", 0, duration, null, part.Clip.Sequence.Name, null, []) };
+        var events = new List<SkillActionNotify>
+        {
+            new("Anim", 0, duration, null, part.Clip.Sequence.Name, null, []) { LoopAnimation = part.Loop }
+        };
         foreach (var n in stage.Notifies)
         {
             if (n.Disabled || !n.IsParticle || n.IsCamera || (!first && n.Start < part.Start) ||
@@ -55,7 +61,7 @@ public sealed record MotionPath(int Variant, IReadOnlyList<MotionSection> Parts)
                 {
                     seen.Add(i);
                     var stage = data.Stages[i];
-                    var rate = stage.Rate is > 0 and <= 32 ? stage.Rate : 1;
+                    var rate = stage.PlaybackRate;
                     var events = stage.Notifies.Where(n => !n.Disabled && n.Kind is "Anim" or "Stance_Anim")
                         .OrderBy(n => n.Start).ToArray();
                     for (int j = 0; j < events.Length; j++)
@@ -73,7 +79,7 @@ public sealed record MotionPath(int Variant, IReadOnlyList<MotionSection> Parts)
                         if (length <= 0) length = n.Duration > 0 ? n.Duration : clip.Sequence.LengthSeconds ?? 0;
                         var speed = rate * (clip.Sequence.RateScale ?? 1);
                         if (!(length > 0 && speed > 0)) { valid = false; break; }
-                        parts.Add(new(i + 1, clip, length / rate, speed, n.Start));
+                        parts.Add(new(i + 1, clip, length / rate, speed, n.Start) { Loop = n.LoopAnimation });
                     }
                     if (!valid || stage.NextStage is not { } next || next <= 0 || next >= end - first) break;
                     i = first + next;

@@ -153,6 +153,24 @@ internal static class BannerArtworkManager
             0.10,
             "https://www.playlostark.com/en-us/news/articles/aegir-release-notes"),
         new(
+            "Serca",
+            "Serca",
+            "WITCH OF AGONY",
+            "Assets/Banners/serca.jpg",
+            Color.FromRgb(244, 112, 91),
+            Color.FromRgb(231, 163, 69),
+            0.185,
+            "https://www.playlostark.com/en-us/game/releases/the-shadows-rise"),
+        new(
+            "Belgardin",
+            "Belgardin",
+            "ARBITER OF DEATH",
+            "Assets/Banners/belgardin.jpg",
+            Color.FromRgb(178, 139, 255),
+            Color.FromRgb(105, 74, 184),
+            0.02,
+            "https://www.playlostark.com/en-us/game/releases/arbiter-of-death"),
+        new(
             "MarianLastAffection",
             // Settings lists banners as "name — caption", so this reads "Marian — Last Affection".
             "Marian",

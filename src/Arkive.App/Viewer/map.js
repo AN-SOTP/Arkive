@@ -189,7 +189,20 @@ function meshMaterial(item, textures) {
     material.emissive = new THREE.Color(item.emissiveColour[0], item.emissiveColour[1], item.emissiveColour[2]);
   }
   if (item.masked && diffuse) material.alphaTest = 0.5;
+  const single = item.cullBackFaces && !item.translucent;
+  if (single) material.defines.ARKIVE_SINGLE_SIDED = 1;
   material.onBeforeCompile = (shader) => {
+    // An instanced batch may include mirrored copies. A fixed FrontSide
+    // setting would remove the wrong triangles on those copies.
+    if (single) {
+      shader.vertexShader = 'varying float vWinding;\n' + shader.vertexShader.replace('#include <begin_vertex>', `
+        #include <begin_vertex>
+        vWinding = dot(cross(instanceMatrix[0].xyz, instanceMatrix[1].xyz), instanceMatrix[2].xyz) < 0.0 ? -1.0 : 1.0;`);
+      shader.fragmentShader = 'varying float vWinding;\n#undef DOUBLE_SIDED\n' +
+        shader.fragmentShader.replace('#include <clipping_planes_fragment>', `
+          #include <clipping_planes_fragment>
+          if (gl_FrontFacing != (vWinding > 0.0)) discard;`);
+    }
     Object.assign(shader.uniforms, uniforms);
     shader.fragmentShader = shader.fragmentShader
       .replace('#include <common>', '#include <common>\n' + shaderCommon)
@@ -274,7 +287,7 @@ function terrainMaterial(layers, textures) {
         vec3 ground = vec3(0.0); float total = 0.0;
         #pragma unroll_loop_start
         for (int i = 0; i < 8; i++) {
-          if (i < layerCount && weights[i] > 0.0) {
+          if (UNROLLED_LOOP_INDEX < layerCount && weights[i] > 0.0) {
             vec3 texel = texture2D(layerMaps[i], vTerrainUv * layerTilings[i]).rgb;
             ground += weights[i] * srgbToLinear(recolour(texel, layerTinted[i] * uTintOn)) * layerTints[i];
             total += weights[i];
@@ -288,14 +301,16 @@ function terrainMaterial(layers, textures) {
 
 // ---- Baked light: the levels' lightmaps, packed into pages, light the static pieces as the game does (their
 // sunlight stays live, with its shadows). A copy of a material per page samples its page at each placement's spot.
-const baked = { on: { value: 1 }, strength: { value: 9 }, gamma: { value: 1.5 } };
+// The packed page already includes the level's colour and direction scales.
+// Decode it with the same square used by the native zone shader.
+const baked = { on: { value: 1 }, strength: { value: 1 }, gamma: { value: 2 } };
 const bakedCopies = new Map();
 function bakedMaterial(index, page, textures) {
   const key = `${index}|${page}`;
   if (!bakedCopies.has(key)) {
     const source = materials[index].material;
     const copy = source.clone();
-    copy.defines = { ...(copy.defines ?? {}), USE_BAKED: '' };
+    copy.defines = { ...source.defines, USE_BAKED: '' };
     const map = textures[description.lightmaps[page]];
     copy.onBeforeCompile = (shader) => {
       source.onBeforeCompile(shader);
@@ -442,6 +457,7 @@ async function loadScene(sceneUrl, baseUrl) {
   const decal = (index) => {
     if (!decalCopies.has(index)) {
       const copy = materials[index].material.clone();
+      copy.defines = { ...materials[index].material.defines };
       copy.onBeforeCompile = materials[index].material.onBeforeCompile;
       copy.transparent = true; copy.depthWrite = false; copy.alphaTest = 0;
       copy.polygonOffset = true; copy.polygonOffsetFactor = -2;
@@ -497,7 +513,7 @@ async function loadScene(sceneUrl, baseUrl) {
     const geometry = new THREE.BufferGeometry();
     const count = tile.positions.count;
     geometry.setAttribute('position', new THREE.BufferAttribute(new Float32Array(data, tile.positions.offset, count * 3), 3));
-    geometry.setAttribute('terrainUv', new THREE.Float16BufferAttribute(new Uint16Array(data, tile.uvs.offset, count * 2), 2));
+    geometry.setAttribute('terrainUv', new THREE.BufferAttribute(new Float32Array(data, tile.uvs.offset, count * 2), 2));
     geometry.setIndex(new THREE.BufferAttribute(new Uint16Array(data, tile.indices.offset, tile.indices.count), 1));
     geometry.computeVertexNormals();
     const layers = tile.layers ?? [];
@@ -523,7 +539,7 @@ async function loadScene(sceneUrl, baseUrl) {
   description.environments.forEach((environment, index) => {
     const option = document.createElement('option');
     option.value = String(index);
-    const name = environment.name === 'map' ? "The map's own" : `Area ${index}`;
+    const name = environment.name === 'map' ? "The map's own" : `Area ${index}${environment.blend ? ` · ${environment.blend}` : ''}`;
     option.textContent = index === description.environment ? `${name} (the play area's)` : name;
     environmentSelect.appendChild(option);
   });
@@ -656,10 +672,21 @@ const gameCheck = document.getElementById('gameCheck');
 // The game's usual camera, framed from three times its distance to show more of the arena.
 const gameDefaults = { yaw: 0, pitch: -50, distance: 22, fov: 50 };
 let currentArena = 0;
+// Three's raycaster sees both sides of the shared draw material. Test in
+// mesh space so picks, ground heights and occluders agree with both renderers.
+function mapHits(raycaster, objects) {
+  const transform = new THREE.Matrix4(), direction = new THREE.Vector3();
+  return raycaster.intersectObjects(objects, false).filter(({ object, instanceId, face }) => {
+    if (instanceId == null || !object.material[face.materialIndex]?.defines?.ARKIVE_SINGLE_SIDED) return true;
+    object.getMatrixAt(instanceId, transform);
+    transform.premultiply(object.matrixWorld).invert();
+    return direction.copy(raycaster.ray.direction).transformDirection(transform).dot(face.normal) < 0;
+  });
+}
 function floorAt(centre) {
   const raycaster = new THREE.Raycaster(new THREE.Vector3(centre.x, centre.y + 3, centre.z), new THREE.Vector3(0, -1, 0), 0, 200);
   const solid = [...batches.filter((batch) => batch.layer === 'solid').map((batch) => batch.mesh), ...tiles];
-  const hits = raycaster.intersectObjects(solid, false);
+  const hits = mapHits(raycaster, solid);
   if (!hits.length) return centre.y;
   return hits.reduce((best, hit) => Math.abs(hit.point.y - centre.y) < Math.abs(best - centre.y) ? hit.point.y : best, hits[0].point.y);
 }
@@ -693,7 +720,7 @@ function hideOccluders(target) {
         raycaster.setFromCamera(new THREE.Vector2(x, y), camera);
         raycaster.far = reach * 1.2;
         for (const mesh of solid) mesh.updateMatrixWorld();
-        const hit = raycaster.intersectObjects(solid, false)[0];
+        const hit = mapHits(raycaster, solid)[0];
         // Close to the camera and well above the floor: something in the way.
         if (!hit || hit.instanceId === undefined || hit.point.y < target.y + 8 || hit.distance > reach * 0.6) continue;
         const batch = hit.object.userData.batch;
@@ -797,7 +824,7 @@ canvas.addEventListener('pointerup', (event) => {
   const raycaster = new THREE.Raycaster();
   raycaster.setFromCamera(pointer, camera);
   // The sky is behind everything, so it is picked only where nothing else is.
-  const hits = raycaster.intersectObjects([...batches.filter((batch) => batch.mesh.visible).map((batch) => batch.mesh), ...tiles], false);
+  const hits = mapHits(raycaster, [...batches.filter((batch) => batch.mesh.visible).map((batch) => batch.mesh), ...tiles]);
   const hit = hits.find((item) => item.object.userData.batch?.layer !== 'sky') ?? hits[0];
   if (!hit) { box.visible = false; return; }
   if (hit.object.userData.batch) {
@@ -868,7 +895,7 @@ window.arkiveMap = {
   where() { return { target: controls.target.toArray(), camera: camera.position.toArray() }; },
   heights(x, z) {
     const raycaster = new THREE.Raycaster(new THREE.Vector3(x, 5000, z), new THREE.Vector3(0, -1, 0), 0, 10000);
-    return raycaster.intersectObjects([...batches.filter((batch) => batch.layer === 'solid').map((batch) => batch.mesh), ...tiles], false)
+    return mapHits(raycaster, [...batches.filter((batch) => batch.layer === 'solid').map((batch) => batch.mesh), ...tiles])
       .map((hit) => [Math.round(hit.point.y), hit.object.userData.batch?.meshKey ?? 'terrain']);
   },
   game(on, defaults) { gameCheck.checked = on; Object.assign(gameDefaults, defaults ?? {}); return goToArena(currentArena); },

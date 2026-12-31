@@ -158,11 +158,29 @@ public sealed class NativeTextureExportService
     // the level's size), as the small tail mips of streamed textures are; exports for mods do not, since a replacement
     // could not be written back in that form.
     private byte[] DecodeForView(byte[] stored, TextureMipEvidence mip, int index, int expectedDecodedSize,
-        NativeTextureFormatProfile formatProfile) =>
-        (mip.BulkDataFlags & ~TextureFileCache.SeparateFileFlag) == 0 && stored.Length == expectedDecodedSize &&
+        NativeTextureFormatProfile formatProfile)
+    {
+        var decoded = (mip.BulkDataFlags & ~TextureFileCache.SeparateFileFlag) == 0 && stored.Length == expectedDecodedSize &&
         !(stored.Length >= 2 && stored[0] == (byte)'H' && stored[1] == (byte)'x')
             ? stored
             : DecodeStoredMip(stored, Convert.ToHexString(SHA256.HashData(stored)), mip, index, expectedDecodedSize, formatProfile).Decoded;
+        return formatProfile == NativeTextureFormats.V8U8Preview ? ExpandSignedNormal(decoded) : decoded;
+    }
+
+    internal static byte[] ExpandSignedNormal(ReadOnlySpan<byte> xy)
+    {
+        if ((xy.Length & 1) != 0) throw new InvalidDataException("Incomplete V8U8 pixel.");
+        var bgra = new byte[checked(xy.Length * 2)];
+        for (int i = 0; i < xy.Length; i += 2)
+        {
+            // The game shader samples RG, then applies 2 * XY - 1.
+            bgra[i * 2] = 255;
+            bgra[i * 2 + 1] = (byte)(xy[i + 1] ^ 128);
+            bgra[i * 2 + 2] = (byte)(xy[i] ^ 128);
+            bgra[i * 2 + 3] = 255;
+        }
+        return bgra;
+    }
 
     // A mip's stored bytes for viewing: from the export when inline, from the texture file cache when the texture
     // streams it (its larger mips usually); null when it has none. Exports for mods still take inline mips only.
@@ -495,6 +513,35 @@ public sealed class NativeTextureExportService
         return (decoded, storageCodec, rawExtension, storageHeaderBytes);
     }
 
+    // A short, wide texture can reach four rows early. The scanner then reads
+    // each height as another count, including four-level runs *inside* the full
+    // chain. Only accept byte-identical subranges for display.
+    internal static bool OnlyNestedMipTails(IReadOnlyList<TextureMipChainEvidence> candidates, int width, int height)
+    {
+        if (candidates.Count < 2) return false;
+        var full = candidates[0].Mips;
+        if (full.Count == 0 || full[0].Width != width || full[0].Height != height) return false;
+        foreach (var suffix in candidates.Skip(1))
+        {
+            int start = 1;
+            while (start < full.Count && full[start].HeaderRelativeOffset - sizeof(int) != suffix.ArrayRelativeOffset)
+                start++;
+            if (start + suffix.Mips.Count > full.Count || suffix.Mips.Count == 0 ||
+                suffix.DeclaredMipCount != suffix.Mips.Count || suffix.DeclaredMipCount != full[start - 1].Height ||
+                suffix.ArrayLogicalOffset != full[start].HeaderLogicalOffset - sizeof(int)) return false;
+            for (int i = 0; i < suffix.Mips.Count; i++)
+            {
+                var mip = full[start + i];
+                var tail = suffix.Mips[i];
+                if (mip.Storage != "Inline" || !mip.BulkOffsetMatchesPayload || string.IsNullOrEmpty(mip.PayloadSha256) ||
+                    tail.MipIndex != i || mip.MipIndex != start + i ||
+                    tail with { MipIndex = mip.MipIndex, PackageChunkNumbers = mip.PackageChunkNumbers } != mip ||
+                    !tail.PackageChunkNumbers.SequenceEqual(mip.PackageChunkNumbers)) return false;
+            }
+        }
+        return true;
+    }
+
     private static NativeTextureFormatProfile ValidateReportGate(TextureReconnaissanceReport report, bool viewOnly = false)
     {
         if (report.SchemaVersion != TextureReconnaissanceService.CurrentSchemaVersion)
@@ -517,14 +564,19 @@ public sealed class NativeTextureExportService
             Refuse("NTX012", "The UObject property stream was not verified.");
         }
 
-        if (!NativeTextureFormats.TryResolve(report, out var formatProfile))
+        NativeTextureFormatProfile formatProfile;
+        if (viewOnly && report.Properties.SingleOrDefault(p => p.Name.Equals("Format", StringComparison.OrdinalIgnoreCase))
+            is { NumericValue: 25 } format && format.ValuePreview.Equals("PF_V8U8", StringComparison.OrdinalIgnoreCase))
+            formatProfile = NativeTextureFormats.V8U8Preview;
+        else if (!NativeTextureFormats.TryResolve(report, out formatProfile))
         {
             Refuse(
                 "NTX013",
                 "The verified texture format is not a currently supported PF_DXT1, PF_DXT5, or PF_BC5 profile.");
         }
 
-        if (report.MipCandidates.Count != 1)
+        if (report.MipCandidates.Count != 1 && (!viewOnly || report.MipCandidates.Count == 0 ||
+            !OnlyNestedMipTails(report.MipCandidates, RequiredIntProperty(report, "SizeX"), RequiredIntProperty(report, "SizeY"))))
         {
             Refuse("NTX015", "Exactly one mip-layout candidate is required.");
         }
@@ -547,6 +599,12 @@ public sealed class NativeTextureExportService
         }
         if (crunch is null && !compressedSizeEvidence)
         {
+            // Very small LZ4 blocks can grow. The view decoder still validates
+            // each bulk header and the exact output size before uploading.
+            if (viewOnly && candidate.Mips.All(m =>
+                    m.BulkDataFlags == Ue3BulkMipDecoder.LostArkCompressedBulkFlag &&
+                    m.Storage == "Inline" && m.BulkOffsetMatchesPayload && m.StoredSize > 0 &&
+                    m.ElementCount == formatProfile.CalculateMipBytes(m.Width, m.Height))) return formatProfile;
             Refuse(
                 "NTX014",
                 "Neither bUseCrunchCompression=True nor a confirmed compressed-size mip chain was verified.");

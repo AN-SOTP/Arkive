@@ -1,3 +1,5 @@
+using System.Text.Json;
+using Arkive.Core.StaticMeshes;
 using Arkive.Core.Assets;
 using Arkive.Core.Particles;
 using Arkive.Core.Textures;
@@ -8,8 +10,10 @@ internal static class ParticleSmokeTests
 {
     public static IReadOnlyList<SmokeTestCase> Cases { get; } =
     [
+        new("keeps native particle sections, colours, UV sets and tangent orientation in the preview GLB", TestParticleGeometry),
         new("reads Lost Ark particle property streams with their one-byte bools and named int tags", TestPropertyStream),
         new("resolves duplicate particle names by package-relative group", TestPlaybackPath),
+        new("follows a localised particle reference only for one proven destination", TestLocalizedPlayback),
         new("binds only a unique missing particle flipbook", TestAtlas),
         new("validates particle bone lists as arrays of name references", TestBoneNames),
         new("inherits particle defaults without replacing explicit false, zero or nested seed overrides", TestDefaults),
@@ -18,6 +22,79 @@ internal static class ParticleSmokeTests
         new("applies particle edit settings once per value, scaling base colours but not their over-life scales", TestRecipe),
         new("tints only the particle colours in a chosen hue range, or only the white ones, keeping neutral multipliers", TestTintSelected),
     ];
+
+    private static void TestParticleGeometry()
+    {
+        // Two sections in reverse index-buffer order. Keep the second UV,
+        // mirrored tangent sign and a different BGRA value on each corner.
+        using var bytes = new MemoryStream();
+        using var writer = new BinaryWriter(bytes);
+        StaticMeshBufferEvidence Block(int stride, Action write)
+        {
+            int begin = (int)bytes.Length;
+            write();
+            var range = bytes.GetBuffer().AsSpan(begin, (int)bytes.Length - begin);
+            return new("fixture", 0, begin, stride, range.Length / stride, range.Length, StaticMeshSemanticDecoder.Sha(range));
+        }
+        var positions = Block(12, () =>
+        {
+            for (int i = 0; i < 4; i++)
+            {
+                writer.Write(100f * (i & 1));
+                writer.Write(200f * (i >> 1));
+                writer.Write(300f);
+            }
+        });
+        var vertices = Block(24, () =>
+        {
+            for (byte i = 0; i < 4; i++)
+            {
+                writer.Write(new byte[] { 255, 128, 128, 255, 128, 128, 255, (byte)(i % 2 == 0 ? 0 : 255) });
+                writer.Write(i * .25f); writer.Write(1f);
+                writer.Write(-.75f); writer.Write(i * .5f);
+            }
+        });
+        var colours = Block(4, () =>
+        {
+            for (byte i = 0; i < 4; i++) writer.Write(new byte[] { 0, 100, 255, i });
+        });
+        var indices = Block(2, () =>
+        {
+            foreach (ushort index in new ushort[] { 0, 1, 2, 1, 3, 2 }) writer.Write(index);
+        });
+        var layout = new StaticMeshLodEvidence(0, 0, bytes.Length, 4, 2, true,
+            [new(0, 42, "first", 3, 1, 1, 3, 0, 0, 0), new(1, 17, "second", 0, 1, 0, 2, 0, 0, 0)],
+            positions, vertices, colours, indices, indices, indices, 0, 0, "");
+        foreach (bool painted in new[] { true, false })
+        {
+            var decoded = new StaticMeshSemanticDecoder().DecodeOne(bytes.ToArray(), layout with { Colours = painted ? colours : null });
+            var particle = new ParticleMeshGeometry(decoded);
+            var glb = particle.ToGlb();
+            int length = BitConverter.ToInt32(glb, 12);
+            using var json = JsonDocument.Parse(glb.AsMemory(20, length));
+            var root = json.RootElement;
+            JsonElement Accessor(JsonElement id) => root.GetProperty("accessors")[id.GetInt32()];
+            int Address(JsonElement id)
+            {
+                var accessor = Accessor(id);
+                var view = root.GetProperty("bufferViews")[accessor.GetProperty("bufferView").GetInt32()];
+                return 28 + length + view.GetProperty("byteOffset").GetInt32() + accessor.GetProperty("byteOffset").GetInt32();
+            }
+            var list = root.GetProperty("meshes")[0].GetProperty("primitives");
+            var attrs = list[0].GetProperty("attributes");
+            Assert(list.GetArrayLength() == 2 && BitConverter.ToUInt16(glb, Address(list[0].GetProperty("indices"))) == 1 &&
+                BitConverter.ToUInt16(glb, Address(list[1].GetProperty("indices"))) == 0, "particle material slots were reordered");
+            Assert(particle.Positions[3] == new System.Numerics.Vector3(1, 3, 2) &&
+                BitConverter.ToSingle(glb, Address(attrs.GetProperty("TANGENT")) + 12) == 1 &&
+                BitConverter.ToSingle(glb, Address(attrs.GetProperty("TANGENT")) + 28) == -1 &&
+                BitConverter.ToSingle(glb, Address(attrs.GetProperty("TEXCOORD_1"))) == -.75f &&
+                !attrs.TryGetProperty("TEXCOORD_2", out _), "axis swap, mirrored tangent or native UV count");
+            Assert(attrs.TryGetProperty("COLOR_0", out var colour) == painted &&
+                (!painted || Accessor(colour).GetProperty("normalized").GetBoolean() &&
+                    glb.AsSpan(Address(colour) + 12, 4).SequenceEqual(new byte[] { 255, 100, 0, 3 })),
+                "vertex paint was invented or lost");
+        }
+    }
 
     private static void TestAtlas()
     {
@@ -39,6 +116,46 @@ internal static class ParticleSmokeTests
                ParticleMaterialInfo.ResolveAtlas("texturesubuv", references, [atlas]) is null &&
                ParticleMaterialInfo.ResolveAtlas("texturesubuv", [.. references, "smoke_sq4x4"], ["noise"]) is null,
             "a non-atlas or ambiguous texture was bound by inference");
+    }
+
+    private static void TestLocalizedPlayback()
+    {
+        var target = new AssetCatalogEntry(11, "spark_loc_usa", "package.spark_loc_usa", "ParticleSystem", default, 0, 0);
+        var catalog = new AssetCatalog
+        {
+            Summary = null!, Exports = [], Imports = [], Assets = [target], ProtectionProviderName = "",
+            Names = [new(0,"none",0), new(1,"destinationlocobjectinfolist",0), new(2,"arrayproperty",0)]
+        };
+        using var data = new MemoryStream();
+        using var writer = new BinaryWriter(data);
+        // Object header, array tag, two entries with empty properties, None.
+        foreach (int i in new[] { 0, 1, 0, 2, 0, 20, 0, 2, 0, 0, 0, 0, 0, 0, 11, 2, 0, 11 }) writer.Write(i);
+        writer.Write((byte)4);
+        writer.Write(2);
+        writer.Write((ushort)'1');
+        writer.Write(11);
+        writer.Write((ushort)516);
+        var bytes = data.ToArray();
+        Assert(ParticleEffects.LocalizedDestination(catalog, bytes) == target, "shared local variant was lost");
+        for (var i = 0; i < bytes.Length; i++)
+            Assert(ParticleEffects.LocalizedDestination(catalog, bytes.AsSpan(0, i)) == null, "short redirect was accepted");
+        Assert(ParticleEffects.LocalizedDestination(catalog with { Assets = [target with { ClassName = "Texture2D" }] }, bytes) == null,
+            "a texture was selected as the effect");
+        var only = new byte[20];
+        BitConverter.TryWriteBytes(only.AsSpan(12), target.ExportIndex);
+        foreach (var type in new[] { "Texture2D", "MaterialInstanceConstant", "ParticleSystem" })
+        {
+            var typed = target with { ClassName = type };
+            Assert(LocalizedAsset.Destination(catalog with { Assets = [typed] }, only, type) == typed,
+                $"lost a default-only local {type}");
+        }
+        Assert(LocalizedAsset.Destination(catalog, only, "Texture2D") == null &&
+            LocalizedAsset.Destination(catalog, [.. only, 1], "ParticleSystem") == null, "bad default was accepted");
+        bytes[^6] = 12;
+        Assert(ParticleEffects.LocalizedDestination(catalog, bytes) == null, "ambiguous language was guessed");
+        bytes[^6] = 11;
+        BitConverter.TryWriteBytes(bytes.AsSpan(73), int.MinValue);
+        Assert(ParticleEffects.LocalizedDestination(catalog, bytes) == null, "invalid string size was accepted");
     }
 
     private static void TestPlaybackPath()

@@ -13,6 +13,23 @@ button, select, input { border-radius: 0; }
 button, select, input[type="search"] { min-height: 28px; }
 button:hover:not(:disabled), select:hover { border-color: var(--accent); }
 button.active, button[aria-pressed="true"] { color: var(--accent-text); }
+button[data-render-info] { padding: 1px 7px; font-size: 15px; }
+button[data-render-info][data-issue] { border-color: var(--accent); font-size: 12px; }
+dialog.viewer-details, .copy-feedback {
+  background: var(--panel); color: var(--text); border: 1px solid var(--line);
+  border-top: 2px solid var(--accent); padding: 14px; font: inherit;
+}
+dialog.viewer-details { width: min(480px, 85vw); text-align: right; }
+dialog.viewer-details::backdrop { background: #0007; }
+.viewer-details strong { display: block; text-align: left; font-size: 16px; }
+.viewer-details pre, .viewer-details textarea {
+  display: block; text-align: left; font: inherit; user-select: text; white-space: pre-wrap;
+  line-height: 1.6; overflow-wrap: anywhere; overflow: auto; max-height: 55vh;
+  background: var(--bg); color: var(--text); padding: 10px; margin: 12px 0;
+}
+.viewer-details textarea { width: 100%; height: 12em; }
+.viewer-details button { margin-left: 8px; }
+.copy-feedback { z-index: 100; position: fixed; left: 50%; bottom: 24px; transform: translateX(-50%); pointer-events: none; }
 :focus-visible { outline: 1px solid var(--accent); outline-offset: 1px; }
 input[type="checkbox"] {
   appearance: none; width: 15px; height: 15px; flex: none; margin: 0 3px; padding: 0;

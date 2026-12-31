@@ -17,7 +17,12 @@ public sealed record MaterialInstanceDescription(
     bool Masked,
     string BlendMode,
     float OpacityMaskClipValue,
-    IReadOnlyList<string>? ReferencedTextures = null);
+    IReadOnlyList<string>? ReferencedTextures = null)
+{
+    // UModel also prints None for non-null imports pointing at a LocAssetRedirector.
+    // Keep the owning instance so the viewer can check the actual object reference.
+    internal IReadOnlyDictionary<string, string>? UnresolvedTextures { get; init; }
+}
 
 public static class MaterialInstanceDescriptionReader
 {
@@ -27,7 +32,11 @@ public static class MaterialInstanceDescriptionReader
     /// Reads every "*.props.txt" under a UModel export folder and resolves each
     /// material's parent chain against the other exported materials.
     /// </summary>
-    public static IReadOnlyDictionary<string, MaterialInstanceDescription> ReadExportFolder(string exportRoot, bool particleDefaults = false)
+    public static IReadOnlyDictionary<string, MaterialInstanceDescription> ReadExportFolder(string exportRoot, bool particleDefaults = false) =>
+        ReadExportFolder(exportRoot, particleDefaults, null);
+
+    internal static IReadOnlyDictionary<string, MaterialInstanceDescription> ReadExportFolder(string exportRoot, bool particleDefaults,
+        IReadOnlyDictionary<(string Material, string Parameter), string>? regional)
     {
         var raw = new Dictionary<string, (string ClassName, UmodelPropertyNode Tree)>(StringComparer.OrdinalIgnoreCase);
         foreach (var path in Directory.EnumerateFiles(exportRoot, "*.props.txt", SearchOption.AllDirectories))
@@ -38,7 +47,7 @@ public static class MaterialInstanceDescriptionReader
             // A master instance often shares its base material's name, so the class is part of the key.
             raw[Key(className, name)] = (className, UmodelPropertyTree.Parse(File.ReadAllText(path)));
         }
-        return raw.Keys.ToDictionary(key => key, key => Resolve(key, raw, particleDefaults), StringComparer.OrdinalIgnoreCase);
+        return raw.Keys.ToDictionary(key => key, key => Resolve(key, raw, particleDefaults, regional), StringComparer.OrdinalIgnoreCase);
     }
 
     /// <summary>Lookup key for a material, e.g. <c>MaterialInstanceConstant'mn_hair_mi'</c>.</summary>
@@ -50,7 +59,12 @@ public static class MaterialInstanceDescriptionReader
 
     public static MaterialInstanceDescription Resolve(
         string key,
-        IReadOnlyDictionary<string, (string ClassName, UmodelPropertyNode Tree)> materials, bool particleDefaults = false)
+        IReadOnlyDictionary<string, (string ClassName, UmodelPropertyNode Tree)> materials, bool particleDefaults = false) =>
+        Resolve(key, materials, particleDefaults, null);
+
+    internal static MaterialInstanceDescription Resolve(string key,
+        IReadOnlyDictionary<string, (string ClassName, UmodelPropertyNode Tree)> materials, bool particleDefaults,
+        IReadOnlyDictionary<(string Material, string Parameter), string>? regional)
     {
         var chain = new List<(string Name, string ClassName, UmodelPropertyNode Tree)>();
         var current = key;
@@ -69,6 +83,7 @@ public static class MaterialInstanceDescriptionReader
         var scalars = new Dictionary<string, float>(StringComparer.OrdinalIgnoreCase);
         var vectors = new Dictionary<string, float[]>(StringComparer.OrdinalIgnoreCase);
         var textures = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        Dictionary<string, string>? unresolved = null;
         var switches = new Dictionary<string, bool>(StringComparer.OrdinalIgnoreCase);
         // Lost Ark's base materials list every parameter's default under Collected*Parameters. An instance that leaves a
         // texture parameter unset draws with that default; the cooked shader data holds no other record of it.
@@ -103,9 +118,25 @@ public static class MaterialInstanceDescriptionReader
                     UmodelPropertyTree.ParseColor(element.Child("ParameterValue")) is { } color)
                     vectors[parameter] = color;
             foreach (var element in tree.Elements("TextureParameterValues"))
-                if (element.ChildValue("ParameterName") is { } parameter &&
-                    UmodelPropertyTree.ParseObjectReference(element.ChildValue("ParameterValue")) is { } texture)
+            {
+                if (element.ChildValue("ParameterName") is not { } parameter) continue;
+                var value = element.ChildValue("ParameterValue");
+                // Apply a resolved redirect at the instance where it occurs. A
+                // child instance can still override it, just as for a direct texture.
+                if (regional is { Count: > 0 } && regional.TryGetValue(
+                    (chain[index].Name.ToLowerInvariant(), parameter.ToLowerInvariant()), out var target))
+                {
+                    textures[parameter] = target;
+                    unresolved?.Remove(parameter);
+                }
+                else if (UmodelPropertyTree.ParseObjectReference(value) is { } texture)
+                {
                     textures[parameter] = texture.Name;
+                    unresolved?.Remove(parameter);
+                }
+                else if (value == "None" && !particleDefaults)
+                    (unresolved ??= new(StringComparer.OrdinalIgnoreCase))[parameter] = chain[index].Name;
+            }
             if (tree.Child("StaticParameters") is { } statics)
                 foreach (var element in statics.Elements("StaticSwitchParameters"))
                     if (element.ChildValue("ParameterName") is { } parameter)
@@ -138,7 +169,7 @@ public static class MaterialInstanceDescriptionReader
             masked,
             blendMode.Split(' ')[0],
             clip,
-            referenced);
+            referenced) { UnresolvedTextures = unresolved };
     }
 
     private static bool IsTrue(string? value) => string.Equals(value, "true", StringComparison.OrdinalIgnoreCase);

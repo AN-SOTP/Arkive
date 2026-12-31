@@ -12,6 +12,7 @@ internal static class StudioSmokeTests
         new("Character Studio resolves each asset across packages without applying mods", Sources),
         new("Character Studio leaves ties and ambiguous references alone", Conflicts),
         new("Character Studio applies the winning headwear setting and look slots together", Looks),
+        new("Saved mesh overlays inherit enabled looks and textures without replacing the selected geometry", Overlay),
     ];
 
     private static StudioPiece Piece(string part, string family = "wr_f")
@@ -74,6 +75,24 @@ internal static class StudioSmokeTests
         Assert(new StudioPreview(mods, StudioSource.Original).Bind(Scene()).Count == 0, "Original means no overlays.");
         Assert(new StudioPreview(mods, StudioSource.Isolated, "off").Bind(Scene()).Single().Winner?.ModId == "off" && !off.Enabled,
             "Solo must not change the library.");
+    }
+
+    private static void Overlay()
+    {
+        var overlay = Mod("overlay", 1, false);
+        var outfit = Mod("outfit", 3);
+        var texture = Mod("texture", 3, package: "other.upk", texture: true).Manifest.Assets.Single();
+        outfit = outfit with { Manifest = outfit.Manifest with {
+            Assets = [.. outfit.Manifest.Assets, texture],
+            Looks = new([new("EFDLItem_Dress.Dress.loa", 1, "silk", "", "", "")]),
+        }};
+        var preview = StudioPreview.ForSavedMesh(overlay, [overlay, outfit, Mod("unrelated", 9), outfit with { ModId = "off", Enabled = false }]);
+        Assert(preview.Bind(Scene()).Select(b => b.Winner?.ModId).SequenceEqual(["overlay", "outfit"]) &&
+            preview.MaterialSlots("dress_sk").Single().Material == "silk" && preview.MaterialSlots("other_sk").Count == 0,
+            "Pin the saved geometry and resolve the appearance by target.");
+        Assert(!overlay.Enabled && !preview.Mods.ContainsKey("off"), "Preview must not enable anything in the library.");
+        var full = StudioPreview.ForSavedMesh(outfit, [outfit, Mod("other", 10, package: "other.upk", texture: true)]);
+        Assert(full.Bind(Scene()).All(b => b.Winner?.ModId == "outfit"), "An archive with a complete look remains isolated.");
     }
 
     private static void Looks()

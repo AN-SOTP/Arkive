@@ -17,6 +17,34 @@ public sealed class StudioPreview
     public StudioSource Source { get; }
     public OutfitLookResolution Looks { get; }
 
+    // A mesh-only overlay (e.g. a weight edit) intentionally has no appearance of
+    // its own. Pin the selected geometry even when disabled or overridden, and
+    // resolve appearance dependencies with the same per-target rules as Apply.
+    public static StudioPreview ForSavedMesh(ArkiveModLibraryEntry selected, IReadOnlyList<ArkiveModLibraryEntry> library)
+    {
+        if (selected.Manifest.Looks is not null || selected.Manifest.Assets.Any(a =>
+            a.Kind is UnifiedPackageAssetKind.Texture2D or UnifiedPackageAssetKind.MaterialInstanceConstant))
+            return new([selected], StudioSource.Isolated, selected.ModId);
+
+        var entries = new List<ArkiveModLibraryEntry> { selected with { Enabled = true } };
+        foreach (var mod in library)
+        {
+            if (!mod.Enabled || selected.ModId.Equals(mod.ModId, StringComparison.OrdinalIgnoreCase)) continue;
+            var assets = mod.Manifest.Assets.Where(a => a.Kind is UnifiedPackageAssetKind.Texture2D
+                or UnifiedPackageAssetKind.MaterialInstanceConstant).ToArray();
+            if (assets.Length == 0 && mod.Manifest.Looks is null) continue;
+            entries.Add(mod with { Manifest = mod.Manifest with { Assets = assets } });
+        }
+        return new(entries, StudioSource.Enabled);
+    }
+
+    public IReadOnlyList<OutfitLookEdit> MaterialSlots(string objectName)
+    {
+        var stem = objectName.EndsWith("_sk", StringComparison.OrdinalIgnoreCase) ? objectName[..^3] : objectName;
+        return Looks.Looks.Where(l => !l.Tied && l.Entry.EndsWith("." + stem + ".loa", StringComparison.OrdinalIgnoreCase))
+            .SelectMany(l => l.Winner.Edits).Where(e => e.Slot >= 0).ToArray();
+    }
+
     public StudioPreview(IReadOnlyList<ArkiveModLibraryEntry> library, StudioSource source, string? isolatedId = null)
     {
         if (source == StudioSource.Isolated && !library.Any(mod => mod.ModId == isolatedId))
@@ -51,6 +79,7 @@ public sealed class StudioPreview
         foreach (var edit in contest.Winner.Edits)
         {
             if (edit.Settings) settings = edit.Material;
+            else if (edit.Controller) original = original with { Controller = edit.Material };
             else if (edit.Slot >= 0 && edit.Slot < materials.Count) materials[edit.Slot] = edit.Material;
             else if (edit.Slot == materials.Count) materials.Add(edit.Material);
             else problems.Add($"{name}: missing material slot {edit.Slot}.");

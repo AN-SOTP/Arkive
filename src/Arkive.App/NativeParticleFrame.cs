@@ -71,6 +71,33 @@ public sealed record NativeParticleMesh(float[] Vertices, int[] Indices)
     internal int VertexCount => Vertices.Length / Stride;
     internal bool Valid { get; private set; }
 
+    internal static NativeParticleMesh? FromParticle(ParticleMeshGeometry mesh, Quaternion turn)
+    {
+        // Ambient mesh draws use the same stream layout as native-frame.js.
+        // Keep them small and unambiguous. Multi-material meshes must be
+        // split at section boundaries by the normal skill/attack path.
+        if (mesh.Sections is not [{ TriangleCount: > 0 and <= 4096 } section] || mesh.Positions.Length > 8192)
+            return null;
+        int stride = mesh.TexCoords.Length > 2 ? 24 : 20;
+        var vertices = new float[mesh.Positions.Length * stride];
+        for (int i = 0; i < mesh.Positions.Length; i++)
+        {
+            var v = vertices.AsSpan(i * stride, stride);
+            new Vector4(Vector3.Transform(mesh.Positions[i], turn) * 100, 1).CopyTo(v);
+            Vector4.Transform(mesh.Tangents[i], turn).CopyTo(v[4..]);
+            new Vector4(Vector3.Transform(mesh.Normals[i], turn), 1).CopyTo(v[8..]);
+            for (int c = 0; c < 4; c++)
+                v[12 + c] = mesh.Colours == null ? 1 : mesh.Colours[i * 4 + c] / 255f;
+            for (int j = 0; j < Math.Min(4, mesh.TexCoords.Length); j++)
+                mesh.TexCoords[j][i].CopyTo(v[(16 + j * 2)..]);
+        }
+        var indices = new int[section.TriangleCount * 3];
+        for (int i = 0; i < indices.Length; i++) indices[i] = mesh.Indices[section.FirstIndex + i];
+        var packed = new NativeParticleMesh(vertices, indices) { Stride = stride };
+        packed.Validate();
+        return packed.Valid ? packed : null;
+    }
+
     internal void Validate()
     {
         Valid = Stride is 20 or 24 && VertexCount > 0 && Vertices.Length % Stride == 0 &&
@@ -92,12 +119,16 @@ public sealed record NativeParticleGroup(string Material, string Factory, float[
     internal Vector2[]? UvSizes { get; init; }
     internal bool ScaleUV { get; init; }
     internal bool MeshAtlas { get; init; }
+    internal Quaternion MeshTurn { get; set; } = Quaternion.Identity;
     public int Count => SimulatedCount ?? Instances.Length / Stride;
     public bool Mesh => MeshIndex >= 0;
     private bool Instanced => Factory == "fparticleinstancedmeshvertexfactory";
     public bool Decal => Factory == "flocaldecalvertexfactory" && !Mesh;
     public bool Ribbon => !Mesh && (Factory.StartsWith("fparticlebeamtrail", StringComparison.Ordinal) ||
         Factory.StartsWith("distort:fparticlebeamtrail", StringComparison.Ordinal));
+
+    // Values shared with particle-sim.js. Mode 4 is PSA_Velocity with an EPAL plane lock.
+    internal bool Planar => Alignment is 2 or 4;
 
     internal bool Supported(DxbcStageParameter[] inputs)
     {
@@ -121,7 +152,7 @@ public sealed record NativeParticleGroup(string Material, string Factory, float[
         if (Mesh) return (Instanced || Factory == "flocalvertexfactory") && inputs.All(p =>
             p.Name is "POSITION" or "TANGENT" or "NORMAL" or "COLOR" ||
             p.Name == "TEXCOORD" && p.Index >= 0 && p.Index <= (Instanced ? 4 : 3));
-        return Alignment is >= 0 and <= 3 && U.Length == 3 && V.Length == 3 && Pivot.Length == 2 &&
+        return Alignment is >= 0 and <= 4 && U.Length == 3 && V.Length == 3 && Pivot.Length == 2 &&
             Frames is [> 0 and <= 4096, > 0 and <= 4096] && Factory.StartsWith("fparticle", StringComparison.Ordinal) &&
             inputs.Any(p => p.Name == "BLENDWEIGHT") && inputs.All(p =>
                 p.Name is "POSITION" or "NORMAL" or "TANGENT" or "BLENDWEIGHT" || p is { Name: "TEXCOORD", Index: >= 0 and <= 3 });
@@ -132,7 +163,7 @@ public sealed record NativeParticleGroup(string Material, string Factory, float[
 
     internal float? GroundPlane(float platform = 0)
     {
-        if (Alignment != 2 || Mesh || Ribbon || Count is < 1 or > CascadeEmitter.Limit || Count * Stride > Instances.Length ||
+        if (!Planar || Mesh || Ribbon || Count is < 1 or > CascadeEmitter.Limit || Count * Stride > Instances.Length ||
             U.Length != 3 || V.Length != 3) return null;
         var transform = NativeParticleFrame.Matrix(Matrix);
         var u = Vector3.TransformNormal(Point(U, 0), transform);
@@ -150,9 +181,11 @@ public sealed record NativeParticleGroup(string Material, string Factory, float[
         return y + lift;
     }
 
-    internal Vector4[] VertexConstants(Matrix4x4 transform, bool distortion = false)
+    internal const int ConstantVectors = 32;
+    internal Vector4[] VertexConstants(Matrix4x4 transform, bool distortion = false, Vector4[]? scratch = null)
     {
-        var cb = new Vector4[32];
+        var cb = scratch ?? new Vector4[ConstantVectors];
+        if (scratch != null) Array.Clear(cb);
         // Exponential fog divides by height falloff even at zero density. Keep that denominator finite.
         void NoFog(int start)
         {
@@ -172,8 +205,8 @@ public sealed record NativeParticleGroup(string Material, string Factory, float[
             NoFog(8);
             return cb;
         }
-        var horizontal = Alignment == 2 ? Vector3.Normalize(Vector3.TransformNormal(Point(U, 0), transform)) : Vector3.UnitX;
-        var vertical = Alignment == 2 ? Vector3.Normalize(Vector3.TransformNormal(Point(V, 0), transform)) : Vector3.UnitY;
+        var horizontal = Planar ? Vector3.Normalize(Vector3.TransformNormal(Point(U, 0), transform)) : Vector3.UnitX;
+        var vertical = Planar ? Vector3.Normalize(Vector3.TransformNormal(Point(V, 0), transform)) : Vector3.UnitY;
         cb[6] = new(-vertical, 0);
         cb[7] = new(-horizontal, 0);
         if (Ribbon)
@@ -201,6 +234,7 @@ public sealed record NativeParticleGroup(string Material, string Factory, float[
     internal void WriteSprites(Matrix4x4 transform, DxbcStageParameter[] inputs, Vector3 eye, Span<Vector4> vertices, bool sceneColour = false, bool additive = false)
     {
         var unit = new Vector3(transform.M11, transform.M12, transform.M13).Length();
+        var lift = Lift == 0 ? Vector3.Zero : Vector3.Normalize(Vector3.TransformNormal(Vector3.UnitY, transform)) * Lift;
         ReadOnlySpan<int> corners = [0, 1, 2, 0, 2, 3];
         var at = 0;
         for (var i = 0; i < Count * Stride; i += Stride)
@@ -217,11 +251,20 @@ public sealed record NativeParticleGroup(string Material, string Factory, float[
             var size = Row(Instances, i + 12);
             var toEye = eye - center;
             center += toEye * (size.W * unit / Math.Max(1e-6f, toEye.Length()));
-            if (Lift != 0) center += Vector3.Normalize(Vector3.TransformNormal(Vector3.UnitY, transform)) * Lift;
+            if (Lift != 0) center += lift;
             var velocity = Vector3.TransformNormal(Point(Instances, i + 16), transform);
             if (velocity.LengthSquared() < 1e-9f) velocity = Vector3.UnitY;
             // The factory rotates the UV corner (Y down); the simulation rotates the plane (Y up).
             var rotation = -Instances[i + 3];
+            if (Alignment == 4)
+            {
+                // Keep the locked face and turn the card within it. The velocity factory
+                // alone would roll the card toward the camera. Work in emitter space so
+                // orbiting the camera or moving the socket cannot change its heading.
+                var motion = Point(Instances, i + 16);
+                float u = Vector3.Dot(motion, Point(U, 0)), v = Vector3.Dot(motion, Point(V, 0));
+                if (u * u + v * v > 1e-12f) rotation = MathF.Atan2(u, v);
+            }
             // Signed tints (e.g. the Archdemon's cast ring) subtract a black plane from a
             // floating-point target. Additive light has a zero floor, but no upper HDR limit.
             var tint = Row(Instances, i + 4);
@@ -400,7 +443,7 @@ public sealed record NativeParticleGroup(string Material, string Factory, float[
 
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     internal Vector4[] MeshVertices(NativeParticleMesh mesh, Matrix4x4 transform, DxbcStageParameter[] inputs, int instance,
-        out Vector4[] constants, bool prepareVertices = true)
+        out Vector4[] constants, bool prepareVertices = true, Vector4[]? scratch = null)
     {
         constants = [];
         var start = instance * Stride;
@@ -412,16 +455,24 @@ public sealed record NativeParticleGroup(string Material, string Factory, float[
         // A flat receiver may deliberately have zero thickness. Only the normal transform needs an inverse.
         static float NonZero(float x) => MathF.CopySign(MathF.Max(MathF.Abs(x), 1e-4f), x);
         var basis = Matrix4x4.CreateScale(NonZero(scale.X), NonZero(scale.Y), NonZero(scale.Z)) * placement;
+        // UE3 applies the type-data turn before the particle's nonuniform scale.
+        // Keep vertices shared for local and instanced factories.
+        if (MeshTurn != Quaternion.Identity)
+        {
+            var turn = Matrix4x4.CreateFromQuaternion(MeshTurn);
+            world = turn * world;
+            basis = turn * basis;
+        }
         if (!Matrix4x4.Invert(basis, out var inverse)) return [];
         var normalTransform = Matrix4x4.Transpose(inverse);
         if (InstanceStream)
         {
-            constants = [
-                Row(Instances, start + 4), new(world.Translation, 0),
-                new(world.M11, world.M12, world.M13, 0),
-                new(world.M21, world.M22, world.M23, 0),
-                new(world.M31, world.M32, world.M33, 0)
-            ];
+            constants = scratch ?? new Vector4[InstanceVectors];
+            constants[0] = Row(Instances, start + 4);
+            constants[1] = new(world.Translation, 0);
+            constants[2] = new(world.M11, world.M12, world.M13, 0);
+            constants[3] = new(world.M21, world.M22, world.M23, 0);
+            constants[4] = new(world.M31, world.M32, world.M33, 0);
             if (!prepareVertices) return [];
             world = normalTransform = basis = Matrix4x4.Identity;
         }
@@ -429,7 +480,7 @@ public sealed record NativeParticleGroup(string Material, string Factory, float[
         {
             // The local factory takes positions through LocalToWorld, but the camera ray through
             // WorldToLocal before projecting it onto the original (unscaled) tangent frame.
-            constants = VertexConstants(transform);
+            constants = VertexConstants(transform, scratch: scratch);
             constants[0] = new(world.M11, world.M12, world.M13, 0);
             constants[1] = new(world.M21, world.M22, world.M23, 0);
             constants[2] = new(world.M31, world.M32, world.M33, 0);

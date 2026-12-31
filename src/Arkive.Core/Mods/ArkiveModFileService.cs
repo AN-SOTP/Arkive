@@ -1,3 +1,4 @@
+using System.Buffers;
 using System.Diagnostics.CodeAnalysis;
 using System.IO.Compression;
 using System.Security.Cryptography;
@@ -347,8 +348,14 @@ public static class ArkiveModFileService
         {
             if (edit is null || edit.Entry is not { Length: <= 400 } entry || !entry.StartsWith(OutfitLooks.Folder, StringComparison.OrdinalIgnoreCase) ||
                 entry.Contains("..", StringComparison.Ordinal) || entry.Any(c => c is < ' ' or > '~' or '\\') ||
-                edit.Slot is (< 0 or > 63) and not OutfitLooks.SettingsSlot)
+                edit.Slot is (< 0 or > 63) and not OutfitLooks.SettingsSlot and not OutfitLooks.ControllerSlot)
                 Refuse("ARK047", "An item look change names an invalid look or slot.");
+            if (edit.Controller)
+            {
+                if (!slots.Add(edit.Key) || !Meshes.SwimwearRig.ValidLink(edit))
+                    Refuse("ARK047", "Unexpected or duplicate secondary-motion link.");
+                continue;
+            }
             if (edit.Settings)
             {
                 // A change to the look's settings: twelve numbers, the game's own twelve, and no dyed material.
@@ -377,7 +384,7 @@ public static class ArkiveModFileService
         if (asset.Kind == UnifiedPackageAssetKind.ParticleSystem && asset.Particle is not null)
             return Particles.ParticleEffects.ContentSha256(asset.Particle.Patches);
         if (asset.Kind == UnifiedPackageAssetKind.PhysicsAsset && asset.Physics is not null)
-            return Particles.ParticleEffects.ContentSha256(asset.Physics.Patches);
+            return Physics.OutfitMotion.ContentHash(asset.Physics.Fit, asset.Physics.Patches);
         var files = string.Join("|", asset.Files
             .OrderBy(file => file.Role, StringComparer.Ordinal)
             .Select(file => $"{file.Role}:{file.Sha256.ToUpperInvariant()}"));
@@ -473,6 +480,10 @@ public static class ArkiveModFileService
             if (manifest.Assets.Count == 0)
                 Refuse("ARK047", "Item look changes go with the outfit meshes a mod changes; this mod changes none.");
             ValidateLooks(manifest.Looks);
+            foreach (var link in manifest.Looks.Edits.Where(e => e.Controller))
+                if (!manifest.Assets.Any(a => a != null && Meshes.SwimwearRig.IsRoute(a.Mesh?.ImportRoute) &&
+                    a.Target != null && Meshes.SwimwearRig.ValidLink(link, a.Target.ObjectName)))
+                    Refuse("ARK047", "A motion link must accompany its matching mesh.");
         }
 
         if (manifest.Assets.Any(asset => asset.Kind == UnifiedPackageAssetKind.PhysicsAsset) &&
@@ -491,6 +502,60 @@ public static class ArkiveModFileService
                 Refuse("ARK032", $"Asset {asset.AssetId} has an unsupported kind.");
             RequireText(asset.DisplayName, 200, "ARK033", "asset display name");
             ValidateTarget(asset);
+            if (asset.Physics?.Fit?.Motion?.Independent != null &&
+                (manifest.FormatVersion < ArkiveModFileFormat.IndependentMotionFormatVersion ||
+                 !manifest.Assets.Any(a => a?.Mesh?.ImportRoute == Meshes.OutfitHelperRig.AnatomicalRoute)))
+                Refuse("ARK055", "Independent motion requires format 16 and a compatible rigged mesh in the same mod.");
+            if (asset.Mesh?.ImportRoute == Meshes.SwimwearRig.CustomRoute &&
+                (manifest.FormatVersion < ArkiveModFileFormat.TransplantFormatVersion ||
+                 !manifest.Assets.Any(a => a?.Physics?.Fit?.Motion?.AnatomicalHelpers == true)))
+                Refuse("ARK054", "Custom Swimwear requires format 15 and the matching anatomical controller.");
+            if (Meshes.SwimwearRig.IsRoute(asset.Mesh?.ImportRoute) &&
+                (manifest.FormatVersion < ArkiveModFileFormat.SwimwearRigFormatVersion ||
+                 asset.Kind != UnifiedPackageAssetKind.SkeletalMesh ||
+                 !Meshes.SwimwearRig.Supports(asset.Target.ObjectName, asset.Target.SourceExportSha256) ||
+                 manifest.Looks?.Edits.Any(e => Meshes.SwimwearRig.ValidLink(e, asset.Target.ObjectName)) != true))
+                Refuse("ARK052", "Donor motion requires format 14, the verified Swimwear mesh and its matching controller link.");
+            if (asset.Physics?.Fit?.Motion is { AnatomicalHelpers: true, Valid: false } ||
+                manifest.FormatVersion < ArkiveModFileFormat.AnatomicalHelperFormatVersion &&
+                (asset.Mesh?.ImportRoute == Meshes.OutfitHelperRig.AnatomicalRoute ||
+                 asset.Physics?.Fit?.Motion?.AnatomicalHelpers == true))
+                Refuse("ARK053", "Anatomical Wavewear motion requires format 13 and its matching springs.");
+            if (manifest.FormatVersion < ArkiveModFileFormat.ControlledProbeFormatVersion &&
+                (asset.Mesh?.ImportRoute == Meshes.OutfitHelperRig.ControlledRoute ||
+                 asset.Physics?.Fit?.Motion?.ProbeMode == Physics.MotionProbeMode.Controlled))
+                Refuse("ARK053", "Controlled Wavewear probes require format 12.");
+            if (asset.Physics?.Fit?.Motion is { ProbeMode: not Physics.MotionProbeMode.None, Valid: false } ||
+                manifest.FormatVersion < ArkiveModFileFormat.ProbeFormatVersion &&
+                (asset.Mesh?.ImportRoute == Meshes.OutfitHelperRig.ProbeRoute ||
+                    asset.Physics?.Fit?.Motion is { ProbeMode: not Physics.MotionProbeMode.None }))
+                Refuse("ARK053", "Wavewear diagnostic markers require format 11 and a valid probe mode.");
+            if (asset.Physics?.Fit?.Motion is { StrongHelpers: true, ExtraSprings: false } ||
+                manifest.FormatVersion < ArkiveModFileFormat.StrongHelperFormatVersion &&
+                (asset.Mesh?.ImportRoute == Meshes.OutfitHelperRig.StrongRoute || asset.Physics?.Fit?.Motion?.StrongHelpers == true))
+                Refuse("ARK053", "The stronger Wavewear rig requires format 10 and its matching springs.");
+            if (Meshes.OutfitHelperRig.IsRoute(asset.Mesh?.ImportRoute) &&
+                (manifest.FormatVersion < ArkiveModFileFormat.HelperFormatVersion ||
+                 asset.Kind != UnifiedPackageAssetKind.SkeletalMesh ||
+                 !Meshes.OutfitHelperRig.Supports(asset.Target.ObjectName, asset.Target.SourceExportSha256,
+                     asset.Mesh?.ImportRoute == Meshes.OutfitHelperRig.AnatomicalRoute && manifest.FormatVersion >= ArkiveModFileFormat.IndependentMotionFormatVersion)))
+                Refuse("ARK053", "Extra motion requires the verified original mesh and matching mod format.");
+            if (manifest.FormatVersion >= ArkiveModFileFormat.IndependentMotionFormatVersion &&
+                asset.Mesh?.ImportRoute == Meshes.OutfitHelperRig.AnatomicalRoute &&
+                !manifest.Assets.Any(a => a?.Physics?.Fit?.Motion?.AnatomicalHelpers == true))
+                Refuse("ARK055", "The motion mesh requires its matching spring controller.");
+            if (asset.Physics?.Fit?.Motion?.ExtraSprings == true &&
+                (manifest.FormatVersion < ArkiveModFileFormat.HelperFormatVersion ||
+                 asset.Target.ObjectName != Physics.OutfitMotionResolver.Hips ||
+                 asset.Target.SourcePackageSha256 != Meshes.OutfitHelperRig.ControllerPackage))
+                Refuse("ARK053", "Extra springs require the tested Wavewear hip group and format 9.");
+            if (asset.Physics?.Fit?.Motion != null &&
+                (manifest.FormatVersion < ArkiveModFileFormat.MotionFormatVersion || asset.Kind != UnifiedPackageAssetKind.PhysicsAsset))
+                Refuse("ARK051", "Native outfit motion needs a version 7 physics asset.");
+            if (asset.Physics?.Fit?.Motion is { } tuning &&
+                ((tuning.Stiffness != 1 || tuning.Damping != 1) && manifest.FormatVersion < ArkiveModFileFormat.SpringTuningFormatVersion ||
+                 tuning.Damping != 1 && asset.Target.ObjectName != Physics.OutfitMotionResolver.Hips))
+                Refuse("ARK052", "Spring tuning requires format 8. Only hip springs support damping.");
             if (asset.Kind == UnifiedPackageAssetKind.Animation && manifest.FormatVersion < ArkiveModFileFormat.AnimationFormatVersion ||
                 asset.Kind != UnifiedPackageAssetKind.Animation && asset.Animation != null)
                 Refuse("ARK050", "Animation recipes require a version 6 animation asset.");
@@ -540,6 +605,7 @@ public static class ArkiveModFileService
     }
 
     internal static bool KindMatches(UnifiedPackageAssetKind kind, string className) =>
+        (kind == UnifiedPackageAssetKind.PhysicsAsset && Physics.OutfitMotion.IsGroup(className)) ||
         AssetTypes.Moddable.FirstOrDefault(type => type.ModKind == kind)?.AcceptsClass(className) == true;
 
     private static void ValidateAssetData(ArkiveModFileAsset asset)
@@ -600,7 +666,11 @@ public static class ArkiveModFileService
                 break;
             case UnifiedPackageAssetKind.PhysicsAsset:
                 var physics = asset.Physics;
-                if (physics?.Fit?.Shapes is not { Count: > 0 and <= 4096 } || physics.Patches is not { Count: > 0 and <= 8192 } ||
+                if (physics?.Fit?.Shapes is not { Count: <= 4096 } || physics.Fit.IsEmpty ||
+                    Physics.OutfitMotion.IsGroup(asset.Target.ClassName) != (physics.Fit.Motion != null) ||
+                    physics.Fit.Motion is { } motion && (physics.Fit.Shapes.Count != 0 || !motion.Valid) ||
+                    physics.Patches is not { Count: <= 8192 } ||
+                    physics.Patches.Count == 0 && physics.Fit.Motion?.Independent == null ||
                     files.Count != 0 || asset.Texture is not null || asset.Mesh is not null || asset.Material is not null ||
                     asset.Particle is not null)
                     Refuse("ARK048", $"Physics asset {asset.AssetId} must contain only its body shape changes and their value patches.");
@@ -755,28 +825,39 @@ public static class ArkiveModFileService
     {
         await using var stream = new FileStream(
             path, FileMode.Open, FileAccess.Read, FileShare.Read,
-            BufferBytes, FileOptions.Asynchronous | FileOptions.SequentialScan);
-        return Convert.ToHexString(await SHA256.HashDataAsync(stream, cancellationToken).ConfigureAwait(false));
+            1, FileOptions.Asynchronous | FileOptions.SequentialScan);
+        return await HashStreamAsync(stream, cancellationToken).ConfigureAwait(false);
     }
 
+    internal static Task<string> HashStreamAsync(FileStream stream, CancellationToken cancellationToken) =>
+        CopyAndHashAsync(stream, Stream.Null, stream.Length, null, cancellationToken);
+
     private static async Task<string> CopyAndHashAsync(
-        Stream input, Stream output, long expectedBytes, string sizeCode, CancellationToken cancellationToken)
+        Stream input, Stream output, long expectedBytes, string? sizeCode, CancellationToken cancellationToken)
     {
         using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
-        var buffer = new byte[BufferBytes];
-        long total = 0;
-        int read;
-        while ((read = await input.ReadAsync(buffer, cancellationToken).ConfigureAwait(false)) > 0)
+        // One large mod can have thousands of entries. Rent a bounded block, not a new
+        // megabyte per entry. Large archives also avoid a task per 4 KiB read.
+        var buffer = ArrayPool<byte>.Shared.Rent((int)Math.Clamp(expectedBytes, 4096, BufferBytes));
+        try
         {
-            total += read;
-            if (total > expectedBytes)
-                Refuse(sizeCode, "An archive entry expanded beyond its declared size.");
-            hash.AppendData(buffer, 0, read);
-            await output.WriteAsync(buffer.AsMemory(0, read), cancellationToken).ConfigureAwait(false);
+            long total = 0;
+            int read;
+            while ((read = await input.ReadAsync(buffer, cancellationToken).ConfigureAwait(false)) > 0)
+            {
+                total += read;
+                if (sizeCode != null && total > expectedBytes)
+                    Refuse(sizeCode, "An archive entry expanded beyond its declared size.");
+                hash.AppendData(buffer, 0, read);
+                if (output != Stream.Null)
+                    await output.WriteAsync(buffer.AsMemory(0, read), cancellationToken).ConfigureAwait(false);
+            }
+            if (sizeCode != null && total != expectedBytes)
+                Refuse(sizeCode, "An archive entry is shorter than its declared size.");
+            if (output != Stream.Null) await output.FlushAsync(cancellationToken).ConfigureAwait(false);
+            return Convert.ToHexString(hash.GetHashAndReset());
         }
-        if (total != expectedBytes) Refuse(sizeCode, "An archive entry is shorter than its declared size.");
-        await output.FlushAsync(cancellationToken).ConfigureAwait(false);
-        return Convert.ToHexString(hash.GetHashAndReset());
+        finally { ArrayPool<byte>.Shared.Return(buffer); }
     }
 
     [DoesNotReturn]

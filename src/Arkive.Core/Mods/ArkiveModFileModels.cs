@@ -11,7 +11,17 @@ public static class ArkiveModFileFormat
 {
     public const string Extension = ".arkive";
     public const string FormatId = "arkive.mod";
-    public const int CurrentFormatVersion = 6;
+    public const int CurrentFormatVersion = 16;
+    public const int IndependentMotionFormatVersion = 16;
+    public const int TransplantFormatVersion = 15;
+    public const int SwimwearRigFormatVersion = 14;
+    public const int AnatomicalHelperFormatVersion = 13;
+    public const int ControlledProbeFormatVersion = 12;
+    public const int ProbeFormatVersion = 11;
+    public const int StrongHelperFormatVersion = 10;
+    public const int HelperFormatVersion = 9;
+    public const int SpringTuningFormatVersion = 8;
+    public const int MotionFormatVersion = 7;
     public const int AnimationFormatVersion = 6;
     public const int NightmareFormatVersion = 5;
     // Version 2 added game table edits (GameData), version 3 item look edits (Looks) and version 4 physics assets; mods
@@ -21,6 +31,21 @@ public static class ArkiveModFileFormat
     public const int PhysicsFormatVersion = 4;
 
     public static int VersionFor(ArkiveModFileManifest manifest) =>
+        manifest.Assets.Any(a => a.Physics?.Fit?.Motion?.Independent != null) ? IndependentMotionFormatVersion :
+        manifest.Assets.Any(a => a.Mesh?.ImportRoute == Meshes.SwimwearRig.CustomRoute) ? TransplantFormatVersion :
+        manifest.Assets.Any(a => a.Mesh?.ImportRoute == Meshes.SwimwearRig.Route) ? SwimwearRigFormatVersion :
+        manifest.Assets.Any(a => a.Physics?.Fit?.Motion?.AnatomicalHelpers == true ||
+            a.Mesh?.ImportRoute == Meshes.OutfitHelperRig.AnatomicalRoute) ? AnatomicalHelperFormatVersion :
+        manifest.Assets.Any(a => a.Physics?.Fit?.Motion?.ProbeMode == Physics.MotionProbeMode.Controlled ||
+            a.Mesh?.ImportRoute == Meshes.OutfitHelperRig.ControlledRoute) ? ControlledProbeFormatVersion :
+        manifest.Assets.Any(a => a.Physics?.Fit?.Motion is { ProbeMode: not Physics.MotionProbeMode.None } ||
+            a.Mesh?.ImportRoute == Meshes.OutfitHelperRig.ProbeRoute) ? ProbeFormatVersion :
+        manifest.Assets.Any(a => a.Physics?.Fit?.Motion?.StrongHelpers == true ||
+            a.Mesh?.ImportRoute == Meshes.OutfitHelperRig.StrongRoute) ? StrongHelperFormatVersion :
+        manifest.Assets.Any(a => a.Physics?.Fit?.Motion?.ExtraSprings == true ||
+            a.Mesh?.ImportRoute == Meshes.OutfitHelperRig.Route) ? HelperFormatVersion :
+        manifest.Assets.Any(a => a.Physics?.Fit?.Motion is { Stiffness: not 1 } or { Damping: not 1 }) ? SpringTuningFormatVersion :
+        manifest.Assets.Any(a => a.Physics?.Fit?.Motion != null) ? MotionFormatVersion :
         manifest.Assets.Any(a => a.Kind == UnifiedPackageAssetKind.Animation) ? AnimationFormatVersion :
         manifest.NightmareWarnings is not null ? NightmareFormatVersion :
         manifest.Assets.Any(asset => asset.Kind == UnifiedPackageAssetKind.PhysicsAsset) ? PhysicsFormatVersion

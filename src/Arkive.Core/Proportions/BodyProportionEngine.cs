@@ -43,14 +43,19 @@ public static partial class BodyProportionEngine
     public sealed class UnknownBodyException(string message) : Exception(message);
 
     /// <param name="objectName">The mesh's object name, which identifies tuned NPCs.</param>
+    /// <param name="settings">For a fixed preset only. The interactive editor needs every slider basis.</param>
     public static BodyProportionModel Build(byte[] glb, BodyProportionFollow follow, BodyProfile? profile = null, string? objectName = null,
-        (byte[] Glb, BodyProportionModel Model)? lower = null)
+        (byte[] Glb, BodyProportionModel Model)? lower = null, IReadOnlyDictionary<string, double>? settings = null)
     {
         var container = GlbContainer.Parse(glb);
         var (bones, jointNames) = RestBones(container);
         profile ??= BodyProfiles.Detect(bones, objectName)
             ?? throw new UnknownBodyException("This mesh's skeleton is not one of the bodies Arkive has tuned.");
         var meshes = new List<BodyProportionMeshBasis>();
+        bool Active(string id) => settings is null || settings.TryGetValue(id, out var value) && value != 0;
+        // Both rear fields share one anchor, including when the matching lower piece supplies it.
+        bool rear = Active("thighs") || Active("thighDepth");
+        var zones = profile.Zones.Where(z => Active(z.Id) || (rear && z.Id is "thighs" or "thighDepth")).ToArray();
         var reference = lower is { } piece && piece.Model.Profile.Id == profile.Id && piece.Model.Follow == follow
             ? new Lazy<RearSurface?[]>(() => LowerSurfaces(piece.Glb, piece.Model)) : null;
         var seen = new HashSet<int>();
@@ -65,18 +70,26 @@ public static partial class BodyProportionEngine
             var vertices = sets.SelectMany(set => ReadVertices(container, set.Attributes, jointNames)).ToArray();
             looseVertices += vertices.Count(vertex => vertex.Loose > 0.01f);
             hairVertices += vertices.Count(vertex => vertex.Hair > 0.01f);
-            var shaper = new Shaper(profile, bones, vertices);
-            var followers = vertices.Select(vertex => Math.Min(1f, (follow.LooseClothing ? vertex.Loose : 0) + (follow.Hair ? vertex.Hair : 0))).ToArray();
-            var transfer = followers.Any(weight => weight > 0.01f) ? new FollowTransfer(vertices, followers, shaper.Height) : null;
+            var shaper = new Shaper(profile, bones, vertices, follow);
+            FollowTransfer? transfer = null;
+            bool needsTransfer = (follow.LooseClothing && vertices.Any(v => v.Loose > 0)) ||
+                                 (follow.Hair && vertices.Any(v => v.Hair > 0));
             var offsets = new Dictionary<string, float[]>(StringComparer.Ordinal);
-            foreach (var zone in profile.Zones)
+            foreach (var zone in zones)
             {
                 var offset = shaper.Offsets(zone.Id);
                 if (offset is null) continue;
-                transfer?.Apply(offset);
+                // Soft volumes already include the hanging layer at its own position.
+                // Nearest-point transfer can jump between opposite legs on a skirt.
+                if (needsTransfer && zone.Id is not ("bellyFat" or "thighFat"))
+                {
+                    transfer ??= new FollowTransfer(vertices, vertices.Select(vertex => Math.Min(1f,
+                        (follow.LooseClothing ? vertex.Loose : 0) + (follow.Hair ? vertex.Hair : 0))).ToArray(), shaper.Height);
+                    transfer.Apply(offset);
+                }
                 offsets[zone.Id] = offset;
             }
-            if (!profile.IsNpc && bones.TryGetValue("bip001-pelvis", out var pelvis))
+            if (rear && !profile.IsNpc && bones.TryGetValue("bip001-pelvis", out var pelvis))
                 FitRearClothing(container, mesh, sets, vertices, offsets, pelvis, shaper.Height, follow, reference, meshIndex);
             meshes.Add(new BodyProportionMeshBasis(meshIndex, (string?)mesh["name"] ?? $"mesh {meshIndex}", vertices.Length, offsets));
         }
@@ -171,6 +184,10 @@ public static partial class BodyProportionEngine
             move[groups[vertex]] = after[vertex] - before[vertex];
         }
         var edges = new HashSet<(int, int)>();
+        void AddEdge(int x, int y)
+        {
+            if (x != y) edges.Add(x < y ? (x, y) : (y, x));
+        }
         foreach (var primitive in mesh["primitives"]!.AsArray())
         {
             if (primitive?["indices"] is null || VertexStart(sets, primitive) is not { } first) continue;
@@ -180,8 +197,9 @@ public static partial class BodyProportionEngine
                 var a = groups[first + container.ReadInt(indices, corner, 0)];
                 var b = groups[first + container.ReadInt(indices, corner + 1, 0)];
                 var c = groups[first + container.ReadInt(indices, corner + 2, 0)];
-                foreach (var (x, y) in new[] { (a, b), (b, c), (c, a) })
-                    if (x != y) edges.Add(x < y ? (x, y) : (y, x));
+                AddEdge(a, b);
+                AddEdge(b, c);
+                AddEdge(c, a);
             }
         }
         var factor = new float[keys.Count];
@@ -262,11 +280,12 @@ public static partial class BodyProportionEngine
                 // Area-weighted face directions.
                 var oldFace = Vector3.Cross(before[b] - before[a], before[c] - before[a]);
                 var newFace = Vector3.Cross(after[b] - after[a], after[c] - after[a]);
-                foreach (var corner3 in new[] { a, b, c })
-                {
-                    oldSurface[groups[corner3]] += oldFace;
-                    newSurface[groups[corner3]] += newFace;
-                }
+                oldSurface[groups[a]] += oldFace;
+                oldSurface[groups[b]] += oldFace;
+                oldSurface[groups[c]] += oldFace;
+                newSurface[groups[a]] += newFace;
+                newSurface[groups[b]] += newFace;
+                newSurface[groups[c]] += newFace;
             }
         }
         for (var vertex = 0; vertex < before.Length; vertex++)
@@ -324,7 +343,7 @@ public static partial class BodyProportionEngine
     /// <summary>True when every setting is zero, so applying them would change nothing.</summary>
     public static bool IsNeutral(IReadOnlyDictionary<string, double> settings) => settings.Values.All(value => Math.Abs(value) < 1e-6);
 
-    private static (Dictionary<string, Vector3> Bones, string[] Joints) RestBones(GlbContainer container)
+    internal static (Dictionary<string, Vector3> Bones, string[] Joints) RestBones(GlbContainer container)
     {
         var skin = container.Json["skins"]?[0]?.AsObject()
             ?? throw new InvalidDataException("The GLB has no skeleton.");
@@ -387,6 +406,24 @@ public static partial class BodyProportionEngine
 
     private static Vertex[] ReadVertices(GlbContainer container, JsonObject attributes, string[] jointNames)
     {
+        // An anatomical helper takes part of its own parent's weight. Count it
+        // as the parent for shaping only, leaving the actual skin untouched.
+        // Require the parent-child link: numbered names alone are not evidence.
+        var nodes = container.Json["nodes"]!;
+        var jointsInSkin = container.Json["skins"]![0]!["joints"]!;
+        var shapeBones = jointNames;
+        for (var i = 0; i < jointNames.Length; i++)
+        {
+            if (!jointNames[i].EndsWith("_900", StringComparison.Ordinal)) continue;
+            var helper = Meshes.OutfitHelperRig.Anatomical.FirstOrDefault(h => h.Name.Equals(jointNames[i], StringComparison.OrdinalIgnoreCase));
+            if (helper is null) continue;
+            var parent = helper.Parent;
+            var p = Array.FindIndex(jointNames, n => n.Equals(parent, StringComparison.OrdinalIgnoreCase));
+            if (p < 0 || nodes[(int)jointsInSkin[p]!]!["children"]?.AsArray()
+                .Any(child => (int)child! == (int)jointsInSkin[i]!) != true) continue;
+            if (ReferenceEquals(shapeBones, jointNames)) shapeBones = (string[])jointNames.Clone();
+            shapeBones[i] = parent;
+        }
         var positions = container.Accessor((int)attributes["POSITION"]!);
         var joints = container.Accessor((int)attributes["JOINTS_0"]!);
         var weights = container.Accessor((int)attributes["WEIGHTS_0"]!);
@@ -401,7 +438,7 @@ public static partial class BodyProportionEngine
                 if (weight <= 0) continue;
                 var joint = container.ReadInt(joints, vertex, slot);
                 if (joint >= jointNames.Length) continue;
-                var bone = jointNames[joint];
+                var bone = shapeBones[joint];
                 influences.Add((bone, weight));
                 if (HairBone().IsMatch(bone)) hair += weight;
                 else if (LooseBone().IsMatch(bone)) loose += weight;
@@ -491,11 +528,13 @@ public static partial class BodyProportionEngine
     }
 
     /// <summary>Computes each area's offsets for one mesh. Arkive's GLBs face +X with +Y up; the left side is -Z.</summary>
-    private sealed class Shaper(BodyProfile profile, IReadOnlyDictionary<string, Vector3> bones, Vertex[] vertices)
+    private sealed class Shaper(BodyProfile profile, IReadOnlyDictionary<string, Vector3> bones, Vertex[] vertices, BodyProportionFollow follow)
     {
         public float Height { get; } = bones.TryGetValue("bip001-head", out var head) ? head.Y : 1f;
 
         private readonly bool _breastBones = bones.ContainsKey("b_l_breast_00") && bones.ContainsKey("b_r_breast_00");
+        private readonly float? _chestY = bones.TryGetValue(profile.Chest.Bone, out var chestBone) ? chestBone.Y : null;
+        private readonly float? _neckY = bones.TryGetValue("bip001-neck", out var neckBone) ? neckBone.Y : null;
 
         public float[]? Offsets(string zone)
         {
@@ -536,6 +575,8 @@ public static partial class BodyProportionEngine
             "waistWidth" => Waist(vertex, Vector3.UnitZ),
             "waistDepth" => Waist(vertex, Vector3.UnitX),
             "belly" => Landmark(vertex, profile.Belly, null, depth: 1.2f, Shape.Size),
+            "bellyFat" or "bellyUpper" or "bellyLower" or "flanks" or "hipCurve" or "buttocksLower" => Contour(vertex, zone),
+            "thighFat" or "innerThigh" or "outerThigh" or "frontThigh" => LegContour(vertex, zone),
             "hips" => Hips(vertex),
             "buttocks" => Buttocks(vertex, Shape.Size),
             "buttocksWidth" => Buttocks(vertex, Shape.Width),
@@ -571,6 +612,89 @@ public static partial class BodyProportionEngine
 
         private Vector3 Bone(string name) => bones.TryGetValue(name, out var position) ? position : Vector3.Zero;
 
+        // Shape the whole stack of skin and clothing by its projected position rather than
+        // distance to a 3D centre. Otherwise the underlying layer can overtake the garment.
+        private Vector3 Contour(Vertex vertex, string zone)
+        {
+            if (Height <= 0 || !bones.TryGetValue("bip001-pelvis", out var pelvis) ||
+                !bones.TryGetValue(profile.Belly.Bone, out var spine)) return default;
+            var weight = zone == "bellyFat" ? SoftWeight(vertex) : TorsoWeight(vertex);
+            if (weight == 0) return default;
+            var p = (vertex.Position - pelvis) / Height;
+            var belly = (spine.Y - pelvis.Y) / Height + (float)profile.Belly.Up;
+            float Band(float centre, float radius) => 1 - Smooth(Math.Abs(p.Y - centre), 0, radius);
+            var side = Math.Sign(p.Z) * Smooth(Math.Abs(p.Z), .015f, .075f);
+            var forward = p.X - (spine.X - pelvis.X) / Height;
+            if (zone == "bellyFat")
+            {
+                // One continuous envelope across the waistband, ribs and chest. Use rest-pose
+                // landmarks rather than the bounds of the current garment so split pieces agree.
+                float chest = _chestY is { } upper ? (upper - pelvis.Y) / Height + (float)profile.Chest.Up : belly + .15f;
+                float top = _neckY is { } neck ? (neck - pelvis.Y) / Height - .01f : chest + .08f;
+                if (top <= belly + .08f) return default;
+                chest = Math.Clamp(chest, belly + .04f, top - .04f);
+                float rise = Smooth(p.Y, belly, chest);
+                float volume = Smooth(p.Y, belly - .102f, belly) * (1 - .69f * rise)
+                    * (1 - Smooth(p.Y, chest, top));
+                if (volume == 0) return default;
+                // Carry the front and side layers together without widening the shoulders.
+                float across = Math.Abs(p.Z);
+                float reach = (1 - Smooth(new Vector2(p.X, p.Z).Length(), .135f, .22f))
+                    * (1 - rise * Smooth(across, .08f, .13f));
+                return new Vector3(
+                    .036f * Smooth(forward, -.005f, .05f) * (1 - Smooth(across, .008f + .022f * rise, .116f)),
+                    0, .014f * side * Smooth(forward, -.064f, .028f)) * (volume * weight * reach * Height);
+            }
+            var face = Smooth(forward, 0, .042f) * (1 - Smooth(Math.Abs(p.Z), 0, .11f));
+            var rear = Smooth(-p.X, .01f, .06f) * (1 - Smooth(Math.Abs(p.Z), .04f, .115f));
+            var offset = zone switch
+            {
+                "bellyUpper" => Vector3.UnitX * (.042f * face * Band(belly + .035f, .085f)),
+                "bellyLower" => Vector3.UnitX * (.055f * face * Band(belly - .022f, .078f)),
+                "flanks" => Vector3.UnitZ * (.032f * side * Band(belly + .015f, .082f)),
+                "hipCurve" => Vector3.UnitZ * (.038f * side * Band(-.018f, .10f)),
+                _ => -Vector3.UnitX * (.042f * rear * Band((float)profile.Buttocks.Up - .035f, .063f))
+            };
+            return offset * (weight * Height);
+        }
+
+        private Vector3 LegContour(Vertex vertex, string zone)
+        {
+            if (Height <= 0 || !bones.TryGetValue("bip001-pelvis", out var pelvis)) return default;
+            float z = (vertex.Position.Z - pelvis.Z) / Height;
+            if (z == 0 && zone == "thighFat") return default;
+            float side = Math.Sign(z);
+            var name = side < 0 ? "l" : "r";
+            if (!bones.TryGetValue($"bip001-{name}-thigh", out var start) ||
+                !bones.TryGetValue($"bip001-{name}-calf", out var end)) return default;
+            var axis = end - start;
+            if (axis.LengthSquared() < 1e-6f) return default;
+            float t = Vector3.Dot(vertex.Position - start, axis) / axis.LengthSquared();
+            if (t <= 0 || t >= .93f) return default;
+            var radial = (vertex.Position - start - t * axis) / Height;
+            var amount = Height * Smooth(t, 0, .26f) * (1 - Smooth(t, .28f, .93f));
+            if (zone == "thighFat")
+            {
+                // Use the same leg axis on skin and fabric. Round out the back too,
+                // but keep the knee and the top of the thigh anchored. Fade to zero
+                // at the centre seam even on a skirt spanning both legs.
+                amount *= SoftWeight(vertex) * (1 - Smooth(radial.Length(), .102f, .19f));
+                var girth = MathF.Sqrt(radial.X * radial.X + radial.Z * radial.Z + .035f * .035f);
+                var gap = Math.Abs(z);
+                var across = side * radial.Z >= 0 ? .024f : .012f * gap / (gap + .028f);
+                return new Vector3(.023f * radial.X * Smooth(gap, 0, .035f), 0, across * radial.Z) * (amount / girth);
+            }
+            amount *= TorsoWeight(vertex);
+            return zone switch
+            {
+                "frontThigh" => Vector3.UnitX * (amount * .032f * Smooth(radial.X, .004f, .055f)),
+                "outerThigh" => Vector3.UnitZ * (amount * .037f * side * Smooth(side * radial.Z, 0, .055f)),
+                // Keep positive changes inside half of the remaining gap.
+                _ => -Vector3.UnitZ * (amount * Math.Min(.032f, Math.Abs(z)) * side *
+                    Smooth(-side * radial.Z, 0, .045f) * Smooth(Math.Abs(z), 0, .022f))
+            };
+        }
+
         private static Vector3 Sides(Func<string, Vector3> side) => side("l") + side("r");
 
         private static readonly string[] TorsoBones =
@@ -578,6 +702,8 @@ public static partial class BodyProportionEngine
             "bip001-pelvis", "bip001-spine", "bip001-spine1", "bip001-spine2", "bip001-l-clavicle", "bip001-r-clavicle",
             "bip001-l-thigh", "bip001-r-thigh", "b_thightwist_l_01", "b_thightwist_r_01", "b_hip_l_01", "b_hip_r_01",
             "b_l_breast_00", "b_l_breast_01", "b_l_breast_02", "b_r_breast_00", "b_r_breast_01", "b_r_breast_02",
+            "b_hipmorphing_l_01", "b_hipmorphing_r_01", "b_l_bust_00", "b_r_bust_00",
+            "b_l_bust_01", "b_r_bust_01", "b_l_bust_03", "b_r_bust_03", "b_bust",
         ];
 
         /// <summary>
@@ -586,6 +712,25 @@ public static partial class BodyProportionEngine
         /// trunk areas are shaped by place alone; that keeps overlapping pieces moving together.
         /// </summary>
         private static float TorsoWeight(Vertex vertex) => Smooth(Weight(vertex, TorsoBones), 0.05f, 0.5f);
+
+        // A belt or skirt may blend from the pelvis to its own rig over a few
+        // millimetres. Follow the same volume on both sides of that transition.
+        private float SoftWeight(Vertex vertex)
+        {
+            var weight = Weight(vertex, SoftContourBones);
+            if (follow.LooseClothing)
+            {
+                weight += vertex.Loose;
+                foreach (var (bone, value) in vertex.Influences)
+                    if (bone.StartsWith("b_av_", StringComparison.OrdinalIgnoreCase) &&
+                        bone.Contains("_line_", StringComparison.OrdinalIgnoreCase)) weight += value;
+            }
+            return Smooth(weight, .05f, .5f);
+        }
+
+        // Some outfits distribute the chest over all five motion links.
+        private static readonly string[] SoftContourBones =
+            [.. TorsoBones, "b_l_bust_02", "b_r_bust_02", "b_l_bust_04", "b_r_bust_04"];
 
         private static float Smooth(float value, float from, float to)
         {

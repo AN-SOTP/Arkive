@@ -1,4 +1,6 @@
+using System.Buffers;
 using System.Collections.Concurrent;
+using System.Runtime.CompilerServices;
 using System.Security.Cryptography;
 using System.Text.Json;
 using Arkive.Core.Tweaks;
@@ -33,8 +35,21 @@ public sealed record ArkiveModLibraryEntry(
 {
     public string? AuthoredForPackageProjectId { get; init; }
 
-    public ArkiveModAssetBinding? BindingFor(string assetId) => Bindings.FirstOrDefault(binding =>
-        binding.AssetId.Equals(assetId, StringComparison.OrdinalIgnoreCase));
+    // Key by the frozen array, not the record: a 'with' replacing Bindings must not
+    // inherit a stale index, while priority/enabled changes can share it.
+    private static readonly ConditionalWeakTable<ArkiveModAssetBinding[], Dictionary<string, ArkiveModAssetBinding>> ByAsset = new();
+
+    public ArkiveModAssetBinding? BindingFor(string assetId)
+    {
+        if (Bindings is not ArkiveModAssetBinding[] { Length: >= 16 } items)
+            return Bindings.FirstOrDefault(binding => binding.AssetId.Equals(assetId, StringComparison.OrdinalIgnoreCase));
+        return ByAsset.GetValue(items, static bindings =>
+        {
+            var map = new Dictionary<string, ArkiveModAssetBinding>(bindings.Length, StringComparer.OrdinalIgnoreCase);
+            foreach (var binding in bindings) map.TryAdd(binding.AssetId, binding);
+            return map;
+        }).GetValueOrDefault(assetId);
+    }
 }
 
 public sealed record ArkiveModLibraryManifest(
@@ -51,8 +66,23 @@ public sealed record ArkiveModLibraryManifest(
     public ArkiveModLibraryEntry? AuthoredFor(string packageProjectId) => Mods.FirstOrDefault(mod =>
         packageProjectId.Equals(mod.AuthoredForPackageProjectId, StringComparison.OrdinalIgnoreCase));
 
+    private static readonly ConditionalWeakTable<ArkiveModLibraryEntry[],
+        Dictionary<string, (ArkiveModLibraryEntry Mod, ArkiveModAssetBinding Binding)>> Owners = new();
+
     public (ArkiveModLibraryEntry Mod, ArkiveModAssetBinding Binding)? FindOwner(string editId)
     {
+        if (Mods is ArkiveModLibraryEntry[] items)
+        {
+            var owners = Owners.GetValue(items, static mods =>
+            {
+                var map = new Dictionary<string, (ArkiveModLibraryEntry, ArkiveModAssetBinding)>(StringComparer.OrdinalIgnoreCase);
+                foreach (var mod in mods)
+                foreach (var binding in mod.Bindings)
+                    map.TryAdd(binding.EditId, (mod, binding));
+                return map;
+            });
+            return owners.TryGetValue(editId, out var owner) ? owner : null;
+        }
         foreach (var mod in Mods)
         {
             var binding = mod.Bindings.FirstOrDefault(item =>
@@ -130,19 +160,24 @@ public sealed class ArkiveModLibrary
     {
         if (!File.Exists(ManifestPath))
             return new ArkiveModLibraryManifest(CurrentSchemaVersion, DateTimeOffset.UtcNow, null, []);
-        byte[] bytes;
-        await using (var stream = new FileStream(
-                         ManifestPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete,
-                         64 * 1024, FileOptions.Asynchronous | FileOptions.SequentialScan))
+        await using var stream = new FileStream(
+            ManifestPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete,
+            1, FileOptions.Asynchronous | FileOptions.SequentialScan);
+        // A selection can reread tens of MB several times. Share only the scratch
+        // storage, never the check: same-size changes with identical dates count.
+        var length = checked((int)stream.Length);
+        var buffer = ArrayPool<byte>.Shared.Rent(length);
+        try
         {
-            // Writes replace this file atomically. Avoid copying a second full-size buffer on each selection change.
-            bytes = GC.AllocateUninitializedArray<byte>(checked((int)stream.Length));
-            await stream.ReadExactlyAsync(bytes, cancellationToken).ConfigureAwait(false);
-            if (stream.Length != bytes.Length) throw new IOException("The mod library changed during the read.");
+            await stream.ReadExactlyAsync(buffer.AsMemory(0, length), cancellationToken).ConfigureAwait(false);
+            if (stream.Length != length) throw new IOException("The mod library changed during the read.");
+            return ParseManifest(buffer.AsSpan(0, length));
         }
-        // The file embeds every mod's manifest (tens of MB with large mods) and is read several times for each
-        // change in the Mods list. Parsing it takes most of a second; checking its bytes are the ones parsed last
-        // takes a few milliseconds, and unlike a size and time check it cannot miss a write.
+        finally { ArrayPool<byte>.Shared.Return(buffer); }
+    }
+
+    private ArkiveModLibraryManifest ParseManifest(ReadOnlySpan<byte> bytes)
+    {
         var sha256 = SHA256.HashData(bytes);
         if (_loaded is { } loaded && loaded.Sha256.AsSpan().SequenceEqual(sha256))
             return loaded.Manifest;

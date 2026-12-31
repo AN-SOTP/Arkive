@@ -40,6 +40,7 @@ public sealed record GameShaderPlan(
     public int? RoughnessFloorSlot { get; init; }
     public int? SortingSlot { get; init; }
     public bool RealPbr { get; init; }
+    public SkinShaderLayout? SkinLayout { get; init; }
     public CharacterLightPlan? Directional { get; init; }
     public bool ZeroOffset { get; init; }
 }
@@ -275,6 +276,19 @@ public static class GameShaderMaterial
         try
         {
             assembly = DxbcDisassembler.Disassemble(dxbc);
+            if (sceneTexture == null && exactBindings && pixelShaderId == map.BasePassPixelShaderId &&
+                material.ReferencedTextures is { } referenced &&
+                referenced.Count(name => name.Equals("statefx_default", StringComparison.OrdinalIgnoreCase)) == 1)
+            {
+                var candidates = slotParameters.Where(p => p.Value.Parameter == null &&
+                    !samplers.ContainsKey($"ark_gt{p.Key}") && !neutralSlots.ContainsKey(p.Key) &&
+                    CharacterShaderLayout.ReadsStateAtlas(assembly, p.Key)).Select(p => p.Key).ToArray();
+                if (candidates is [var state] && textureUrl("statefx_default") is string atlas)
+                {
+                    samplers[$"ark_gt{state}"] = atlas;
+                    settings[$"ark_gt{state}"] = sampling("statefx_default");
+                }
+            }
             var screen = sceneTexture is not null && assembly.Contains("cb2[0]", StringComparison.Ordinal);
             var colours = screen ? DxbcGlslTranslator.ColourSamples(assembly) : [];
             var depth = screen && assembly.Contains("cb2[1]", StringComparison.Ordinal);
@@ -432,6 +446,21 @@ public static class GameShaderMaterial
         var unlit = IsUnlit(translation.Function);
         if (unlit) notes.Add("Effect material: shown as the light it emits.");
         var albedo = translation.Outputs.Contains(3) && !unlit ? 3 : 0;
+        SkinShaderLayout? skinLayout = null;
+        const string factory = "fgpuskinvertexfactory";
+        if (character && map.VertexFactoryPixelShaders?.GetValueOrDefault(factory) == pixelShaderId &&
+            map.VertexFactoryVertexShaders?.GetValueOrDefault(factory) is string vertex)
+        {
+            try
+            {
+                if (index.ReadShader(vertex, map.CacheIndex) is { } code)
+                    skinLayout = SkinShaderLayout.Read(code, dxbc);
+            }
+            catch (Exception e) when (e is IOException or InvalidDataException or FormatException or NotSupportedException)
+            {
+                notes.Add($"Using default vertex inputs for {map.FriendlyName}. {e.Message}");
+            }
+        }
         CharacterLightPlan? directional = null;
         if (character && albedo == 3 && !realPbr)
         {
@@ -471,6 +500,7 @@ public static class GameShaderMaterial
             RoughnessFloorSlot = floor,
             SortingSlot = character && map.FriendlyName.Contains("AutoSorting", StringComparison.OrdinalIgnoreCase)
                 ? CharacterShaderLayout.SortingSlot(assembly) : null,
+            SkinLayout = skinLayout,
             Directional = directional,
             Animations = animations.Count > 0 ? animations : null,
             Sampling = settings,

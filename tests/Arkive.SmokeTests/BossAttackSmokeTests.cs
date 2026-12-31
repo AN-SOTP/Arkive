@@ -12,12 +12,20 @@ internal static class BossAttackSmokeTests
     public static IReadOnlyList<SmokeTestCase> Cases { get; } =
     [
         new("boss arenas prefer the legacy Gate 5 fight over the intro and raid spawns over practice", TestArenaOrder),
+        new("boss snapshots apply combat layer events to lights and meshes without modifying the map", TestArenaLayers),
+        new("prefers the placed boss over its detached parts and keeps guardian cameos separate", TestPlacedLook),
+        new("reads placed breakables using deployment coordinates and exact prop models", TestArenaProps),
         new("boss arena placements validate the zone, actor names, coordinates and NPC count", TestArena),
+        new("Aegir requires opposing rooms, centred footprints and complete platform bands", TestAegir),
+        new("Palace and Ivory Tower floors require a complete local stage", TestStageFloors),
+        new("Astalgia selects the complete nine-tile floor at the final boss, excluding lower copies", TestAstalgia),
         new("Final Day assembles one intact platform from the two fractured floor sets", TestFinalDay),
         new("boss arena platform sections require all four distinct rotations at one origin", TestPlatform),
         new("boss arena alternates preserve spawn offsets and require matching geometry in different lighting", TestAlternates),
         new("boss attacks read a monster action's hits, ground warnings and conditional stage moves", TestAttack),
         new("boss attacks only launch explosions enabled for a damage check outcome", TestEnabledEffects),
+        new("particle playback skips disabled takes and reads socketed effect meshes", TestParticlePlayback),
+        new("direct hits and warnings rotate independently when a pattern reuses a skill row", TestActionTurns),
         new("timed moves use the stage's recorded destination, including backward jumps", TestStageLinks),
         new("boss attack status and area tests include a bounded no-match branch", TestBranchFallback),
         new("boss attack variants keep their own branch targets and Just Guard warnings", TestVariants),
@@ -28,6 +36,26 @@ internal static class BossAttackSmokeTests
         new("boss attack titles put the developers' Korean names into English", TestTitles),
         new("a monster's look gives each socketed part its socket and its own animations", TestLookParts),
     ];
+
+    private static void TestAstalgia()
+    {
+        var centre = Matrix4x4.CreateRotationY(MathF.PI / 2) * Matrix4x4.CreateTranslation(865.31f, 615.04f, 932.48f);
+        var spawn = new Vector3(864.96f, 620.15f, 932.32f);
+        var tiles = new List<(string Key, int Material, Matrix4x4 Transform)>();
+        foreach (var floor in new[] { -1, 0, -2 })
+            for (var i = 0; i < 9; i++)
+            {
+                var tile = i == 0 ? "" : ((char)('a' + i - 1)).ToString();
+                tiles.Add(($"bg_rad_abrelshud_e.bg_rad_abrelshud_floor18{tile}_sm", 3,
+                    Matrix4x4.CreateTranslation(new Vector3(i / 3 - 1, floor, 1 - i % 3) * 10.24f) * centre));
+            }
+        Assert(BossArenas.AstalgiaFloor(spawn, tiles).SequenceEqual(Enumerable.Range(9, 9)), "wrong storey");
+        tiles.Add(tiles[10]);
+        Assert(BossArenas.AstalgiaFloor(spawn, tiles).Length == 0, "ambiguous tile");
+        tiles.RemoveAt(tiles.Count - 1);
+        tiles[10] = (tiles[10].Key, 3, tiles[11].Transform);
+        Assert(BossArenas.AstalgiaFloor(spawn, tiles).Length == 0, "incomplete grid");
+    }
 
     private static void TestFinalDay()
     {
@@ -45,9 +73,122 @@ internal static class BossAttackSmokeTests
         Assert(BossArenas.FinalDayFloor(pieces).Length == 0, "assembled an incomplete platform");
     }
 
+    private static void TestStageFloors()
+    {
+        var origin = new BossPlacement(37022, 493604, new(100, 20, -200));
+        var board = Enumerable.Range(0, 192).Select(i => ("palace.bg_rhd_palacedp_floor01e_sm", 0,
+            Matrix4x4.CreateTranslation(origin.Origin + new Vector3(i % 12 * 1.28f, 0, i / 12 * 1.28f)))).ToArray();
+        Assert(BossArenas.StageFloor(origin, board).Length == 192 && BossArenas.StageFloor(origin, board[..^1]).Length == 0,
+            "the Queen's board was incomplete");
+        board[1] = board[0];
+        Assert(BossArenas.StageFloor(origin, board).Length == 0, "two checkerboard tiles occupied the same square");
+        var pieces = Enumerable.Range(0, 43).Select(i => ($"scene.bg_cine_rhd_palacedp_floormeteo_sm{i:D2}", 0,
+            Matrix4x4.CreateTranslation(origin.Origin - new Vector3(i % 5, i % 12, 0)))).ToArray();
+        var bridge = origin with { NpcId = 493606 };
+        Assert(BossArenas.StageFloor(bridge, pieces).Length == 43 &&
+               BossArenas.StageFloor(bridge, [.. pieces, pieces[3]]).Length == 0 &&
+               BossArenas.StageFloor(bridge with { ZoneId = 37091 }, pieces).Length == 0, "ambiguous meteor bridge");
+        var ring = Enumerable.Range(0, 16).Select(i =>
+        {
+            var angle = (i % 8) * MathF.PI / 4;
+            return (i < 8 ? "scene.bg_vol_itchaos_floor01d_damage01_sm" : "scene.bg_vol_itchaos_floor01e_sm", 0,
+                Matrix4x4.CreateTranslation(origin.Origin + new Vector3(MathF.Cos(angle), 0, MathF.Sin(angle)) * 10.08f));
+        }).ToArray();
+        var tower = origin with { ZoneId = 37112, NpcId = 494831 };
+        Assert(BossArenas.StageFloor(tower, ring).Length == 16 &&
+               BossArenas.StageFloor(tower, ring[1..]).Length == 0, "unpaired tower sectors");
+        ring[15] = ring[14];
+        Assert(BossArenas.StageFloor(tower, ring).Length == 0, "tower caps did not match the ring");
+    }
+
+    private static void TestArenaLayers()
+    {
+        const string layer = "lv_kismet_layer_hidden_base";
+        const string active = "lv_kismet_layer_hidden_snake";
+        const string combat = "37502_confront_02_progress";
+        var batch = new ZoneSceneBatch(0, [], new(0, 1)) { ActorLayer = layer };
+        var lamp = new ZoneSceneLight([], [], [], 1, 1, 1, 0, 0, 1) { ActorLayer = layer };
+        var scene = new ZoneMapScene(ZoneMapScene.CurrentVersion, "map", [], 0, [], [], [],
+            [batch, batch with { Mesh = 1, ActorLayer = layer + "," + active }, batch with { Mesh = 2, ActorLayer = null }],
+            [], [], 0, 3, 0)
+        {
+            Lights = [lamp, lamp with { ActorLayer = active }],
+            LayerCommands = [new(combat, layer, false), new(combat, active, true), new("other", layer, true)]
+        };
+        var spawn = new BossPlacement(37502, 485082, Vector3.Zero);
+        var filtered = BossArenas.CombatScene(scene, spawn);
+        Assert(filtered.Batches.Select(b => b.Mesh).SequenceEqual([1, 2]) && filtered.Lights.Single().ActorLayer == active,
+            "a transition mesh or light covered the encounter");
+        Assert(scene.Batches.Count == 3 && scene.Lights.Count == 2 &&
+               ReferenceEquals(scene, BossArenas.CombatScene(scene, spawn with { ZoneId = 123 })),
+            "the full map or a different encounter lost a layer");
+        var ambiguous = scene with { LayerCommands = [.. scene.LayerCommands, new(combat, layer, true)] };
+        Assert(BossArenas.CombatScene(ambiguous, spawn) == ambiguous, "ambiguous layer visibility was inferred");
+    }
+
+    private static void TestAegir()
+    {
+        var main = new BossPlacement(37512, 485300, new(100, 0, 200)) { Facing = 225 };
+        var centre = main with { NpcId = 485324, Origin = Vector3.Zero };
+        var points = new List<BossPlacement> { main, centre, centre with { NpcId = 485330 } };
+        foreach (var x in new[] { 800, 1700 })
+        {
+            var end = main with { NpcId = 485325, Origin = new(x, -13, 0) };
+            points.Add(end);
+            points.Add(end with { Facing = 45, Origin = end.Origin + new Vector3(-8, 0, 8) });
+        }
+        for (var i = 0; i < 8; i++)
+        {
+            var foot = centre with { NpcId = 485323, Facing = i * 45 };
+            var extent = i % 2 == 0 ? 7.25f : 5.1f;
+            points.Add(foot with { Origin = -extent * Vector3.TransformNormal(Vector3.UnitX, Matrix4x4.Transpose(foot.ToLocalRotation)) });
+        }
+        IReadOnlySet<long> ids = new HashSet<long> { 485300 };
+        var spawns = BossArenas.EncounterPlacements(ids, points.AsEnumerable().Reverse().ToArray()).ToArray();
+        ZoneMap map = new("egir", [new(37512, "egir", [])], []);
+        var phases = BossArenas.RankLocations([map], spawns.ToLookup(p => p.ZoneId), new HashSet<long>());
+        Assert(phases.Length == 7 && phases[0].spawn == main && phases[1].spawn.EnvironmentBlend == "Light" &&
+            phases[2].spawn.Origin == new Vector3(1696, -13, 4) && phases[3].spawn.Origin == new Vector3(796, -13, 4) &&
+            phases.Select(x => BossArenas.LocationName(x.map, x.spawn)).Distinct().Count() == 7, "lost Aegir stages");
+        Assert(BossArenas.EncounterPlacements(ids, points[..^1]).Count() == 3 &&
+            BossArenas.EncounterPlacements(ids, [.. points, points[4] with { Origin = Vector3.One }]).Count() == 2,
+            "incomplete or ambiguous deployment markers");
+        var parts = (from c in "defg" from i in Enumerable.Range(0, 4)
+                     select ($"bg_rad_egir_a.bg_rad_egir_floor01{c}_sm", 3,
+                         Matrix4x4.CreateRotationY((i * 2 + 1) * MathF.PI / 4))).ToArray();
+        Assert(BossArenas.AegirFloor(phases[4].spawn, parts).Length == 16 &&
+            BossArenas.AegirFloor(phases[5].spawn, parts).Length == 8 &&
+            BossArenas.AegirFloor(phases[6].spawn, parts).Length == 0, "wrong Aegir ring");
+        Assert(BossArenas.AegirFloor(phases[4].spawn, parts[1..]).Length == 0 &&
+            BossArenas.AegirFloor(phases[4].spawn, [.. parts, parts[0]]).Length == 0,
+            "overlapping or incomplete floor");
+        parts[0].Item3.M11 = float.NaN;
+        Assert(BossArenas.AegirFloor(phases[4].spawn, parts).Length == 0, "invalid ring transform");
+    }
+
     private static void TestArenaOrder()
     {
+        var ledge = new BossPlacement(37072, 480904, new Vector3(-188.85f, 25.79f, -230.52f)) { Facing = 225 };
+        var duplicate = ledge with { Origin = ledge.Origin + new Vector3(.0001f, .217f, 0) };
+        var ids = new HashSet<long> { 480904 };
+        Assert(BossArenas.EncounterPlacements(ids, [duplicate, ledge]).SequenceEqual([ledge]), "duplicate Akkan ledge");
+        Assert(BossArenas.EncounterPlacements(ids, [duplicate with { Facing = 90 }, ledge]).Count() == 2,
+            "lost distinct deployment angle");
+        var cube = new BossPlacement(37092, 480811, new(-735, .538f, -1133.63f));
+        var above = cube with { Origin = cube.Origin + new Vector3(0, .066f, 0) };
+        var cubeIds = new HashSet<long> { cube.NpcId };
+        Assert(BossArenas.EncounterPlacements(cubeIds, [cube, above]).SequenceEqual([cube]) &&
+            BossArenas.EncounterPlacements(cubeIds, [cube, above with { Facing = 90 }]).Count() == 2,
+            "Astalgia cube duplicated or distinct angle lost");
         static ZoneMap Map(long zone) => new($"map{zone}", [new GameZone(zone, "map", [])], []);
+        var sharedLevel = new ZoneMap("level", [new(37804, "Practice", []),
+            new(37545, "Land of Death and Order", []), new(37512, "Reverberating Molten Cave", [])], []);
+        var kazeros = new BossPlacement(37545, 486301, Vector3.Zero);
+        Assert(BossArenas.LocationName(sharedLevel, kazeros) == "Land of Death and Order · Gold platform" &&
+            BossArenas.LocationName(sharedLevel, kazeros with { Platform = ArenaPlatform.Ruined }) == "Land of Death and Order · Red platform" &&
+            BossArenas.LocationName(sharedLevel, new(37512, 485300, Vector3.Zero)) == "Reverberating Molten Cave · Main platform" &&
+            BossArenas.LocationName(sharedLevel, new(37804, 480545, Vector3.Zero)) == "Practice",
+            "arena label used a boss name or the first zone instead of its deployment");
         BossPlacement[] placements = [new(37091, 480815, Vector3.Zero), new(37094, 480813, Vector3.One)];
         var choices = BossArenas.RankLocations([Map(37091), Map(37094)], placements.ToLookup(p => p.ZoneId),
             new HashSet<long> { 37094 });
@@ -57,6 +198,73 @@ internal static class BossAttackSmokeTests
         choices = BossArenas.RankLocations([Map(37804), Map(37124)], placements.ToLookup(p => p.ZoneId),
             new HashSet<long>());
         Assert(choices[0].spawn == placements[1], "practice before raid");
+        placements = [new(37124, 480580, Vector3.Zero), new(37124, 480580, Vector3.Zero),
+            new(37804, 480547, Vector3.One)];
+        choices = BossArenas.RankLocations([Map(37124), Map(37804)], placements.ToLookup(p => p.ZoneId), new HashSet<long>());
+        Assert(choices.Length == 3 && choices[0].spawn.EnvironmentEvent == "env_off" &&
+            choices[1].spawn.EnvironmentEvent == "env_on" && choices[2].spawn.EnvironmentEvent == null &&
+            choices[0].spawn.Origin == choices[1].spawn.Origin, "the two tar arena moods were merged or leaked");
+        placements = [new(30866, 620501, Vector3.Zero), new(37121, 480406, Vector3.One)];
+        choices = BossArenas.RankLocations([Map(30866), Map(37121)], placements.ToLookup(p => p.ZoneId), new HashSet<long>());
+        Assert(choices.Select(c => c.spawn.EnvironmentBlend).SequenceEqual([null, "Light", "TonemapperScale", "Rain", "Thunder"]),
+            "weather or lighting phases were merged or leaked");
+        BossPlacement[] apeiron = [
+            new(37522, 485502, new(-1934.676f, 117.14f, -1891.0472f)) { Facing = 225 },
+            new(37522, 485540, new(-1934.676f, 116.89f, 1495.0326f)) { Facing = 225 },
+            new(37522, 485541, new(-1934.676f, 116.89f, 1495.0326f)) { Facing = 225 },
+            new(37522, 485505, new(-1928.524f, 116.89f, 1488.897f)) { Facing = 135 },
+            new(37522, 485505, new(-1941.2511f, 116.89f, 1489.0533f)) { Facing = 45 },
+            new(37522, 485505, new(-1941.0946f, 116.89f, 1501.7803f)) { Facing = 315 },
+            new(37522, 485505, new(-1928.3676f, 116.89f, 1501.624f)) { Facing = 225 }
+        ];
+        var brel = new HashSet<long> { 485502, 485505 };
+        var rooms = BossArenas.EncounterPlacements(brel, apeiron).ToLookup(p => p.ZoneId);
+        choices = BossArenas.RankLocations([Map(37522)], rooms, new HashSet<long>());
+        Assert(choices.Length == 6 && choices[0].spawn == apeiron[0] && choices[1].spawn == apeiron[1] &&
+            choices.Select(c => BossArenas.LocationName(c.map, c.spawn)).Distinct().Count() == 6,
+            "Phantom Apeiron lost a phase or an outer spawn");
+        Assert(BossArenas.EncounterPlacements(brel, apeiron[..^1]).Count() == 4 &&
+            BossArenas.EncounterPlacements(brel, [.. apeiron[..2], apeiron[2] with { Origin = Vector3.One }, .. apeiron[3..]]).Count() == 5,
+            "inferred a centre from incomplete or conflicting phase markers");
+
+        BossPlacement[] killineza = [new(37121, 480404, Vector3.Zero), new(37121, 480406, new(7,0,0)) { Facing = 195 },
+            new(37121, 480407, new(0,1,35)) { Facing = 195 }];
+        IReadOnlySet<long> actors = new HashSet<long> { 480406, 480407 };
+        Assert(BossArenas.EncounterPlacements(actors, killineza).Single() == (killineza[1] with { Origin = Vector3.Zero }) &&
+            BossArenas.EncounterPlacements(actors, killineza[1..]).Count() == 2, "Killineza centre or missing marker");
+        var practice = killineza.Select(p => p with { ZoneId = 37817 }).ToArray();
+        var corrected = BossArenas.EncounterPlacements(actors, [.. practice, .. killineza]).ToArray();
+        var common = new ZoneMap("shared", [new(37121, "raid", []), new(37817, "practice", [])], []);
+        choices = BossArenas.RankLocations([common], corrected.ToLookup(p => p.ZoneId), new HashSet<long>());
+        Assert(corrected.Length == 2 && choices.Length == 2 &&
+               choices.All(c => c.spawn.ZoneId == 37121 && c.spawn.Origin == Vector3.Zero) &&
+               choices[1].spawn.EnvironmentBlend == "Light", "practice retained a copy over the abyss");
+        Assert(BossArenas.EncounterPlacements(actors, [.. practice[1..], .. killineza]).Count() == 3,
+            "used a different zone's Killineza marker");
+        BossPlacement[] kragma = [new(37572, 460301, Vector3.Zero), new(37572, 460302, new(.03f,0,0)),
+            new(37572, 460312, new(-45,0,0)), new(37572, 460312, new(5,22.5f,6)) { Facing = 225 }];
+        actors = new HashSet<long> { 460312, 460316 };
+        var cardinal = kragma[2] with { NpcId = 460316 };
+        Assert(BossArenas.EncounterPlacements(actors, [..kragma, cardinal]).Single() == (kragma[3] with { Origin = Vector3.Zero }) &&
+            BossArenas.EncounterPlacements(actors, [..kragma, cardinal with { Origin = Vector3.One }]).Count() == 2 &&
+            BossArenas.EncounterPlacements(actors, kragma[1..]).Count() == 2, "Kragma ring or missing second anchor");
+        placements = [new(30832, 634006, Vector3.Zero), new(37051, 42060001, Vector3.One)];
+        choices = BossArenas.RankLocations([Map(30832), Map(37051)], placements.ToLookup(p => p.ZoneId),
+            new HashSet<long> { 37051 });
+        Assert(choices.Length == 2 && choices[0].spawn == placements[1], "Valtan raid lost to a temple copy");
+        placements = [new(12325, 320109, Vector3.One), new(37562, 486801, Vector3.Zero)];
+        choices = BossArenas.RankLocations([Map(12325), Map(37562)], placements.ToLookup(p => p.ZoneId), new HashSet<long>());
+        Assert(choices.Length == 2 && choices[0].spawn == placements[1], "story placement before raid");
+        foreach (var (field, npc, other, extra) in new (long, int, long, int)[]
+        {
+            (37042, 494408, 10591, 154190), (37012, 493213, 11152, 216030), (37022, 493605, 10191, 112001),
+            (30802, 623031, 30865, 620504), (30806, 620285, 59072, 573706), (30803, 620145, 37101, 494550)
+        })
+        {
+            placements = [new(other, extra, Vector3.Zero), new(field, npc, Vector3.One)];
+            choices = BossArenas.RankLocations([Map(other), Map(field)], placements.ToLookup(p => p.ZoneId), new HashSet<long>());
+            Assert(choices.Length == 2 && choices[0].spawn == placements[1], $"wrong dungeon or Guardian field for {npc}");
+        }
     }
 
     private static void TestAlternates()
@@ -77,6 +285,12 @@ internal static class BossAttackSmokeTests
         Assert(choices.Length == 1 && choices[0] == (spawn with { Origin = new Vector3(503, 2, 598) }), "incorrect alternate");
         Assert(BossArenas.AlternatePlatforms(spawn with { Origin = new Vector3(0, 4, 0) }, arenas).Length == 0, "unrelated floor");
         Assert(BossArenas.AlternatePlatforms(spawn, []).Length == 0, "missing arena");
+        var death = spawn with { ZoneId = 37545, NpcId = 486301 };
+        Assert(BossArenas.AlternatePlatforms(death, arenas)[0].Platform == ArenaPlatform.Default,
+            "unrelated floor at a different height");
+        arenas[1] = arenas[1] with { Centre = [500, 1, 600] };
+        Assert(BossArenas.AlternatePlatforms(death, arenas).Single() ==
+            (death with { Origin = new(503, 1, 598), Platform = ArenaPlatform.Ruined }), "lost the second Death Incarnate volume");
         var floor = new Vector3(-2, .8f, 3);
         Assert(BossArenas.CombatCentre(spawn, [(1, floor), (2, floor), (3, floor)]).Origin == new Vector3(-2, 1, 3), "shared floor centre");
         Assert(BossArenas.CombatCentre(spawn, [(1, floor), (1, floor)]) == spawn, "duplicate floor");
@@ -96,6 +310,55 @@ internal static class BossAttackSmokeTests
         Assert(BossArenas.PlatformQuarters(sections).Length == 0, "accepted misaligned platform section");
     }
 
+    private static void TestPlacedLook()
+    {
+        var raid = BossArenas.EncounterRank(new BossPlacement(37111, 494703, default));
+        var boss = BossAttackGameData.ChooseBoss("MN_VORC_00", [
+            new(494726, "Part", "broken", 6, 0), new(494727, "Part", "broken", 6, 0),
+            new(283000, "Story", "story", 6, 0), new(494703, "Rakathus", "intact", 6, raid)]);
+        Assert(boss.Model == "intact" && boss.Name == "Rakathus" && boss.OtherNames.Count == 2 &&
+            boss.NpcIds.Count == 4, "deployed model lost to more numerous separated parts");
+        var guardian = BossAttackGameData.ChooseBoss("Guardian", [
+            new(1, "Guardian", "field", 7, 0), new(2, "Cameo", "raid", 6, raid)]);
+        Assert(guardian.Model == "field", "lower grade cameo replaced a guardian");
+        var tied = BossAttackGameData.ChooseBoss("shared", [
+            new(914, "First", "first", 6, 0), new(33, "Second", "second", 6, 0)]);
+        Assert(tied.Name == "First", "an arbitrary numeric ID reordered a tie outside the raids");
+    }
+
+    private static void TestArenaProps()
+    {
+        Assert(BossArenas.PropKey("EFDLProp_ITR_02306.ITR_02306") == "itr_02306.itr_02306_sk"
+            && BossArenas.PropKey("EFDLProp_ITR_02306.ITR_02307") == null
+            && BossArenas.PropKey("EFDLProp_ITR_0/306.ITR_0/306") == null, "inexact prop name");
+        using var buffer = new MemoryStream();
+        using var writer = new BinaryWriter(buffer);
+        writer.Write(1f);
+        writer.Write(3);
+        writer.Write(37051);
+        writer.Write(37051);
+        writer.Write(20);
+        writer.Write("CEFDeployActor_Prop\0"u8);
+        writer.Write(350f);
+        writer.Write(-700f);
+        writer.Write(200f);
+        writer.Write(0);
+        writer.Write(16384);
+        writer.Write(new byte[24]);
+        writer.Write(-2);
+        writer.Write("A\0\0\0"u8);
+        writer.Write(new byte[48]);
+        writer.Write(1);
+        writer.Write(375325);
+        writer.Write(new byte[356]);
+        var bytes = buffer.ToArray();
+        var prop = BossArenas.PropPlacements(bytes, 37051).Single();
+        Assert(prop.Id == 375325 && prop.World.Translation == new Vector3(3.5f, 2, -7) &&
+            Vector3.Distance(Vector3.TransformNormal(Vector3.UnitX, prop.World), Vector3.UnitZ) < .001f, "prop transform");
+        Assert(BossArenas.PropPlacements(bytes, 37052).Count == 0 &&
+            BossArenas.PropPlacements(bytes.AsSpan(0, bytes.Length - 1), 37051).Count == 0, "wrong zone or short prop");
+    }
+
     private static void TestArena()
     {
         static byte[] Record(int count, int actors = 1, float x = 150)
@@ -111,7 +374,9 @@ internal static class BossAttackSmokeTests
             writer.Write(x);
             writer.Write(-200f);
             writer.Write(300f);
-            writer.Write(new byte[32]);
+            writer.Write(0);
+            writer.Write(-24576); // Signed yaw of 225 degrees, as on Lord of Kartheon.
+            writer.Write(new byte[24]);
             writer.Write(count);
             if (count == -2) writer.Write("A\0\0\0"u8);
             if (count == 2) writer.Write("A\0"u8);
@@ -127,6 +392,12 @@ internal static class BossAttackSmokeTests
             var location = BossArenas.Parse(data, 999).Single();
             Assert(location.NpcId == 1001 && location.ZoneId == 999 &&
                 location.Origin == new Vector3(1.5f, 3, -2), "wrong actor or viewer-space position");
+            Assert(location.Facing == 225 &&
+                Vector3.Distance(Vector3.TransformNormal(Vector3.Normalize(new Vector3(-1, 0, -1)), location.ToLocalRotation),
+                    Vector3.UnitX) < .00001f, "the arena does not face the same way as the attack");
+            var relative = new BossSpot(50, -300, 350, 45).RelativeTo(location);
+            Assert(Math.Abs(relative.X - MathF.Sqrt(20000)) < .001f && Math.Abs(relative.Y) < .001f &&
+                relative.Z == 50 && relative.Facing == 180, "fixed world spot shifted away from its platform");
             Assert(BossArenas.Parse(data, 998).Count == 0, "accepted another zone's placement");
             for (int end = 0; end < data.Length; end++)
                 Assert(BossArenas.Parse(data.AsSpan(0, end), 999).Count == 0, "accepted truncated placement");
@@ -388,6 +659,59 @@ internal static class BossAttackSmokeTests
             "unnamed stage lost its variant-local destination");
     }
 
+    private static void TestParticlePlayback()
+    {
+        var writer = new Writer()
+            .Text("CEFActionObject").Ints(0, 1001).Wide("Scythe").Zeros(32)
+            .Text("CEFActionStage").Zeros(48).Text("Main").Floats(3, 1).Zeros(40)
+            .Notify("Anim", 0, 3).Text("Anim").Zeros(8).Text("Cast").Zeros(24)
+            .Notify("PlayParticleEffect", .5f, 1).Text("ParticleSystem'FX_Test.Group.Mist'").Zeros(128)
+            .Text("CEFActionNotify_PlayParticleEffect").Zeros(16).Floats(2, 0, 8).Zeros(12)
+            .Text("ParticleSystem'FX_Test.Group.Disabled'").Zeros(128)
+            .Notify("PlayCameraParticleEffect", .5f, 4).Text("ParticleSystem'FX_Test.Group.Camera'").Zeros(128);
+        void Mount(float scale) => writer.Notify("PlaySkeletalMesh", 0, 3).Zeros(24)
+            .Text("SkeletalMesh'MN_Test.Mesh.WP_Test_SK'").Text("AnimSet'MN_Test.Ani.WP_Test_R_Ani'")
+            .Zeros(12).Text("Cast").Floats(1, 0, 0).Ints(1, 0, 1, 1).Zeros(24).Floats(scale, 1, 1).Zeros(12).Text("WP_1").Zeros(12);
+        Mount(1);
+        Mount(2);
+        writer.Notify("PlaySkeletalMesh", 0, 3).Text("SkeletalMesh'MN_Test.Mesh.WP_Test_SK'");
+        var action = SkillActionReader.Read(writer.Bytes).Single();
+        Assert(action.ParticleSystems.Count() == 3 && action.Notifies.Where(n => n.IsPlaybackParticle).ToArray()
+            is [{ ParticlePath: "FX_Test.Group.Mist" }], "a disabled or camera cue entered playback or an editor record was lost");
+        var mounts = action.Notifies.Where(n => n.Mount != null).Select(n => n.Mount!.Value).ToArray();
+        Assert(mounts is [{ Clip: "Cast", Weapon: { BattleSocket: "WP_1", Mesh.Object: "WP_Test_SK", AnimSetName: "WP_Test_R_Ani" } }],
+            "a socketed animation lost its owner or accepted a scaled or incomplete mesh");
+        var attack = BossAttackReader.Read([action], _ => null, _ => null, _ => null).Single();
+        Assert(attack.Stages.Single().VisualEnd == 1.5f, "a disabled or camera cue extended the attack");
+    }
+
+    private static void TestActionTurns()
+    {
+        var data = new Writer()
+            .Text("CEFActionObject").Ints(0, 4104007).Wide("Branch").Zeros(32)
+            .Text("CEFActionStage").Zeros(48).Text("Main").Floats(3, 1).Zeros(40)
+            .Notify("Anim", 0, 3).Text("Anim").Zeros(8).Text("Att_Battle_15_01").Zeros(24)
+            .Combat("PlayDecalEffect", 0, 1, 2001, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 410400701, 315, 0, 0, 0, 0, 0, 1, 4)
+            .Combat("Effect", 1, .1f, 1, 1, 410400701, -45)
+            .Combat("Effect", 2, .1f, 1, 1, 410400701, 45)
+            .Combat("Effect", 2.5f, .1f, 1, 1, 410400701, int.MaxValue)
+            .Bytes;
+        var row = new BossHit(410400701, 2, BossHitKind.Damage, 1, 0, new(BossAreaShape.Fan, 2000, 0, 110, 200, 0, 45, 0), 5);
+        var stage = BossAttackReader.Read(SkillActionReader.Read(data), _ => row, _ => null, _ => null).Single().Stages.Single();
+        var cast = BossAttackGround.Shapes(stage);
+        Assert(cast is [{ Kind: "warning", Angle: 360 }, { Angle: 0 }, { Angle: 90 }, { Angle: 45 }] &&
+            Math.Abs(cast[2].X) < .001 && Math.Abs(cast[2].Y - 200) < .001 && row.Area.OffsetAngle == 45,
+            "a per-cast turn changed the base row, lost the row angle or failed to rotate the offset");
+        Assert(stage.Events.Where(e => e.Kind == "hit").ToArray() is
+            [{ Warned: true, Modes: [4] }, { Warned: false }, { Warned: false }],
+            "a warning for one spoke leaked onto the others or missed an equivalent angle");
+
+        var circle = row with { Area = row.Area with { Shape = BossAreaShape.Circle, OffsetX = 0 } };
+        var all = BossAttackReader.Read(SkillActionReader.Read(data), _ => circle, _ => null, _ => null).Single();
+        Assert(all.Stages.Single().Events.Where(e => e.Kind == "hit").All(e => e.Warned == true),
+            "turns separated identical centred circles");
+    }
+
     private static void TestAttack()
     {
         var data = new Writer()
@@ -447,6 +771,14 @@ internal static class BossAttackSmokeTests
             $"a random split was not read: {string.Join(",", second.Exit?.Stages ?? [])} {string.Join(",", second.Exit?.Chances ?? [])}");
         Assert(attack.Stages[2].Exit is { Condition: "SkillEffectHit", Stages: [0, -1], Hit.Id: 430630605 } && attack.HitCount == 3,
             $"a move that may stay in its stage was not read: {string.Join(",", attack.Stages[2].Exit?.Stages ?? [])}");
+
+        var raw = actions.Single();
+        var faster = raw with { Stages = raw.Stages.Select(s => s with { Rate = 2 }).ToArray() };
+        var fast = BossAttackReader.Read([faster], id => Hits.GetValueOrDefault(id), _ => null, _ => null).Single();
+        Assert(fast.Stages[0] is { Duration: 1.75f, End: 1.6f } &&
+            fast.Stages[0].Events.Any(item => item is { Kind: "hit", Start: .5f }) &&
+            fast.Stages[1].Events.Any(item => item is { Kind: "warning", Start: .4f, Duration: .75f }) &&
+            fast.Stages[1].Exit?.Stages is [0, 2], "boss path, warning or direct hit disagreed with playback speed");
 
         var ground = BossAttackGround.Shapes(attack.Stages[1]);
         Assert(ground.Single() is { Kind: "warning", Angle: 67 }, "the warning's ground area was not placed");
@@ -634,6 +966,19 @@ internal static class BossAttackSmokeTests
             .Text("MaterialInstanceConstant'MN_TEST_00.Mat.Plate_MI'").Zeros(52).Text("opacity")
             .Text("CEFData_PartsMesh").Text("SkeletalMesh'WP_TEST.Mesh.Pole'").Zeros(36).Text("wp_1").Bytes;
         var joined = CharacterLooks.ReadLookData("MN_TEST_00", armour);
+        var region = new Writer().Text("CEFData_DefaultMesh").Text("SkeletalMesh'MN_TEST_00.Mesh.Body'").Ints(2)
+            .Text("MaterialInstanceConstant'MN_TEST_00.Mat.Body_MI'")
+            .Text("MaterialInstanceConstant'MN_TEST_00.Mat.Eyes_MI'")
+            .Text("CEFParticleData").Text("ParticleSystem'FX_TEST.Aura'").Text("Head")
+            .Text("CEFData_MeshLookInfo").Text("CEFData_PartsMesh").Text("SkeletalMesh'MN_TEST_00.Mesh.Armour'")
+            .Ints(5, 0, 0).Text("MaterialInstanceConstant'MN_TEST_01.Mat.Red_MI'").Ints(0, 0)
+            .Text("CEFParticleData").Text("ParticleSystem'FX_TEST.Impact'").Text("FX_Parts_A_01").Bytes;
+        var plated = CharacterLooks.ReadLookData("MN_TEST_00", region);
+        Assert(plated.Materials["Body"] is [{ Object: "Body_MI" }, { Object: "Eyes_MI" }] &&
+            plated.Materials["Armour"] is [null, null, { Package: "MN_TEST_01", Object: "Red_MI" }, null, null],
+            "an empty or two-slot counted assignment shifted a look material");
+        Assert(plated.Attachments is [{ Asset: "FX_TEST.Aura" }] && plated.Effects.Contains("FX_TEST.Impact"),
+            "a conditional armour event fired when the actor appeared or disappeared from the browser");
         static SkillActionStage Switch(string anim, int part) => new("switch", 1.5f, 1,
         [
             new("Anim", 0, 1.5f, null, anim, null, []),

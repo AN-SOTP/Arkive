@@ -76,7 +76,14 @@ public sealed class ActionPreview : IDisposable
             reader.BaseStream.Position = 8;
             double stop = start + part.Seconds;
             int next = step == path.Parts.Count - 1 ? frames : Math.Min(frames - 1, (int)Math.Ceiling(stop * rate));
-            var ground = new Ground(Quaternion.Identity, Vector3.Zero);
+            double samplesPerSecond = part.Rate * clip.Rate;
+            int span = clip.Frames - 1;
+            // A clip can end well before a looping hold or chase stage does.
+            // Keep an exact final boundary on the last key of the previous cycle.
+            double turns = part.Loop && span > 0 ? (part.Seconds - .0001) * samplesPerSecond / span : 0;
+            int repeats = turns is >= 1 and <= 4096 ? (int)turns : 0;
+            int Cycle(double t) => repeats == 0 ? 0 : Math.Clamp((int)(t * samplesPerSecond / span), 0, repeats);
+            var ground = new Ground[repeats + 1];
             for (int bone = 0; bone < bones.Count; bone++)
             {
                 int flags = reader.ReadByte();
@@ -90,7 +97,7 @@ public sealed class ActionPreview : IDisposable
 
                 Key At(double t)
                 {
-                    double sample = Math.Clamp(t * part.Rate * clip.Rate, 0, clip.Frames - 1);
+                    double sample = Math.Clamp(t * samplesPerSecond - (double)Cycle(t) * span, 0, span);
                     int i = (int)sample, j = Math.Min(i + 1, clip.Frames - 1);
                     float mix = (float)(sample - i);
                     return new(rotations.Length == 1 ? rotations[0] : Quaternion.Slerp(rotations[i], rotations[j], mix),
@@ -98,13 +105,18 @@ public sealed class ActionPreview : IDisposable
                 }
                 if (bone == 0)
                 {
-                    ground = Ground.Join(end, At(0));
-                    end = ground.Transform(At(part.Seconds));
+                    var firstKey = At(0);
+                    var lastKey = new Key(rotations[^1], positions[^1]);
+                    ground[0] = Ground.Join(end, firstKey);
+                    for (int i = 1; i <= repeats; i++)
+                        ground[i] = Ground.Join(ground[i - 1].Transform(lastKey), firstKey);
+                    end = ground[^1].Transform(At(part.Seconds));
                 }
                 for (int k = frame; k < next; k++)
                 {
-                    var key = At(k / rate - start);
-                    keys[bone * frames + k] = bone == 0 ? ground.Transform(key) : key;
+                    double time = k / rate - start;
+                    var key = At(time);
+                    keys[bone * frames + k] = bone == 0 ? ground[Cycle(time)].Transform(key) : key;
                 }
             }
             frame = next;

@@ -7,6 +7,7 @@ internal static class DiscoverySmokeTests
         new("matches multi-term asset searches", TestAssetSearch),
         new("lets a base body's class filter take in the classes built on it, and finds launch class skins", TestArchetypeFamilies),
         new("searches a persistent package index", TestPackageIndexSearch),
+        new("resolves viewer packages independently of search routing", TestViewerDirectory),
         new("audits playable-character texture families without NPC leakage", TestCharacterTextureCoverageAudit),
         new("limits indexed searches to selected fields", TestPackageIndexSearchScopes),
         new("searches a compressed package index", TestCompressedPackageIndexSearch),
@@ -45,6 +46,54 @@ internal static class DiscoverySmokeTests
                association.AssetReference == "bg_rad_kazeroth_m.bg_rad_kazeroth_statue05_d" &&
                association.Relation == ZoneMapSidecar.Relation,
             "a map asset was not shown with its zone's name");
+    }
+
+    private static void TestViewerDirectory()
+    {
+        var root = Directory.CreateDirectory(Path.Combine(fixtureDirectory, "viewer-root")).FullName;
+        var cache = Directory.CreateDirectory(Path.Combine(fixtureDirectory, "viewer-cache")).FullName;
+        var other = Directory.CreateDirectory(Path.Combine(fixtureDirectory, "viewer-other")).FullName;
+        var alias = "mn_cncu_00";
+        var stem = LostArkPackageName.EncodedStem(alias);
+        var path = Path.Combine(Directory.CreateDirectory(Path.Combine(root, "nested")).FullName, stem + ".upk");
+        File.WriteAllBytes(path, [1]);
+        File.WriteAllBytes(Path.Combine(other, stem + ".upk"), [2]);
+        var store = new PackageIndexStore(cache);
+        var metaPath = Path.Combine(fixtureDirectory, "viewer-meta.json");
+        File.WriteAllText(metaPath, JsonSerializer.Serialize(new GameAssetMetadataDocument(2, "English", root,
+            DateTimeOffset.UtcNow, [new GameAssetAssociation("Fixture", "npc", "Npc", 1, "Model",
+                "mn_cncu_00.fixture", alias, "fixture")])));
+        var metadata = GameAssetMetadataIndex.Load(metaPath);
+        var stamp = File.GetLastWriteTimeUtc(path).Ticks;
+        var prefix = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(
+            System.Text.Encoding.UTF8.GetBytes(path.ToUpperInvariant())).AsSpan(0, 16));
+        var doc = new PackageIndexDocument(path, stem, alias, 1, stamp, DateTimeOffset.UtcNow,
+            [new IndexedAsset(1, AssetKind.SkeletalMesh, "SkeletalMesh", "fixture", 1, 0)], null);
+        using (var file = File.Create(Path.Combine(cache, $"{prefix}.{1:X16}.{stamp:X16}.0000000001.O.json.gz")))
+        using (var gzip = new GZipStream(file, CompressionLevel.Fastest))
+            JsonSerializer.Serialize(gzip, doc);
+        var reads = Enumerable.Range(0, 6).Select(_ => store.PackageFilesByAliasAsync(root, metadata)).ToArray();
+        Task.WaitAll(reads);
+        Assert(reads.All(r => ReferenceEquals(r.Result, reads[0].Result)) && reads[0].Result?[alias] == path,
+            "concurrent viewers did not share the nested package lookup");
+        using var cancelled = new CancellationTokenSource();
+        cancelled.Cancel();
+        try
+        {
+            store.PackageFilesByAliasAsync(root, metadata, cancelled.Token).GetAwaiter().GetResult();
+            Assert(false, "cancelled lookup returned results");
+        }
+        catch (OperationCanceledException) { }
+        Assert(store.LoadPackagesByAliasAsync(root, [alias, stem], metadata).GetAwaiter().GetResult()
+            .Single().SourcePath == path, "a map dependency was dropped or duplicated");
+        var result = store.SearchAsync(root, "fixture", null, metadata, PackageIndexSearchScope.ObjectName, null)
+            .GetAwaiter().GetResult();
+        Assert(result.TotalMatches == 1 && result.Matches.Single().GameMetadata.Count > 0 &&
+            !File.Exists(store.SearchRoutingPath), "object lookup lost labels or built global routing");
+        Assert(store.PackageFilesByAliasAsync(other, null).GetAwaiter().GetResult()?[alias] == Path.Combine(other, stem + ".upk"),
+            "package paths leaked across roots");
+        Assert(store.LoadPackagesByAliasAsync(other, [alias], metadata).GetAwaiter().GetResult().Count == 0,
+            "index entries leaked across roots");
     }
 
     private static void TestAssetSearch()

@@ -28,6 +28,8 @@ internal static class CascadeSmokeTests
         new("particle direct links track live sources across compaction and replay", Follow),
         new("particle cones, inherited motion and size scales preserve units and axes", Velocity),
         new("particle mesh rotations compose parent orientation and authored rates", Rotation),
+        new("mesh alignment uses the current camera without changing particle motion", MeshFacing),
+        new("velocity meshes point along each radial spoke, including sub-centimetre motion", RadialMeshes),
         new("particle beams retain separate segments, target parameters, speed and texture tiles", Beams),
         new("particle animation trails use sub-frame edge samples and rewind without stale knots", AnimationTrail),
         new("particle force, bounds and orbit chains evaluate in authored space", Forces),
@@ -683,6 +685,90 @@ internal static class CascadeSmokeTests
         Near(data[0], 1);
         Near(data[1], .5f);
         Near(data[2], 0);
+    }
+
+    private static void MeshFacing()
+    {
+        var data = new float[CascadeEmitter.Stride];
+        // One tick of 1 cm/s along UE Y has elapsed before packing.
+        var origin = new Vector3(.7f, 1.1f, -2.2f + .01f / 60);
+        CascadeEmitter Scene(string option = "", string lockAxis = "", string mode = "", bool local = false,
+            string alignment = "psa_typespecific", float rotation = 0)
+        {
+            var source = Model(1,
+                Module("particlemoduletypedatamesh", ("bcamerafacing", option != ""), ("camerafacingoption", option),
+                    ("axislockoption", lockAxis), ("meshalignment", mode)),
+                Module("particlemodulelocation", ("startlocation", Vector(70, -220, 110))),
+                Module("particlemodulerotation", ("startrotation", Scalar(rotation))),
+                Module("particlemodulevelocity", ("startvelocity", Vector(0, 1, 0))));
+            var required = Module("particlemodulerequired", ("emitterloops", 1), ("screenalignment", alignment),
+                ("buselocalspace", local));
+            var sim = new CascadeEmitter(Plan(source with { Mesh = "fan", Modules = [required, .. source.Modules.Skip(1)] }), 17);
+            sim.Advance(1, int.MaxValue, Anchor, 0);
+            return sim;
+        }
+        Quaternion Read(CascadeEmitter sim, Vector3 eye, bool local = false)
+        {
+            var transform = Matrix4x4.CreateTranslation(-origin - eye);
+            var p = sim.Write(data, 1, local ? Anchor * transform : transform);
+            Near(Vector3.Distance(p * (local ? .01f : 1), origin), 0);
+            var q = new Quaternion(data[15], data[16], data[17], data[18]);
+            Near(q.LengthSquared(), 1);
+            return q;
+        }
+        static void Points(Quaternion q, Vector3 from, Vector3 to) =>
+            Near(Vector3.Distance(Vector3.Transform(from, q), Vector3.Normalize(to)), 0);
+
+        foreach (bool local in new[] { false, true })
+        {
+            var sim = Scene(mode: "psma_meshfacecamerawithspin", local: local);
+            var eye = new Vector3(-2, 3, 1);
+            Points(Read(sim, eye, local), Vector3.UnitX, eye);
+            var first = data.ToArray();
+            Points(Read(sim, Vector3.UnitY, local), Vector3.UnitX, Vector3.UnitY);
+            Read(sim, eye, local);
+            Assert(first.SequenceEqual(data), "view-dependent mesh rotation accumulated over successive draws");
+        }
+
+        var camera = Read(Scene("xaxisfacing_negativeyup", "epal_z"), -Vector3.UnitZ);
+        Points(camera, Vector3.UnitX, -Vector3.UnitZ);
+        Points(camera, -Vector3.UnitZ, Vector3.UnitY);
+        Points(Read(Scene(lockAxis: "epal_z"), Vector3.UnitX), Vector3.UnitX, Vector3.UnitY);
+        Points(Read(Scene(mode: "psma_meshfacecamerawithlockedaxis"), new(0, 1, 1)), Vector3.UnitX, Vector3.UnitZ);
+        Points(Read(Scene(alignment: "psa_rectangle"), -Vector3.UnitZ), Vector3.UnitX, Vector3.UnitX);
+        Points(Read(Scene(mode: "psma_meshfacecamerawithspin", rotation: .25f), Vector3.UnitX), Vector3.UnitX, Vector3.UnitY);
+        var velocity = Read(Scene("velocityaligned_negativezaxisfacing", alignment: "psa_square"), -Vector3.UnitX);
+        Points(velocity, Vector3.UnitX, Vector3.UnitZ);
+        Points(velocity, -Vector3.UnitY, -Vector3.UnitX);
+        var locked = Read(Scene("lockedaxis_yaxisfacing", "epal_negative_x"), Vector3.UnitY);
+        Points(locked, Vector3.UnitX, -Vector3.UnitX);
+        Points(locked, Vector3.UnitZ, Vector3.UnitY);
+        Read(Scene("xaxisfacing_noup"), -Vector3.UnitX);
+        Read(Scene(), Vector3.Zero);
+    }
+
+    private static void RadialMeshes()
+    {
+        var ring = Model(12,
+            Module("particlemoduletypedatamesh"), Module("particlemodulemeshrotation", ("binheritparent", true)),
+            Module("efparticlemodulelocationcirclesurface", ("velocity", true), ("velocityscale", Scalar(.001f)),
+                ("startradius", Scalar(280)), ("splitcirclecount", 12), ("startrot", Scalar(30))));
+        foreach (var local in new[] { false, true })
+        {
+            var required = Module("particlemodulerequired", ("emitterloops", 1), ("screenalignment", "psa_velocity"),
+                ("buselocalspace", local));
+            var sim = new CascadeEmitter(Plan(ring with { Mesh = "spoke", Modules = [required, .. ring.Modules.Skip(1)] }), 8);
+            sim.Advance(2, int.MaxValue, Anchor * Matrix4x4.CreateRotationY(.65f), 0);
+            var data = new float[12 * CascadeEmitter.Stride];
+            sim.Write(data, 1);
+            Assert(sim.DrawCount == 12, "radial burst lost particles");
+            for (int i = 0; i < data.Length; i += CascadeEmitter.Stride)
+            {
+                var direction = Vector3.Normalize(new Vector3(data.AsSpan(i, 3)));
+                var q = new Quaternion(data[i + 15], data[i + 16], data[i + 17], data[i + 18]);
+                Near(Vector3.Distance(Vector3.Transform(Vector3.UnitX, q), direction), 0);
+            }
+        }
     }
 
     private static void Rotation()

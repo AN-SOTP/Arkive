@@ -1,5 +1,6 @@
 import { captureFrame, writeFrame } from './native-frame.js';
 import { captureScene } from './native-scene.js';
+import { copyDetails, detailsDialog } from './playback-tools.js';
 
 export function createEffectPreview(button, host, viewerWindow) {
   let timer, available, thumbnail;
@@ -8,6 +9,7 @@ export function createEffectPreview(button, host, viewerWindow) {
     available = undefined;
     if (host) timer = setTimeout(() => {
       available = false;
+      if (handshake) playback.unavailable('Timed out waiting for the Direct3D host.');
       viewerWindow()?.arkiveViewer?.requestRender();
     }, handshake ? 60000 : 3000);
   }
@@ -25,7 +27,7 @@ export function createEffectPreview(button, host, viewerWindow) {
       button.hidden = !data.available;
       available = data.available;
       if (data.available) playback.enable();
-      else viewerWindow()?.arkiveViewer?.requestRender();
+      else playback.unavailable(data.error || 'No native renderer data for this preview.');
     } else if (data?.type === 'nativeResult') {
       const frame = playback.show(data);
       if (!thumbnail || !frame) return;
@@ -61,7 +63,43 @@ export function createNativePlayback(button, status, post, ready, viewerWindow, 
   let programs;
   let cached, sceneError, exporting = false;
   const previousMeshes = new Map();
+  const details = button.ownerDocument?.querySelector('[data-render-info]');
+  let summary = 'Waiting for preview', failure = '', dimensions = '';
+  function diagnostics() {
+    const win = viewerWindow();
+    const viewer = win?.arkiveViewer;
+    const state = viewer?.state;
+    const model = state?.scene?.object;
+    const player = win?.arkiveSkills?.player;
+    const clip = win?.arkiveAnimation?.animation?.clip;
+    const surface = viewer?.renderer?.domElement;
+    return [
+      model?.objectName && `${[model.packageAlias, model.objectName].filter(Boolean).join('.')} · LOD ${state.lod} · ${state.shading}`,
+      player?.playing && player.data ? `${player.data.name} · ${player.time.toFixed(3)} s` :
+        clip && `${clip.name} · ${clip.rate} fps`,
+      player?.playing && player.missing?.size && 'Missing animations: ' + [...player.missing].join(', '),
+      surface && `Viewport ${surface.width} × ${surface.height}`,
+      dimensions, summary,
+      failure && !summary.includes(failure) && 'Direct3D issue: ' + failure,
+    ].filter(Boolean).join('\n');
+  }
+  details?.addEventListener('click', () => {
+    const info = document.createElement('pre');
+    info.textContent = diagnostics();
+    const copy = document.createElement('button');
+    copy.textContent = 'Copy diagnostics';
+    copy.onclick = () => copyDetails(copy, info.textContent);
+    detailsDialog('Render diagnostics', info, copy).showModal();
+  });
+  function issue(reason) {
+    failure = reason || '';
+    if (!details) return;
+    details.textContent = failure ? '⚠ Renderer' : 'ⓘ';
+    details.title = failure ? failure + ' · View render diagnostics' : 'View render diagnostics';
+    details.toggleAttribute('data-issue', !!failure);
+  }
   function report(text) {
+    summary = text;
     if (button.title === text) return;
     button.toggleAttribute('data-fallback', text.startsWith('WebGL'));
     button.title = text;
@@ -75,6 +113,8 @@ export function createNativePlayback(button, status, post, ready, viewerWindow, 
   }
   function stop(error, switchingAttack = false) {
     clearTimeout(timer);
+    issue(error);
+    if (!error) dimensions = '';
     if (buffer) {
       viewerWindow()?.arkiveSkills?.external?.setSimulation(null);
       const view = viewerWindow()?.arkiveViewer;
@@ -96,7 +136,7 @@ export function createNativePlayback(button, status, post, ready, viewerWindow, 
     button.classList.toggle('active', enabled);
     button.setAttribute('aria-pressed', String(enabled));
     if (!enabled) onDisabled?.(error);
-    report(error ? 'WebGL · ' + error : enabled ? 'Waiting for 3D view…' : 'Switch to Direct3D 11');
+    report(error ? 'WebGL · ' + error : enabled ? 'Waiting for 3D view…' : 'WebGL · Direct3D 11 disabled');
     viewerWindow()?.arkiveViewer?.requestRender();
   }
   function timeout(upload = false) {
@@ -104,6 +144,8 @@ export function createNativePlayback(button, status, post, ready, viewerWindow, 
   }
   function start() {
     if (!enabled || session || !ready()) return;
+    issue(null);
+    dimensions = '';
     button.classList.toggle('active', true);
     button.setAttribute('aria-pressed', 'true');
     report('Preparing Direct3D…');
@@ -151,7 +193,7 @@ export function createNativePlayback(button, status, post, ready, viewerWindow, 
     if (message.surface && frame?.viewer.arena) frame.viewer.arenaSurface = message.surface;
     if (message.sceneError) {
       if (frame?.viewer.arena || frame?.viewer.map) { stop(message.sceneError); return; }
-      sceneError = message.sceneError;
+      issue(sceneError = message.sceneError);
       clear();
       viewerWindow()?.arkiveViewer?.requestRender();
       return;
@@ -159,7 +201,8 @@ export function createNativePlayback(button, status, post, ready, viewerWindow, 
     if (!frame || frame.stale) { viewerWindow()?.arkiveViewer?.requestRender(); return; }
     if (frame.viewer.arena) onArenaFrame?.(message.composed ? message.arenaFloor : null);
     try {
-      report((message.composed ? 'D3D11 · ' : 'WebGL · ') + message.text + (sceneError ? ' · hybrid: ' + sceneError : ''));
+      dimensions = `Last frame ${frame.width} × ${frame.height} · ${frame.time.toFixed(3)} s`;
+      report((message.composed ? sceneError ? 'Hybrid · WebGL scene + D3D11 effects · ' : 'D3D11 · ' : 'WebGL · ') + (message.text || 'No native scene'));
       last = frame;
       frame.viewer.nativeCount = message.particles ?? 0;
       if (!message.composed) {
@@ -255,7 +298,7 @@ export function createNativePlayback(button, status, post, ready, viewerWindow, 
         try { scene = captureScene(viewer, player, cached); }
         catch (error) {
           if (viewer.arena || viewer.map) { stop(error.message); return false; }
-          sceneError = error.message;
+          issue(sceneError = error.message);
         }
       }
       if (!scene) drawScene();
@@ -279,7 +322,7 @@ export function createNativePlayback(button, status, post, ready, viewerWindow, 
       if (!scene && !frame.groups.length) {
         viewer.nativeCount = 0;
         clear();
-        report('D3D11 · no active emitters');
+        report(sceneError ? 'WebGL · no active native emitters' : 'D3D11 · no active emitters');
         return false;
       }
       let size;
@@ -287,7 +330,7 @@ export function createNativePlayback(button, status, post, ready, viewerWindow, 
       catch (error) {
         if (!scene) throw error;
         if (viewer.arena || viewer.map) { stop(error.message); return false; }
-        sceneError = error.message;
+        issue(sceneError = error.message);
         clear();
         viewer.requestRender();
         return false;
@@ -305,6 +348,8 @@ export function createNativePlayback(button, status, post, ready, viewerWindow, 
     } catch (error) { stop(error.message); return false; }
   }
   return { render, capture, show, start, stop, clear, enable: () => { preferred = enabled = true; stop(); start(); },
+    get diagnostics() { return diagnostics(); },
+    unavailable: reason => stop(reason),
     get enabled() { return enabled; },
     get awaiting() { return !!session && !buffer; },
     refresh: () => { if (programs) viewerWindow()?.arkiveSkills?.external?.setSimulation(programs, true); },

@@ -27,7 +27,7 @@ public static class BossAttackReader
                 var start = action.VariantStarts[variant];
                 var end = variant + 1 < action.VariantStarts.Count ? action.VariantStarts[variant + 1] : action.Stages.Count;
                 var block = Enumerable.Range(start, end - start)
-                    .Select(i => ReadStage(action.Stages[i], i, start, end, hits, decals, projectiles)).ToArray();
+                    .Select(i => ReadStage(action.Stages[i].ForPlayback(), i, start, end, hits, decals, projectiles)).ToArray();
                 stages.AddRange(WithWarnings(block));
             }
             var (title, number) = BossAttackTitles.Read(action.Name);
@@ -54,18 +54,35 @@ public static class BossAttackReader
         return (hits, decals);
     }
 
+    // An action can use one table row for a whole sweep. Apply the turn to
+    // this use only. The ground projection will rotate the local offset too.
+    // Projectiles take their turn separately at launch.
+    private static BossHit TurnArea(BossHit row, int turn) =>
+        turn % 360 == 0 || row.Area.Shape == BossAreaShape.None ? row :
+            row with { Area = row.Area with { OffsetAngle = row.Area.OffsetAngle + turn } };
+
+    private static BossHitArea Footprint(BossHitArea area)
+    {
+        // A centred circle has no heading. Otherwise -45 and 315 land in
+        // the same place even when the decal and the hit use different rows.
+        var angle = area is { Shape: BossAreaShape.Circle, OffsetX: 0, OffsetY: 0 } ? 0 : area.OffsetAngle % 360;
+        if (angle < 0) angle += 360;
+        return area.OffsetAngle == angle ? area : area with { OffsetAngle = angle };
+    }
+
     // Marks each hit the boss deals itself with whether one of the attack's warnings draws it. A warning names the row
     // whose area it draws: the hit's own, or one made for the decal with the same shape, size and place. Warnings and
     // hits are matched across the whole attack, since a warning often shows in the stage before its hit.
     private static BossAttackStage[] WithWarnings(BossAttackStage[] stages)
     {
-        var warnings = stages.SelectMany(stage => stage.Events).Where(item => item.Kind == "warning" && item.Hit is not null).ToArray();
+        var warnings = stages.SelectMany(stage => stage.Events).Where(item => item.Kind == "warning" && item.Hit is not null)
+            .ToLookup(item => Footprint(item.Hit!.Area));
         return stages.Select(stage => stage with
         {
             Events = stage.Events.Select(item =>
             {
                 if (item.Kind != "hit" || item.Hit is not { Kind: BossHitKind.Damage, Area.Shape: not BossAreaShape.None } hit) return item;
-                var drawing = warnings.Where(warning => warning.Hit!.Id == hit.Id || warning.Hit.Area == hit.Area).ToArray();
+                var drawing = warnings[Footprint(hit.Area)].ToArray();
                 if (drawing.Length == 0) return item with { Warned = false };
                 return item with
                 {
@@ -100,7 +117,7 @@ public static class BossAttackReader
                 List<BossSpawn>? spawns = projectile?.Kind == "FixArea" ? [] : null;
                 events.Add(new BossAttackEvent(kind, notify.Start, notify.Duration)
                 {
-                    Hit = hit,
+                    Hit = kind is "hit" or "effect" ? TurnArea(hit, notify.EffectAngle) : hit,
                     Projectile = projectile,
                     Launch = launch,
                     Effects = projectile is null ? [] : ProjectileEffects.Place(projectile, hit.Area, projectiles, launch, spawns),
@@ -114,7 +131,7 @@ public static class BossAttackReader
                 var look = decals(decal.DecalId);
                 events.Add(new BossAttackEvent("warning", notify.Start, decal.Time > 0 ? time : Math.Max(notify.Duration, time))
                 {
-                    Hit = shape,
+                    Hit = TurnArea(shape, notify.EffectAngle),
                     Decal = look?.Look is { Length: > 0 } named ? named : $"decal {decal.DecalId}",
                     DecalName = look?.Description,
                     // The developers name these decals "저스트 가드 전용데칼": for Just Guard only.
@@ -170,7 +187,7 @@ public static class BossAttackReader
             !events.Any(item => item.Kind == "move"))
             events.Add(new BossAttackEvent("move", stage.Duration, 0) { Condition = "Next", Stages = [start + next] });
         var anim = stage.Notifies.FirstOrDefault(notify => notify.Kind == "Anim" && notify.Asset is not null)?.Asset;
-        var visualEnd = stage.Notifies.Where(n => n.IsParticle && !n.IsCamera && n.Asset is not null)
+        var visualEnd = stage.Notifies.Where(n => n.IsPlaybackParticle)
             .Select(n => n.Start + Math.Max(0.6f, n.Duration)).DefaultIfEmpty().Max();
         return new BossAttackStage(index, stage.Name, stage.Duration, anim, events.OrderBy(item => item.Start).ToArray())
         {

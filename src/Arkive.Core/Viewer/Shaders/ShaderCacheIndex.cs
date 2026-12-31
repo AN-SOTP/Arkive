@@ -89,11 +89,13 @@ public sealed class ShaderCacheIndex
     private readonly Dictionary<string, List<ShaderCacheMaterialMap>> _mapsByName;
     private readonly Dictionary<int, CacheState> _caches = new();
     private readonly object _gate = new();
+    private readonly Lazy<GlobalShaderCache?> _globals;
 
     private ShaderCacheIndex(ShaderCacheIndexDocument document, IChunkProtectionProvider protectionProvider)
     {
         Document = document;
         _protectionProvider = protectionProvider;
+        _globals = new(() => GlobalShaderCache.Read(Path.GetDirectoryName(document.Caches.FirstOrDefault()?.PackagePath)));
         // Several caches can hold the same permutation; the first one with a pixel shader wins.
         var usable = document.Maps.OrderBy(map => map.BasePassPixelShaderId is null ? 1 : 0).ToList();
         _mapsByBase = usable.GroupBy(map => map.MaterialId, StringComparer.OrdinalIgnoreCase)
@@ -105,6 +107,13 @@ public sealed class ShaderCacheIndex
     }
 
     public ShaderCacheIndexDocument Document { get; }
+
+    public ReadOnlyMemory<byte> Fxaa3 => _globals.Value?.Fxaa3 ?? default;
+    public ReadOnlyMemory<byte> AngleOcclusion => _globals.Value?.AngleOcclusion ?? default;
+    public ReadOnlyMemory<byte> DepthRange => _globals.Value?.DepthRange ?? default;
+    public ReadOnlyMemory<byte> CloseupDepth => _globals.Value?.CloseupDepth ?? default;
+    public ReadOnlyMemory<byte> CloseupDown => _globals.Value?.CloseupDown ?? default;
+    public ReadOnlyMemory<byte> CloseupUp => _globals.Value?.CloseupUp ?? default;
 
     public IReadOnlyList<ShaderCacheMaterialMap> FindMapsByName(string friendlyName) =>
         _mapsByName.TryGetValue(friendlyName, out var maps) ? maps : [];

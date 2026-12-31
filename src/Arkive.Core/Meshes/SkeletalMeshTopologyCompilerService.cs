@@ -172,6 +172,40 @@ public sealed class SkeletalMeshTopologyCompilerService
             ? (long)catalog.Summary.CompressedChunks[^1].UncompressedEnd
             : catalog.Summary.PhysicalFileSize, 4);
         var prefix = PlanPrefix(sourceBytes, recon, layout, catalog, materialPlan.Added, materialPlan.Replaced, lodCountRange);
+        var trailingOffset = checked((int)layout.ParsedEndRelativeOffset);
+        var trailing = TrailingWithMaterials(sourceBytes.AsSpan(trailingOffset), layout.MaterialReferenceCount,
+            materialPlan.Added.Count) ?? sourceBytes.AsSpan(trailingOffset).ToArray();
+        int borrowed = 0;
+        if (request.SwimwearDonor is { } donor)
+        {
+            if (request.OutfitHelpers || !SwimwearRig.Supports(recon.ObjectName, sourceHash) || prefix.ExtensionValuesOffset is null)
+                Refuse("SMC093", "This version of Swimwear is not verified for borrowed motion.");
+            var result = SwimwearRig.Add(catalog, layout, candidate, prefix.Bytes,
+                prefix.PropertyGrowth + materialPlan.Added.Count * 4, trailing, recon.ObjectName,
+                _catalogReader.Read(donor), _protectionProvider, request.SwimwearCustom);
+            borrowed = result.Layout.BoneCount - layout.BoneCount;
+            layout = result.Layout;
+            candidate = result.Candidate;
+            trailing = result.Tail;
+            prefix = prefix with { Bytes = result.Prefix,
+                ExtensionValuesOffset = prefix.ExtensionValuesOffset + (result.Prefix.Length - prefix.Bytes.Length) };
+        }
+        if (request.OutfitHelpers)
+        {
+            if (!OutfitHelperRig.Supports(recon.ObjectName, sourceHash, request.AnatomicalHelpers) || prefix.ExtensionValuesOffset is null)
+                Refuse("SMC091", "Extra helper joints require a verified original outfit.");
+            var glb = await File.ReadAllBytesAsync(edit.EditedGlbPath, cancellationToken).ConfigureAwait(false);
+            if (Sha(glb) != preflight.CandidateGlbSha256) Refuse("SMC091", "The helper source changed after preflight.");
+            var result = OutfitHelperRig.Add(catalog, layout, candidate, prefix.Bytes,
+                prefix.PropertyGrowth + materialPlan.Added.Count * 4, trailing, glb,
+                request.StrongOutfitHelpers, request.MotionProbes, request.ControlledProbes, request.AnatomicalHelpers,
+                recon.ObjectName.EndsWith("_lower_sk", StringComparison.Ordinal));
+            layout = result.Layout;
+            candidate = result.Candidate;
+            trailing = result.Tail;
+            prefix = prefix with { Bytes = result.Prefix,
+                ExtensionValuesOffset = prefix.ExtensionValuesOffset + (result.Prefix.Length - prefix.Bytes.Length) };
+        }
         using var compiledStream = new MemoryStream();
         compiledStream.Write(prefix.Bytes);
         using (var writer = new BinaryWriter(compiledStream, System.Text.Encoding.UTF8, leaveOpen: true))
@@ -189,9 +223,6 @@ public sealed class SkeletalMeshTopologyCompilerService
                 plans.Add(plan);
             }
 
-            var trailingOffset = checked((int)layout.ParsedEndRelativeOffset);
-            var trailing = TrailingWithMaterials(sourceBytes.AsSpan(trailingOffset), layout.MaterialReferenceCount,
-                materialPlan.Added.Count) ?? sourceBytes.AsSpan(trailingOffset).ToArray();
             writer.Write(trailing);
             writer.Flush();
             var compiledBytes = compiledStream.ToArray();
@@ -221,6 +252,14 @@ public sealed class SkeletalMeshTopologyCompilerService
                 Refuse("SMC035", "Decode-back did not find each LOD where the mesh's LOD offsets point.");
 
             var decoded = new SkeletalMeshSemanticDecoder().Decode(compiledBytes, compiledLayout);
+            if ((request.OutfitHelpers || borrowed > 0) && (compiledLayout.BoneCount != layout.BoneCount ||
+                compiledLayout.Bones.Where((b, i) => b with { RelativeOffset = layout.Bones[i].RelativeOffset,
+                    RawSha256 = layout.Bones[i].RawSha256 } != layout.Bones[i]).Any() ||
+                compiledLayout.Lods.Any(lod => layout.Bones.TakeLast(borrowed > 0 ? borrowed : request.AnatomicalHelpers ?
+                    OutfitHelperRig.ForPiece(recon.ObjectName.EndsWith("_lower_sk", StringComparison.Ordinal)).Length :
+                    request.ControlledProbes ? OutfitHelperRig.Controlled.Length : 3).Any(b =>
+                    !lod.RequiredBones.Contains((short)b.BoneIndex) || !lod.ActiveBones.Contains((short)b.BoneIndex)))))
+                Refuse("SMC092", "Secondary joints did not survive the native round trip.");
             var lodEvidence = new List<SkeletalMeshTopologyCompiledLodEvidence>(plans.Count);
             for (var index = 0; index < plans.Count; index++)
                 lodEvidence.Add(VerifyDecodedLod(candidate, plans[index], decoded[index]));
@@ -790,7 +829,7 @@ public sealed class SkeletalMeshTopologyCompilerService
         });
     }
 
-    private static IReadOnlyList<QuantizedInfluence> QuantizeWeights(IReadOnlyDictionary<int, float> source)
+    internal static IReadOnlyList<QuantizedInfluence> QuantizeWeights(IReadOnlyDictionary<int, float> source)
     {
         var ordered = source.Where(pair => pair.Value > 1e-7f)
             .OrderByDescending(pair => pair.Value).ThenBy(pair => pair.Key).ToArray();
@@ -1202,7 +1241,7 @@ public sealed class SkeletalMeshTopologyCompilerService
         List<CandidateTriangle> Triangles,
         HashSet<int> Bones);
 
-    private sealed record QuantizedInfluence(int Bone, byte Weight);
+    internal sealed record QuantizedInfluence(int Bone, byte Weight);
 
     private sealed record CompiledVertex(
         uint CandidateId,

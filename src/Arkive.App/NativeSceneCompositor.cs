@@ -1,4 +1,6 @@
 using System.Diagnostics;
+using System.Numerics;
+using Arkive.Core.Viewer.Shaders;
 using Vortice.Direct3D;
 using Vortice.Direct3D11;
 using Vortice.DXGI;
@@ -8,7 +10,7 @@ namespace Arkive.App;
 internal sealed class NativeSceneCompositor(ID3D11Device device, ID3D11DeviceContext context) : IDisposable
 {
     // Work in linear HDR until the final display pass. Source alpha is coverage, not light intensity.
-    internal static readonly Lazy<Task> Warmup = NativeShaders.Warmup(Source, "Composite", "Bright", "StudioBright", "BlurX", "BlurY", "Smooth", "Resolve2x", "VS");
+    internal static readonly Lazy<Task> Warmup = NativeShaders.Warmup(Source, "Composite", "CompositeLdr", "Bright", "StudioBright", "BlurX", "BlurY", "Smooth", "Resolve2x", "VS", "FxaaComposite", "FxaaVS");
     private const string Source = """
         Texture2D source : register(t0);
         Texture2D nearGlow : register(t1);
@@ -28,6 +30,16 @@ internal sealed class NativeSceneCompositor(ID3D11Device device, ID3D11DeviceCon
             Quad o;
             o.uv = float2((i << 1) & 2, i & 2);
             o.pos = float4(o.uv * float2(2,-2) + float2(-1,1), 0, 1);
+            return o;
+        }
+        // The installed FXAA shader reads TEXCOORD0 from register zero.
+        struct FxaaQuad { float2 uv : TEXCOORD0; float4 span : TEXCOORD1; float4 pos : SV_Position; };
+        FxaaQuad FxaaVS(uint i : SV_VertexID) {
+            Quad q = VS(i);
+            FxaaQuad o;
+            o.uv = q.uv;
+            o.span = 0;
+            o.pos = q.pos;
             return o;
         }
         float3 display(float2 uv) { return source.SampleLevel(linearClamp, uv, 0).rgb; }
@@ -124,7 +136,7 @@ internal sealed class NativeSceneCompositor(ID3D11Device device, ID3D11DeviceCon
             }
             return lerp(c/12.92,pow((c+.055)/1.055,2.4),step(.04045,c));
         }
-        float4 Composite(Quad p) : SV_Target {
+        float4 compositeColour(Quad p, bool opaqueBackdrop) {
             float4 fx = source.Load(int3(p.pos.xy,0));
             float3 a = nearGlow.Sample(linearClamp,p.uv).rgb;
             float3 b = farGlow.Sample(linearClamp,p.uv).rgb;
@@ -169,7 +181,9 @@ internal sealed class NativeSceneCompositor(ID3D11Device device, ID3D11DeviceCon
             float film = saturate(fx.a) * smoothstep(.55,1.25,dot(c,float3(.2126,.7152,.0722)));
             float3 combined = max(0,behind)+lerp(ranged,channel,film);
             // A distorted silhouette needs coverage from the same UV as its colour.
-            float alpha = saturate(back.a);
+            // The live WebGL colour buffer has already been composited over
+            // an opaque backdrop. Its fourth channel is not export coverage.
+            float alpha = opaqueBackdrop ? 1 : saturate(back.a);
             alpha = max(alpha + (1-alpha)*saturate(fx.a),saturate(peak(c)));
             combined /= max(alpha,.0001);
             if (adjustments.w > 0) {
@@ -178,14 +192,28 @@ internal sealed class NativeSceneCompositor(ID3D11Device device, ID3D11DeviceCon
             }
             float peakValue = peak(combined);
             float value = peakValue <= .8 ? peakValue : 1-.04/(peakValue-.6);
+            // Preserve a display-referred background even above the HDR knee.
+            if (opaqueBackdrop) value = max(value,saturate(peak(behind)));
             return float4(combined * (value/max(.0001,peakValue)),alpha);
+        }
+        float4 Composite(Quad p) : SV_Target { return compositeColour(p,false); }
+        float4 CompositeLdr(Quad p) : SV_Target { return compositeColour(p,true); }
+        float4 FxaaComposite(Quad p) : SV_Target {
+            // Match the game's last colour pass. Filter in display space with
+            // perceptual luma in alpha, only after compositing an opaque view.
+            float3 rgb = saturate(Composite(p).rgb);
+            rgb = rgb <= .0031308 ? rgb*12.92 : 1.055*pow(rgb,1/2.4)-.055;
+            return float4(rgb,dot(rgb,float3(.299,.587,.114)));
         }
         """;
 
     private readonly List<IDisposable> _resources = [];
     private readonly List<IDisposable> _surfaces = [];
-    private ID3D11VertexShader? _vertex;
-    private ID3D11PixelShader? _bright, _studioBright, _horizontal, _vertical, _combine, _smooth, _resolve2x;
+    private ID3D11VertexShader? _vertex, _fxaaVertex;
+    private ID3D11PixelShader? _fxaaCombine, _fxaa;
+    private ID3D11Buffer? _fxaaSettings;
+    private bool _usingFxaa, _fxaaUnavailable;
+    private ID3D11PixelShader? _bright, _studioBright, _horizontal, _vertical, _combine, _combineLdr, _smooth, _resolve2x;
     private ID3D11RenderTargetView? _composite;
     private ID3D11ShaderResourceView? _resolved;
     private ID3D11SamplerState? _sampler;
@@ -259,7 +287,7 @@ internal sealed class NativeSceneCompositor(ID3D11Device device, ID3D11DeviceCon
         return value;
     }
 
-    private void Prepare(uint w, uint h, bool resolve2x)
+    private void Prepare(uint w, uint h, bool resolve2x, ShaderCacheIndex? fxaa)
     {
         if (_vertex == null)
         {
@@ -275,7 +303,18 @@ internal sealed class NativeSceneCompositor(ID3D11Device device, ID3D11DeviceCon
             _sampler = Keep(_resources, device.CreateSamplerState(SamplerDescription.LinearClamp));
             _vertex = Keep(_resources, device.CreateVertexShader(Compile("VS", "vs_5_0")));
         }
-        if (w == _width && h == _height && _halfSize == resolve2x) return;
+        if (fxaa != null && !_fxaaUnavailable && _fxaa == null && !fxaa.Fxaa3.IsEmpty)
+        {
+            try
+            {
+                _fxaaVertex = Keep(_resources, device.CreateVertexShader(NativeShaders.Compile(Source, "FxaaVS", "vs_5_0")));
+                _fxaaCombine = Keep(_resources, device.CreatePixelShader(NativeShaders.Compile(Source, "FxaaComposite")));
+                _fxaa = Keep(_resources, device.CreatePixelShader(fxaa.Fxaa3.Span));
+            }
+            catch (SharpGen.Runtime.SharpGenException) { _fxaaUnavailable = true; }
+        }
+        bool useFxaa = fxaa != null && _fxaa != null;
+        if (w == _width && h == _height && _halfSize == resolve2x && useFxaa == _usingFxaa) return;
         Release(_surfaces);
         for (int i = 0; i < _targets.Length; i++)
         {
@@ -285,7 +324,15 @@ internal sealed class NativeSceneCompositor(ID3D11Device device, ID3D11DeviceCon
             _targets[i] = Keep(_surfaces, device.CreateRenderTargetView(tex));
             _views[i] = Keep(_surfaces, device.CreateShaderResourceView(tex));
         }
-        const Format format = Format.R8G8B8A8_UNorm_SRgb;
+        _usingFxaa = useFxaa;
+        if (useFxaa)
+        {
+            // FXAA 3.11 quality controls. These are preview defaults, independent
+            // of the player's graphics settings and screen resolution.
+            Vector4[] settings = [new(1f / w, 1f / h, .75f, .166f), new(.0833f, 0, 0, 0)];
+            _fxaaSettings = Keep(_surfaces, device.CreateBuffer<Vector4>(settings, BindFlags.ConstantBuffer));
+        }
+        var format = useFxaa ? Format.R8G8B8A8_UNorm : Format.R8G8B8A8_UNorm_SRgb;
         using var intermediate = device.CreateTexture2D(format, w, h, mipLevels: 1,
             bindFlags: BindFlags.RenderTarget | BindFlags.ShaderResource);
         _composite = Keep(_surfaces, device.CreateRenderTargetView(intermediate));
@@ -301,9 +348,11 @@ internal sealed class NativeSceneCompositor(ID3D11Device device, ID3D11DeviceCon
     public double Draw(ID3D11Texture2D target, ID3D11ShaderResourceView scene, uint width, uint height, Span<byte> output,
         ID3D11ShaderResourceView? offsets, ID3D11Buffer? grade, ID3D11ShaderResourceView? lut,
         ID3D11ShaderResourceView? transmission, float kernel, int slot, bool smooth, bool studio, bool resolve2x = false,
-        ID3D11Buffer? adjustments = null, bool enableBloom = true)
+        ID3D11Buffer? adjustments = null, bool enableBloom = true, ShaderCacheIndex? fxaa = null, bool opaqueBackdrop = false)
     {
-        Prepare(width, height, resolve2x);
+        Prepare(width, height, resolve2x, smooth && !resolve2x ? fxaa : null);
+        if (opaqueBackdrop) _combineLdr ??= Keep(_resources, device.CreatePixelShader(NativeShaders.Compile(Source, "CompositeLdr")));
+        var composite = _usingFxaa ? _fxaaCombine : opaqueBackdrop ? _combineLdr : _combine;
         using var effects = device.CreateShaderResourceView(target);
         context.IASetPrimitiveTopology(PrimitiveTopology.TriangleList);
         context.VSSetShader(_vertex);
@@ -315,7 +364,7 @@ internal sealed class NativeSceneCompositor(ID3D11Device device, ID3D11DeviceCon
         {
             var shift = shader == _resolve2x ? 1 : index < 0 ? 0 : 1 + index / 2;
             context.RSSetViewport(0, 0, Scale(width, shift), Scale(height, shift));
-            context.OMSetRenderTargets(index >= 0 ? _targets[index] : smooth && shader == _combine ? _composite! : _display!, null);
+            context.OMSetRenderTargets(index >= 0 ? _targets[index] : smooth && shader == composite ? _composite! : _display!, null);
             context.PSSetShader(shader);
             context.PSSetShaderResource(0, input);
             if (input == effects)
@@ -324,7 +373,7 @@ internal sealed class NativeSceneCompositor(ID3D11Device device, ID3D11DeviceCon
                 if (offsets != null) context.PSSetShaderResource(4, offsets);
                 if (transmission != null) context.PSSetShaderResource(7, transmission);
             }
-            if (shader == _combine)
+            if (shader == composite)
             {
                 if (enableBloom)
                 {
@@ -360,8 +409,14 @@ internal sealed class NativeSceneCompositor(ID3D11Device device, ID3D11DeviceCon
             }
         }
         else context.PSUnsetShaderResources(0, 10);
-        Pass(effects, _combine, -1);
-        if (smooth) Pass(_resolved!, resolve2x ? _resolve2x : _smooth, -1);
+        Pass(effects, composite, -1);
+        if (_usingFxaa)
+        {
+            context.VSSetShader(_fxaaVertex);
+            context.PSSetConstantBuffer(0, _fxaaSettings!);
+            Pass(_resolved!, _fxaa, -1);
+        }
+        else if (smooth) Pass(_resolved!, resolve2x ? _resolve2x : _smooth, -1);
         context.ClearState();
         long start = Stopwatch.GetTimestamp();
         var stage = _slots[Math.Max(slot, 0)];

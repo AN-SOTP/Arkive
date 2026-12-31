@@ -250,7 +250,7 @@ public partial class MainWindow
     /// was built, otherwise built again (a few seconds).
     /// </summary>
     private async Task<(string Directory, ZoneMapScene Scene)> BuildZoneSceneAsync(ZoneMap map, IProgress<ZoneSceneProgress> progress, CancellationToken cancellationToken,
-        bool bossArena = false)
+        bool bossArena = false, IReadOnlyList<ZoneProp>? arenaProps = null)
     {
         if (_gameMetadataIndex is not { } metadata || string.IsNullOrEmpty(_libraryRootPath))
             throw new InvalidOperationException("Load the game database and the Asset Library first.");
@@ -264,6 +264,25 @@ public partial class MainWindow
             return $"{alias}:{file.Length}:{file.LastWriteTimeUtc.Ticks}";
         }));
         if (bossArena) stamp = "arena4|" + stamp;
+        if (arenaProps is { Count: > 0 })
+        {
+            var models = arenaProps.Select(p => p.Mesh.Split('.')[0]).Distinct().Where(files.ContainsKey);
+            stamp += "|" + string.Join("|", models.Select(alias =>
+            {
+                var f = new FileInfo(files[alias]);
+                return $"{alias}:{f.Length}:{f.LastWriteTimeUtc.Ticks}";
+            }));
+            // Identical map keys can have different deployments. Include each table transform.
+            using var bytes = new MemoryStream();
+            using (var writer = new BinaryWriter(bytes, System.Text.Encoding.UTF8, leaveOpen: true))
+                foreach (var prop in arenaProps)
+                {
+                    writer.Write(prop.Mesh);
+                    var matrix = prop.World;
+                    writer.Write(System.Runtime.InteropServices.MemoryMarshal.AsBytes(new ReadOnlySpan<System.Numerics.Matrix4x4>(in matrix)));
+                }
+            stamp += "|" + Convert.ToHexString(SHA256.HashData(bytes.ToArray()));
+        }
         var stampPath = Path.Combine(directory, "levels.txt");
         if (File.Exists(stampPath) && await File.ReadAllTextAsync(stampPath, cancellationToken) == stamp &&
             await Task.Run(() => ZoneMapScene.TryLoad(directory, map.Key), cancellationToken) is { } saved)
@@ -274,7 +293,9 @@ public partial class MainWindow
         }
         var watch = Stopwatch.StartNew();
         var scene = await _packageIndexStore.BuildZoneMapSceneAsync(_libraryRootPath, map, metadata, _protectionProvider, directory,
-            _nativeTextureExportService, progress, cancellationToken, includeArenaFloors: bossArena);
+            _nativeTextureExportService, progress, cancellationToken, includeArenaFloors: bossArena,
+            shaderIndex: bossArena ? await ModelViewerService().ShaderIndexAsync(_libraryRootPath, null, cancellationToken) : null,
+            arenaProps: arenaProps);
         await File.WriteAllTextAsync(stampPath, stamp, cancellationToken);
         if (!bossArena) await CopyZoneCubemapsAsync(scene, directory, cancellationToken);
         Log($"Zone 3D map built: map={map.Key}, placements={scene.Placements}, meshes={scene.Meshes.Count}, " +

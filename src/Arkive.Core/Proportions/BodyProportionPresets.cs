@@ -1,4 +1,5 @@
 using System.Text.Json;
+using Arkive.Core.Physics;
 
 namespace Arkive.Core.Proportions;
 
@@ -12,6 +13,7 @@ public sealed record BodyProportionPreset(
     DateTimeOffset SavedAt)
 {
     public BodyProportionFollow Follow => new(LooseClothingFollows, HairFollows);
+    public BodyMotionSettings Motion { get; init; } = new();
 
     public override string ToString() => Name;
 }
@@ -33,7 +35,7 @@ public sealed class BodyProportionPresetStore(string rootDirectory)
             try
             {
                 if (JsonSerializer.Deserialize<BodyProportionPreset>(File.ReadAllText(file), Options) is { } preset &&
-                    !string.IsNullOrWhiteSpace(preset.Name) && preset.Settings is not null &&
+                    !string.IsNullOrWhiteSpace(preset.Name) && preset.Settings is not null && preset.Motion is { Valid: true } &&
                     (profileId is null || preset.ProfileId == profileId))
                     presets.Add(preset);
             }
@@ -48,6 +50,7 @@ public sealed class BodyProportionPresetStore(string rootDirectory)
     public BodyProportionPreset Save(BodyProportionPreset preset)
     {
         ArgumentNullException.ThrowIfNull(preset);
+        if (!preset.Motion.Valid) throw new ArgumentException("Belly and thigh motion must be 0–200%; other motion controls must be 50–200%.");
         var name = preset.Name.Trim();
         if (name.Length == 0) throw new ArgumentException("Give the preset a name.", nameof(preset));
         var profile = BodyProfiles.All.FirstOrDefault(candidate => candidate.Id == preset.ProfileId)

@@ -192,7 +192,9 @@ public sealed partial class PackageIndexStore
         Textures.NativeTextureExportService? textureExport,
         IProgress<ZoneSceneProgress>? progress = null,
         CancellationToken cancellationToken = default,
-        bool includeArenaFloors = false)
+        bool includeArenaFloors = false,
+        Viewer.Shaders.ShaderCacheIndex? shaderIndex = null,
+        IReadOnlyList<ZoneProp>? arenaProps = null)
     {
         var files = await PackageFilesByAliasAsync(rootPath, metadata, cancellationToken).ConfigureAwait(false) ??
                     throw new InvalidOperationException("The Asset Library's index is not ready yet.");
@@ -216,15 +218,33 @@ public sealed partial class PackageIndexStore
             }).ConfigureAwait(false);
         var documents = await LoadPackagesByAliasAsync(rootPath, packages.Keys, metadata, cancellationToken: cancellationToken)
             .ConfigureAwait(false);
-        var indexed = IndexSceneAssets(documents);
+        var grouped = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var indexed = IndexSceneAssets(documents, grouped);
         if (Directory.Exists(directory)) Directory.Delete(directory, recursive: true);
         Directory.CreateDirectory(directory);
-        return await new ZoneMapSceneBuilder(files, indexed, protectionProvider, textureExport, includeArenaFloors).BuildAsync(map, directory, progress, cancellationToken)
-            .ConfigureAwait(false);
+        // Extend this map's private index only between parallel passes. No
+        // extra package scans for imports already named by a level.
+        async Task LoadMaterialPackages(IEnumerable<string> objectKeys, CancellationToken token)
+        {
+            var missing = objectKeys.Select(key => key.Split('.', 2)[0])
+                .Where(alias => files.ContainsKey(alias) && packages.TryAdd(alias, 0)).ToArray();
+            if (missing.Length == 0) return;
+            var extra = await LoadPackagesByAliasAsync(rootPath, missing, metadata, cancellationToken: token).ConfigureAwait(false);
+            foreach (var (key, asset) in IndexSceneAssets(extra, grouped)) indexed.TryAdd(key, asset);
+        }
+        if (includeArenaFloors && arenaProps is { Count: > 0 })
+            await LoadMaterialPackages(arenaProps.Select(p => p.Mesh), cancellationToken).ConfigureAwait(false);
+        var builder = new ZoneMapSceneBuilder(files, indexed, protectionProvider, textureExport, includeArenaFloors, shaderIndex)
+        {
+            ArenaProps = includeArenaFloors ? arenaProps ?? [] : [],
+            LoadMaterialPackages = LoadMaterialPackages,
+            GroupedMaterials = grouped,
+        };
+        return await builder.BuildAsync(map, directory, progress, cancellationToken).ConfigureAwait(false);
     }
 
     internal static Dictionary<string, (PackageIndexDocument Document, IndexedAsset Asset)> IndexSceneAssets(
-        IEnumerable<PackageIndexDocument> documents)
+        IEnumerable<PackageIndexDocument> documents, ISet<string>? grouped = null)
     {
         var indexed = new Dictionary<string, (PackageIndexDocument, IndexedAsset)>(StringComparer.OrdinalIgnoreCase);
         foreach (var document in documents)
@@ -232,7 +252,9 @@ public sealed partial class PackageIndexStore
             {
                 if (asset.ClassName.Equals("ObjectRedirector", StringComparison.OrdinalIgnoreCase)) continue;
                 var key = document.PackageAlias + "." + asset.ObjectName;
-                indexed.TryAdd(key, (document, asset));
+                if (!indexed.TryAdd(key, (document, asset)) &&
+                    asset.ClassName.Contains("MaterialInstance", StringComparison.OrdinalIgnoreCase))
+                    grouped?.Add(key);
                 if (asset.ClassName.Equals("StaticMesh", StringComparison.OrdinalIgnoreCase))
                     indexed.TryAdd(key + ZoneMapSceneBuilder.StaticMeshSuffix, (document, asset));
             }

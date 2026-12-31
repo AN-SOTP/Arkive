@@ -9,6 +9,7 @@ using Arkive.Core.Inspection;
 using Arkive.Core.Mods;
 using Arkive.Core.Physics;
 using Arkive.Core.Proportions;
+using Arkive.Core.Viewer;
 
 namespace Arkive.App;
 
@@ -168,6 +169,7 @@ public partial class MainWindow
     }
 
     private BodyProportionPresetStore? _bodyProportionPresets;
+    private OutfitMotionResolver MotionResolver() => new(_protectionProvider, _arkiveModApply.ResolveCleanPackageAsync);
 
     private BodyProportionPresetStore BodyProportionPresets() =>
         _bodyProportionPresets ??= new BodyProportionPresetStore(Path.Combine(_projectRoot, "presets", "body-proportions"));
@@ -213,6 +215,7 @@ public partial class MainWindow
                 new Dictionary<string, double>(preset.Settings), preset.Follow)
             {
                 MatchPhysics = ProportionMatchPhysicsCheckBox.IsChecked == true && !profile[0].IsNpc,
+                Motion = preset.Motion,
             });
             ProportionStatusText.Text = result;
             Log($"Proportion preset applied to outfits: preset={preset.Name}, outfits={outfits}, pieces={requests.Count}.");
@@ -266,7 +269,8 @@ public partial class MainWindow
             }
             if (ConfirmUpscaleBatch(this, "Apply preset to every outfit",
                     $"This reshapes all {OutfitCount(pieces.Select(match => match.ObjectName)):N0} {profile.DisplayName} outfits " +
-                    $"({pieces.Length:N0} pieces) with {preset.Name} and saves them as one new mod.", pieces.Length) is not { } parallelism)
+                    $"({pieces.Length:N0} pieces) with {preset.Name} and saves them as one new mod.", pieces.Length,
+                    preset.Motion, BodyProportionEngine.IsNeutral(preset.Settings)) is not { } parallelism)
             {
                 ProportionStatusText.Text = "Nothing was changed.";
                 return;
@@ -280,6 +284,7 @@ public partial class MainWindow
             {
                 Parallelism = parallelism,
                 EveryOutfit = true,
+                Motion = preset.Motion,
                 MatchPhysics = ProportionMatchPhysicsCheckBox.IsChecked == true,
             }, "The preset was not applied");
         }
@@ -314,9 +319,11 @@ public partial class MainWindow
     private async Task<List<BodyProportionPieceRequest>> CleanPieceRequestsAsync(IEnumerable<PackageIndexMatch> pieces)
     {
         var requests = new List<BodyProportionPieceRequest>();
-        foreach (var package in pieces.GroupBy(match => match.SourcePath, StringComparer.OrdinalIgnoreCase))
+        var groups = pieces.GroupBy(match => match.SourcePath, StringComparer.OrdinalIgnoreCase).ToArray();
+        var sources = await _arkiveModApply.ResolveCleanPackagesAsync(groups.Select(group => group.Key));
+        foreach (var package in groups)
         {
-            var clean = await _arkiveModApply.ResolveCleanPackageAsync(package.Key);
+            var clean = sources[Path.GetFullPath(package.Key)];
             foreach (var name in package.Select(match => match.ObjectName).Distinct(StringComparer.OrdinalIgnoreCase)
                          .Order(StringComparer.OrdinalIgnoreCase))
                 requests.Add(new BodyProportionPieceRequest(clean, package.First().PackageAlias, name, Path.GetDirectoryName(package.Key)));
@@ -328,8 +335,17 @@ public partial class MainWindow
     /// Asks before reshaping many pieces into one mod, saying roughly how long it takes and how much disk it needs,
     /// then whether to work on several pieces at once. Returns how many at once, or null when the answer is no.
     /// </summary>
-    private static int? ConfirmUpscaleBatch(Window owner, string title, string what, int pieces)
+    private static int? ConfirmUpscaleBatch(Window owner, string title, string what, int pieces,
+        BodyMotionSettings motion, bool neutral)
     {
+        if (motion.Changed)
+        {
+            what += "\n\nMotion only applies to compatible pieces. Breast and hip controls can be shared with other outfits and classes. " +
+                    "Belly and thigh motion requires a verified mesh and controller.";
+            if (neutral)
+                return ArkiveDialog.Show(owner, what + "\n\nOnly motion changes will be saved. Start now?", title,
+                    MessageBoxButton.YesNo, MessageBoxImage.Question, MessageBoxResult.No) == MessageBoxResult.Yes ? 1 : null;
+        }
         var minutes = pieces * ProportionSecondsPerPiece / 60;
         var gigabytes = pieces * ProportionMegabytesPerPiece / 1024;
         var answer = ArkiveDialog.Show(owner,
@@ -423,14 +439,15 @@ public partial class MainWindow
     /// own working copy, so they share no files), then adds them to the draft in their original order. Stopping keeps
     /// the pieces finished so far in the draft.
     /// </summary>
-    private async Task ReshapePiecesAsync(ProportionSaveRequest request)
+    private async Task ReshapePiecesAsync(ProportionSaveRequest request, IReadOnlySet<int> rigged)
     {
+        var jointsOnly = request.RestoredGlb is null && rigged.Count != 0 && BodyProportionEngine.IsNeutral(request.Settings);
         var editIds = new string?[request.Pieces.Count];
         // Pieces these settings leave exactly as they were (shoulder pads, arms) are not saved into a body-wide mod.
-        var unchanged = new System.Collections.Concurrent.ConcurrentBag<string>();
+        var unchanged = 0;
         var finished = 0;
         var started = DateTime.UtcNow;
-        var physics = request.MatchPhysics
+        var physics = request.MatchPhysics && !jointsOnly
             ? await BodyPhysicsMatch.PrepareAsync(request.Pieces.Select(piece => piece.ObjectName), FindPhysicsPackageAsync,
                 _protectionProvider, request.Cancellation)
             : null;
@@ -450,24 +467,27 @@ public partial class MainWindow
                     foreach (var index in group.Where(i => i != group.Key).Prepend(group.Key))
                     {
                         token.ThrowIfCancellationRequested();
+                        bool anatomical = rigged.Contains(index);
+                        if (jointsOnly && !anatomical)
+                        {
+                            Interlocked.Increment(ref finished);
+                            continue;
+                        }
                         var piece = request.Pieces[index];
                         if (request.Parallelism == 1 && request.Pieces.Count > 1)
                             _ = Dispatcher.InvokeAsync(() => ProportionStatusText.Text =
                                 $"Reshaping piece {finished + 1:N0} of {request.Pieces.Count:N0}: {piece.ObjectName}…");
-                        var created = await _modMaterializer.CreateEditableAsync(
-                            new ArkiveModAssetSelection(piece.CleanPackagePath, piece.PackageAlias, "SkeletalMesh", piece.ObjectName), token);
-                        var glb = EditablePath(created) ?? throw new InvalidDataException($"{piece.ObjectName} has no working GLB.");
-                        var bytes = await File.ReadAllBytesAsync(glb, token);
-                        var model = BodyProportionEngine.Build(bytes, request.Follow, request.Profile, piece.ObjectName, lower);
+                        var source = await _modMaterializer.UpscaleSourceAsync(
+                            piece.CleanPackagePath, piece.PackageAlias, piece.ObjectName, token);
+                        var bytes = await File.ReadAllBytesAsync(request.RestoredGlb ?? source.GlbPath, token);
+                        var model = BodyProportionEngine.Build(bytes, request.Follow, request.Profile, piece.ObjectName, lower, request.Settings);
                         if (index == group.Key) lower = (bytes, model);
                         var reshaped = BodyProportionEngine.Apply(bytes, model, request.Settings);
                         physics?.Add(piece.ObjectName, bytes, reshaped);
-                        if (request.Pieces.Count > 1 && reshaped.AsSpan().SequenceEqual(bytes)) unchanged.Add(created.EditId);
+                        if (!anatomical && request.Pieces.Count > 1 && reshaped.AsSpan().SequenceEqual(bytes))
+                            Interlocked.Increment(ref unchanged);
                         else
-                        {
-                            await File.WriteAllBytesAsync(glb, reshaped, token);
-                            editIds[index] = created.EditId;
-                        }
+                            editIds[index] = await _arkiveModEdits.SkeletalMeshEdits.StageReshapeAsync(source, reshaped, token, anatomical);
                         var count = Interlocked.Increment(ref finished);
                         if (request.Parallelism > 1)
                             _ = Dispatcher.InvokeAsync(() => ProportionStatusText.Text =
@@ -482,11 +502,8 @@ public partial class MainWindow
             {
                 EditIds = _authoringDraft.EditIds.Concat(editIds.OfType<string>()).ToArray(),
             });
-            if (!unchanged.IsEmpty)
-            {
-                Log($"Proportion pieces these settings leave unchanged were not added: {unchanged.Count:N0}.");
-                await CleanUpReplacedProportionPiecesAsync(unchanged.ToArray());
-            }
+            if (unchanged != 0)
+                Log($"Proportion pieces these settings leave unchanged were not added: {unchanged:N0}.");
         }
         if (physics is not null) await AddMatchedPhysicsAsync(physics, request);
     }
@@ -560,7 +577,8 @@ public partial class MainWindow
 
     /// <summary>Whether a mod can be reopened in the proportion editor: a Simple upscale mod with outfit pieces.</summary>
     private static bool IsEditableUpscaleMod(ArkiveModFileManifest manifest) =>
-        BodyProportionModTags.Read(manifest.Tags, manifest.Description) is not null && UpscalePieces(manifest).Any();
+        BodyProportionModTags.Read(manifest.Tags, manifest.Description) is { } settings &&
+        (UpscalePieces(manifest).Any() || settings.MotionOutfit is not null);
 
     private static IEnumerable<ArkiveModFileAsset> UpscalePieces(ArkiveModFileManifest manifest) =>
         manifest.Assets.Where(asset => asset.Kind == UnifiedPackageAssetKind.SkeletalMesh && BodyProfiles.IsReshapeable(asset.Target.ObjectName));
@@ -604,12 +622,14 @@ public partial class MainWindow
             if (BodyProportionModTags.Read(mod.Manifest.Tags, mod.Manifest.Description, mod.Manifest.Name) is not { } settings)
                 throw new InvalidOperationException("This mod was not made with Simple upscale.");
             var pieces = UpscalePieces(mod.Manifest).ToArray();
-            if (pieces.Length == 0) throw new InvalidOperationException("This mod has no outfit pieces the proportion editor can open.");
             var large = settings.EveryOutfit || pieces.Length > MaximumEditorPieces;
             var shown = large
                 ? PreviewOutfit(pieces.Select(asset => asset.Target.ObjectName).ToArray()).ToHashSet(StringComparer.OrdinalIgnoreCase)
                 : null;
-            var requests = await PieceRequestsAsync(shown is null ? pieces : pieces.Where(asset => shown.Contains(asset.Target.ObjectName)));
+            var requests = (pieces.Length == 0 || large) && settings.MotionOutfit is { } alias
+                ? await MotionPiecesAsync(settings, alias)
+                : await PieceRequestsAsync(shown is null ? pieces : pieces.Where(asset => shown.Contains(asset.Target.ObjectName)));
+            if (requests.Count == 0) throw new InvalidOperationException("This mod has no outfit pieces the proportion editor can open.");
             ProportionEditorWindow? window = null;
             window = new ProportionEditorWindow(ModelViewerService(), BodyProportionPieces(), requests,
                 Path.Combine(_projectRoot, "cache", "webview2"), _effectiveAppearanceTheme,
@@ -619,6 +639,7 @@ public partial class MainWindow
                 Animations = FindViewerAnimationsAsync,
                 Environments = FindViewerEnvironmentsAsync,
                 InitialSettings = settings,
+                MotionResolver = MotionResolver(),
                 EditingModId = modId,
                 EditingModName = mod.Manifest.Name,
                 EditingNote = !large ? null : settings.EveryOutfit
@@ -649,12 +670,15 @@ public partial class MainWindow
     private async Task<List<BodyProportionPieceRequest>> PieceRequestsAsync(IEnumerable<ArkiveModFileAsset> pieces)
     {
         var requests = new List<BodyProportionPieceRequest>();
-        foreach (var asset in pieces)
+        var assets = pieces.ToArray();
+        var sources = await _arkiveModApply.ResolveCleanPackagesAsync(
+            assets.Select(asset => Path.Combine(_libraryRootPath!, asset.Target.PhysicalPackageName)));
+        foreach (var asset in assets)
         {
             var gamePackage = Path.Combine(_libraryRootPath!, asset.Target.PhysicalPackageName);
             if (!File.Exists(gamePackage))
                 throw new FileNotFoundException($"{asset.Target.PhysicalPackageName} ({asset.Target.PackageAlias}) is not in the game folder.");
-            var clean = await _arkiveModApply.ResolveCleanPackageAsync(gamePackage);
+            var clean = sources[Path.GetFullPath(gamePackage)];
             requests.Add(new BodyProportionPieceRequest(clean, asset.Target.PackageAlias, asset.Target.ObjectName, _libraryRootPath!));
         }
         return requests;
@@ -683,13 +707,15 @@ public partial class MainWindow
                 if (found.Length == 0) return $"No {request.Profile.DisplayName} outfits were found in the index. Nothing was changed.";
                 parallelism = ConfirmUpscaleBatch(owner, "Update every outfit",
                     $"This reshapes all {OutfitCount(found.Select(match => match.ObjectName)):N0} {request.Profile.DisplayName} outfits " +
-                    $"({found.Length:N0} pieces) with these sliders and updates {request.ModName} with them.", found.Length);
+                    $"({found.Length:N0} pieces) with these sliders and updates {request.ModName} with them.", found.Length,
+                    request.Motion, BodyProportionEngine.IsNeutral(request.Settings));
                 requests = parallelism is null ? [] : await CleanPieceRequestsAsync(found);
             }
             else
             {
                 parallelism = ConfirmUpscaleBatch(owner, "Update the mod",
-                    $"This reshapes all {ownPieces.Count:N0} pieces of {request.ModName} with these sliders and updates the mod.", ownPieces.Count);
+                    $"This reshapes all {ownPieces.Count:N0} pieces of {request.ModName} with these sliders and updates the mod.", ownPieces.Count,
+                    request.Motion, BodyProportionEngine.IsNeutral(request.Settings));
                 requests = parallelism is null ? [] : await PieceRequestsAsync(ownPieces);
             }
             if (parallelism is null) return "Nothing was changed.";
@@ -730,6 +756,7 @@ public partial class MainWindow
         var selected = ProportionResultsGrid.SelectedItems.OfType<ProportionRow>().ToArray();
         ProportionOpenButton.IsEnabled = !_proportionBusy && _umodelBridge is not null && selected.Length > 0;
         ProportionPreviewButton.IsEnabled = !_proportionBusy && _umodelBridge is not null && selected.Length == 1;
+        ProportionRestoreButton.IsEnabled = ProportionPreviewButton.IsEnabled && !selected[0].Profile.IsNpc;
         ProportionApplyPresetButton.IsEnabled = !_proportionBusy && selected.Length > 0 &&
             ProportionPresetComboBox.SelectedItem is BodyProportionPreset preset &&
             selected.All(row => row.Profile.Id == preset.ProfileId);
@@ -745,7 +772,83 @@ public partial class MainWindow
 
     private void ProportionOpenButton_Click(object sender, RoutedEventArgs e) => OpenProportionEditor();
 
-    private async void OpenProportionEditor()
+    private void ProportionRestoreButton_Click(object sender, RoutedEventArgs e)
+    {
+        if (ProportionResultsGrid.SelectedItem is not ProportionRow selected) return;
+        var row = selected.Row;
+        var menu = new ContextMenu { PlacementTarget = ProportionRestoreButton,
+            Placement = System.Windows.Controls.Primitives.PlacementMode.Bottom };
+        var reshape = new MenuItem { Header = "Reshape · keep weights" };
+        var restore = new MenuItem { Header = "Restore motion…" };
+        menu.Items.Add(reshape);
+        menu.Items.Add(restore);
+        foreach (var entry in _arkiveModLibraryManifest.Mods.OrderBy(m => m.Manifest.Name))
+        foreach (var asset in entry.Manifest.Assets.Where(a => a.Kind == UnifiedPackageAssetKind.SkeletalMesh &&
+            a.Target.ObjectName.Equals(row.ObjectName, StringComparison.OrdinalIgnoreCase) &&
+            a.Target.PhysicalPackageName.Equals(Path.GetFileName(row.SourcePath), StringComparison.OrdinalIgnoreCase) &&
+            CanOpenSavedAsset(a)))
+        {
+            var helper = OutfitMotionTransfer.UsesHelperRig(asset);
+            if (helper && !OutfitMotionTransfer.AnatomicalHelpers(asset)) continue;
+            var previewBinding = helper ? OutfitMotionTransfer.SavedHelpers(asset, entry.Manifest) : null;
+            if (helper && previewBinding is null) continue;
+            // Format 16 carries the pristine, pre-helper skeleton and an editable response.
+            var editable = previewBinding?.SupportsAnatomical == true;
+            void Open(bool restoreMotion)
+            {
+                var preview = StudioPreview.ForSavedMesh(entry, _arkiveModLibraryManifest.Mods);
+                OpenProportionEditor(new MotionSource(row.ObjectName, entry.Manifest.Name, async (piece, scenes, scratch, token) =>
+                {
+                    var problems = new List<string>();
+                    var input = await SavedMeshInputsAsync(preview, asset.Target, piece.ViewerRequest, null,
+                        piece.Request.PackageSearchRoot!, scenes, scratch, problems, token);
+                    if (problems.Count != 0) throw new InvalidDataException(problems[0]);
+                    return input;
+                }, restoreMotion, editable ? null : previewBinding, editable ? SavedSprings(entry.Manifest) : null));
+            }
+            var item = new MenuItem { Header = new TextBlock { Text = entry.Manifest.Name + (helper && !editable ? " · preview only" : "") },
+                ToolTip = entry.FileName };
+            item.Click += (_, _) => Open(false);
+            reshape.Items.Add(item);
+            if (helper) continue;
+            var motion = new MenuItem { Header = new TextBlock { Text = entry.Manifest.Name }, ToolTip = entry.FileName };
+            motion.Click += (_, _) => Open(true);
+            restore.Items.Add(motion);
+        }
+        foreach (var group in new[] { reshape, restore })
+        {
+            var browse = new MenuItem { Header = "Choose replacement GLB…" };
+            browse.Click += (_, _) =>
+            {
+                var dialog = new Microsoft.Win32.OpenFileDialog { Filter = "Arkive replacement mesh (*.glb)|*.glb" };
+                if (dialog.ShowDialog(this) != true) return;
+                OpenProportionEditor(new MotionSource(row.ObjectName, Path.GetFileName(dialog.FileName),
+                    (piece, _, _, _) => Task.FromResult((piece.ViewerRequest, new ModelViewerEdits("Replacement",
+                        dialog.FileName, new Dictionary<string, string>(), new Dictionary<string, ModelViewerMaterialEdit>(), []))),
+                    group == restore));
+            };
+            if (group.Items.Count > 0) group.Items.Insert(0, new Separator());
+            group.Items.Insert(0, browse);
+        }
+        menu.IsOpen = true;
+    }
+
+    private async Task<BodyProportionPieceRequest?> MotionLowerReferenceAsync(BodyProportionPieceRequest piece, CancellationToken token)
+    {
+        // Wavewear and Naturewear share hip anchors, but not skeleton indices. Use
+        // the matching class's lower piece only when it actually has hip controllers.
+        var stem = piece.PackageAlias.ToLowerInvariant();
+        if (!stem.EndsWith("_av_237a", StringComparison.Ordinal) || piece.PackageSearchRoot is not { } root) return null;
+        var alias = stem[..^1] + "b";
+        var path = OutfitMotionResolver.PackagePath(root, alias);
+        if (!File.Exists(path)) return null;
+        var lower = new BodyProportionPieceRequest(await _arkiveModApply.ResolveCleanPackageAsync(path, token),
+            alias, alias + "_lower_sk", root);
+        var bindings = await Task.Run(() => MotionResolver().FindAsync([lower], token), token);
+        return bindings.Any(b => !b.Chest) ? lower : null;
+    }
+
+    private async void OpenProportionEditor(MotionSource? source = null)
     {
         var selected = ProportionResultsGrid.SelectedItems.OfType<ProportionRow>().ToArray();
         if (selected.Length == 0 || _umodelBridge is null || _proportionBusy) return;
@@ -759,12 +862,20 @@ public partial class MainWindow
         try
         {
             var requests = await ProportionRequestsAsync(selected);
+            if (source != null)
+            {
+                requests = requests.Where(r => r.ObjectName.Equals(source.ObjectName, StringComparison.OrdinalIgnoreCase)).ToList();
+                if (requests.Count != 1) throw new InvalidDataException("Select the original target piece again.");
+            }
             var window = new ProportionEditorWindow(ModelViewerService(), BodyProportionPieces(), requests,
                 Path.Combine(_projectRoot, "cache", "webview2"), _effectiveAppearanceTheme, SaveProportionModAsync,
                 BodyProportionPresets(), Log)
             {
                 Animations = FindViewerAnimationsAsync,
                 Environments = FindViewerEnvironmentsAsync,
+                MotionResolver = MotionResolver(),
+                Restoration = source,
+                LowerReference = MotionLowerReferenceAsync,
                 Owner = this,
             };
             window.Show();
@@ -795,12 +906,13 @@ public partial class MainWindow
         ArkiveModLibraryEntry? saved = null;
         Exception? failure = null;
         var skipped = new List<string>();
+        var coverage = new List<string>();
         var replaced = request.ExistingModId is { } existing
             ? await ProportionPieceEditIdsAsync(existing, request.Pieces.Select(piece => piece.ObjectName))
             : [];
         await RunAuthoringOperationAsync(async () =>
         {
-            try { saved = await CreateProportionModAsync(request, skipped); }
+            try { saved = await CreateProportionModAsync(request, skipped, coverage); }
             catch (Exception exception) { failure = exception; throw; }
             finally { ProportionProgressPanel.Visibility = Visibility.Collapsed; }
         }, busyTitle: null);
@@ -811,21 +923,91 @@ public partial class MainWindow
         var result = request.ExistingModId is null
             ? $"Saved {saved.FileName}. Enable it in Mods to apply it to the game; it is also open in Edit mods."
             : $"Updated {saved.FileName}. If it is enabled, apply it again in Mods to put the new shape in the game.";
+        if (request.RestoredGlb is not null)
+            result = $"Saved {saved.FileName}. Keep your source mod enabled and give the overlay higher priority before Apply.";
         if (skipped.Count > 0)
             result += $" {skipped.Count:N0} piece(s) were left out because they failed the mesh check with these settings " +
                       $"(see the session log): {string.Join(", ", skipped.Take(5).Select(item => item.Split(':')[0]))}" +
                       (skipped.Count > 5 ? ", …" : "") + ".";
-        return result;
+        return coverage.Count == 0 ? result : $"{result} {string.Join(" ", coverage)}";
     }
 
-    private async Task<ArkiveModLibraryEntry> CreateProportionModAsync(ProportionSaveRequest request, List<string> skipped)
+    private async Task<List<BodyProportionPieceRequest>> MotionPiecesAsync(BodyProportionModSettings settings, string alias)
     {
+        if (!alias.StartsWith("pc_", StringComparison.Ordinal) || !alias.All(c => char.IsAsciiLetterOrDigit(c) || c is '_' or '-'))
+            throw new InvalidDataException("Invalid motion outfit.");
+        var path = OutfitMotionResolver.PackagePath(_libraryRootPath!, alias);
+        var clean = await _arkiveModApply.ResolveCleanPackageAsync(path);
+        var catalog = await Task.Run(() => new AssetCatalogReader(_reader, _protectionProvider).Read(clean));
+        return catalog.Assets.Where(a => a.ClassName == "skeletalmesh" &&
+                BodyProfiles.ForObjectName(a.ObjectName)?.Id == settings.Profile.Id &&
+                BodyProfiles.PieceName(a.ObjectName) is "upper" or "lower" or "dress" &&
+                BodyProfiles.OutfitStem(a.ObjectName) == alias)
+            .Select(a => new BodyProportionPieceRequest(clean, alias, a.ObjectName, _libraryRootPath)).ToList();
+    }
+
+    private sealed record SpringPlan(List<(OutfitMotionBinding Binding, PhysicsAssetReport Report)> Changes,
+        HashSet<int> Rigged, string? Preview);
+
+    private async Task<SpringPlan> PrepareSpringsAsync(ProportionSaveRequest request, List<string> coverage)
+    {
+        if (!request.Motion.Valid) throw new InvalidOperationException("The motion settings are outside the supported range.");
+        if (!request.Motion.Changed) return new([], [], null);
+        var resolver = MotionResolver();
+        var bindings = await resolver.FindAsync(request.Pieces, request.Cancellation);
+        var rigged = bindings.Where(b => request.Motion.Helpers && b.SupportsAnatomical).Select(b => b.Part).ToHashSet();
+        if (request.Motion.Helpers && rigged.Count == 0)
+            throw new InvalidOperationException("No selected mesh supports independent belly and thigh motion. Choose a compatible outfit or set both controls to 0.");
+        if (request.Motion.ChestChanged && !bindings.Any(b => b.Chest) || request.Motion.HipsChanged && !bindings.Any(b => !b.Chest))
+            throw new InvalidOperationException("No matching spring controller was found for one of the selected settings.");
+        var changed = bindings.Where(b => b.Changed(request.Motion)).OrderByDescending(b => b.SupportsAnatomical).ToArray();
+        string Alias(OutfitMotionBinding b) => request.Pieces[b.Part].PackageAlias.ToLowerInvariant();
+        var preview = changed.GroupBy(Alias).OrderByDescending(g => g.Any(b => rigged.Contains(b.Part)))
+            .ThenByDescending(g => g.Select(b => b.Group).Distinct().Count()).First().Key;
+        var output = new SpringPlan([], rigged, preview);
+        if (request.EveryOutfit || !OutfitMotionResolver.SingleOutfit(request.Pieces))
+        {
+            int total = OutfitCount(request.Pieces.Select(p => p.ObjectName));
+            int Count(Func<OutfitMotionBinding, bool> match) => changed.Where(match).Select(Alias).Distinct().Count();
+            if (request.Motion.ChestChanged) coverage.Add($"Breast motion: {Count(b => b.Chest)}/{total} outfits.");
+            if (request.Motion.HipsChanged) coverage.Add($"Hip motion: {Count(b => !b.Chest)}/{total} outfits.");
+            if (request.Motion.Helpers) coverage.Add($"Independent motion: {Count(b => b.SupportsAnatomical)}/{total} outfits.");
+        }
+        foreach (var binding in changed.DistinctBy(b => (b.Alias, b.Group)))
+        {
+            var report = await resolver.BuildAsync(_libraryRootPath!, binding, request.Motion, request.Cancellation);
+            output.Changes.Add((binding, report));
+        }
+        return output;
+    }
+
+    private async Task<ArkiveModLibraryEntry> CreateProportionModAsync(ProportionSaveRequest request, List<string> skipped, List<string> coverage)
+    {
+        if (request.Motion.Changed) ProportionStatusText.Text = "Checking outfit weights and shared motion controls…";
+        var plan = await Task.Run(() => PrepareSpringsAsync(request, coverage), request.Cancellation);
+        var springs = plan.Changes;
+        var neutral = request.RestoredGlb is null && springs.Count != 0 && BodyProportionEngine.IsNeutral(request.Settings);
+        var motionOnly = neutral && plan.Rigged.Count == 0;
         await PersistAuthoringDraftAsync();
         var modSettings = new BodyProportionModSettings(request.Profile, request.Settings, request.Follow, request.EveryOutfit,
-            request.MatchPhysics);
+            request.MatchPhysics && !neutral)
+        {
+            Motion = request.Motion,
+            MotionOutfit = plan.Preview,
+        };
         var description = BodyProportionModTags.Description(modSettings, request.Pieces.Select(piece => piece.ObjectName).ToArray());
+        if (coverage.Count > 0) description += " " + string.Join(" ", coverage);
         // The sliders travel with the mod in its tags, so it can be reopened in the proportion editor later.
         var tags = BodyProportionModTags.Write(modSettings);
+        if (request.RestoredGlb is not null)
+        {
+            if (request.Pieces.Count != 1 || request.EveryOutfit || request.ExistingModId != null)
+                throw new InvalidDataException("Restore one replacement at a time as a new mod.");
+            // Reopening a regular upscale recipe rebuilds from stock. This mesh must remain the base.
+            var label = request.KeepSourceWeights ? "Shape" : "Motion";
+            description = $"{label} overlay for {request.RestorationSource}. Keep the source textures enabled and give this mesh higher priority. " + description;
+            tags = [request.KeepSourceWeights ? "custom-upscale" : "motion-restoration"];
+        }
         if (request.ExistingModId is { } modId)
         {
             // Editing a saved upscale mod: its reshaped pieces are replaced by new ones; anything else in it stays.
@@ -835,8 +1017,23 @@ public partial class MainWindow
                         await _modAuthoringWorkspace.BeginEditAsync(mod);
             var snapshot = await ArkiveModEditSnapshot.LoadAsync(_arkiveModEdits);
             var pieceNames = request.Pieces.Select(piece => piece.ObjectName).ToHashSet(StringComparer.OrdinalIgnoreCase);
+            var previous = BodyProportionModTags.Read(mod.Manifest.Tags, null);
+            var fitted = pieceNames.Select(BodyPhysicsTargets.ForPiece).OfType<BodyPhysicsTarget>().ToHashSet();
+            bool ManagedSpring(string name) => previous?.MotionOutfit is not null && name switch
+            {
+                OutfitMotionResolver.Chest => previous.Motion.ChestChanged,
+                OutfitMotionResolver.Hips => previous.Motion.HipsChanged || previous.Motion.Helpers,
+                _ => false,
+            };
+            var obsolete = mod.Manifest.Assets.Where(a =>
+                a.Physics?.Fit.Motion is not null && ManagedSpring(a.Target.ObjectName) &&
+                    !springs.Any(s => s.Binding.Group == a.Target.ObjectName && s.Binding.Alias == a.Target.PackageAlias) ||
+                neutral && (a.Kind == UnifiedPackageAssetKind.SkeletalMesh && pieceNames.Contains(a.Target.ObjectName) ||
+                    a.Physics is { Fit.Motion: null } && previous?.MatchPhysics == true &&
+                    fitted.Contains(new(a.Target.PackageAlias, a.Target.ObjectName))));
             _authoringDraft = await _modAuthoringWorkspace.SaveAsync(draft with
             {
+                RemovedAssetIds = draft.RemovedAssetIds.Concat(obsolete.Select(a => a.AssetId)).Distinct().ToArray(),
                 Metadata = draft.Metadata with
                 {
                     Name = request.ModName,
@@ -844,7 +1041,9 @@ public partial class MainWindow
                     Tags = [.. BodyProportionModTags.Others(draft.Metadata.Tags), .. tags],
                 },
                 EditIds = draft.EditIds.Where(id => snapshot.Find(id) is not { } edit ||
-                                                    edit.Kind != UnifiedPackageAssetKind.PhysicsAsset &&
+                                                    (edit.Kind != UnifiedPackageAssetKind.PhysicsAsset ||
+                                                     !(ManagedSpring(edit.ObjectName) || springs.Any(s => s.Binding.Group == edit.ObjectName) ||
+                                                       fitted.Any(f => f.ObjectName == edit.ObjectName))) &&
                                                     (edit.Kind != UnifiedPackageAssetKind.SkeletalMesh || !pieceNames.Contains(edit.ObjectName)))
                     .ToArray(),
             });
@@ -853,10 +1052,21 @@ public partial class MainWindow
             _authoringDraft = await _modAuthoringWorkspace.CreateAsync(new ArkiveModMetadata(request.ModName, "1.0.0", "", description,
                 Tags: tags));
         LoadAuthoringMetadata();
-        await ReshapePiecesAsync(request);
+        if (!motionOnly) await ReshapePiecesAsync(request, plan.Rigged);
+        foreach (var (binding, report) in springs)
+        {
+            var recipe = binding.Recipe(request.Motion);
+            var edit = await _arkiveModEdits.PhysicsEdits.CreateAsync(report, binding.Alias,
+                $"{(binding.Chest ? "Breast" : "Hip")} springs · {binding.Alias}",
+                new BodyPhysicsFit([]) { Motion = recipe }, request.Cancellation);
+            _authoringDraft = await _modAuthoringWorkspace.SaveAsync(_authoringDraft! with
+            {
+                EditIds = [.. _authoringDraft!.EditIds, edit.Document.EditId],
+            });
+        }
         request.Cancellation.ThrowIfCancellationRequested();
         IProgress<ArkiveModSaveProgress>? progress = null;
-        if (request.Pieces.Count > 1)
+        if (!motionOnly && request.Pieces.Count > 1)
         {
             ProportionStatusText.Text = $"Checking all {request.Pieces.Count:N0} pieces against the game's skeleton and animations " +
                                         "and saving them as one mod. This is the longest step…";
@@ -874,7 +1084,7 @@ public partial class MainWindow
             });
         }
         // A batch keeps going past a piece these settings can't reshape safely; a single outfit reports it instead.
-        var saved = await SaveAuthoringAsync(request.Pieces.Count > 1 ? skipped : null, request.Parallelism, progress);
+        var saved = await SaveAuthoringAsync(!motionOnly && request.Pieces.Count > 1 ? skipped : null, request.Parallelism, progress);
         foreach (var piece in skipped) Log($"Proportion piece left out of the mod (failed the mesh check): {piece}");
         Log($"Proportion mod saved: name={request.ModName}, body={request.Profile.Id}, pieces={request.Pieces.Count}, " +
             $"settings={string.Join(", ", request.Settings.Where(pair => pair.Value != 0).Select(pair => $"{pair.Key}={pair.Value}"))}, " +

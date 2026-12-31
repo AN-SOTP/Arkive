@@ -26,7 +26,9 @@ public sealed record BodyPhysicsShapeChange(
 /// <summary>The body shapes of one physics asset matched to a Simple upscale's new proportions.</summary>
 public sealed record BodyPhysicsFit(IReadOnlyList<BodyPhysicsShapeChange> Shapes)
 {
-    public bool IsEmpty => Shapes.Count == 0;
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public OutfitMotion? Motion { get; init; }
+    public bool IsEmpty => Shapes.Count == 0 && Motion is null;
 }
 
 /// <summary>

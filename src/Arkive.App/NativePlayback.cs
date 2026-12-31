@@ -19,6 +19,7 @@ public sealed class NativePlayback : IDisposable
     private readonly CoreWebView2SharedBuffer _shared;
     private readonly ParticleEditorAssets _assets;
     private readonly NativeCascade _cascade;
+    private readonly NativeArenaParticles? _ambient;
     private readonly ShaderCacheIndex? _index;
     private readonly string _textureRoot;
     private readonly CancellationTokenSource _stop = new();
@@ -46,6 +47,13 @@ public sealed class NativePlayback : IDisposable
         _scene = scene;
         _arena = arena;
         _cascade = cascade;
+        if (arena?.Effects is { } effects)
+        {
+            _ambient = new NativeArenaParticles(effects);
+            var textures = new Dictionary<string, ParticleEditorTexture>(assets.Textures, StringComparer.OrdinalIgnoreCase);
+            foreach (var item in effects.Textures) textures.TryAdd(item.Key, item.Value);
+            assets = assets with { Textures = textures };
+        }
         (_page, _assets, _index, _textureRoot, Session) = (page, assets, index, textureRoot, session);
         _shared = page.Environment.CreateSharedBuffer(2 * Capacity);
         try
@@ -71,13 +79,16 @@ public sealed class NativePlayback : IDisposable
         _renderer ??= new NativeParticleRenderer(_index, _textureRoot, scene: _scene, arena: _arena);
         if (_newSession)
         {
-            _renderer.BeginSession(_assets, frame, _stop.Token);
+            var initial = _ambient == null ? frame : frame with { Shaders = [.. frame.Shaders, .. _ambient.Shaders] };
+            _renderer.BeginSession(_assets, initial, _stop.Token);
             _newSession = false;
         }
         var start = Stopwatch.GetTimestamp();
         if (!frame.Baking) frame = _cascade.Resolve(frame, _renderer.Surface, _stop.Token, _renderer.Walls);
         if (frame.Output == NativeOutput.Focus)
             return new(new(null, "Particle focus", 0, 0, true), _cascade.Particles, 0, false, Focus(frame));
+        if (frame.Output == NativeOutput.Live && frame.Scene != null && _ambient != null)
+            frame = _ambient.AddTo(frame, _stop.Token);
         var resolved = Stopwatch.GetTimestamp();
         bool empty = frame.Groups.Length == 0 && frame.Scene == null;
         var output = new MappedSubresource(address).AsSpan(bytes);
@@ -85,6 +96,8 @@ public sealed class NativePlayback : IDisposable
         var drawn = Stopwatch.GetTimestamp();
         if (sessionStart != 0)
             result = result with { Summary = $"{result.Summary} · setup {Stopwatch.GetElapsedTime(sessionStart, start).TotalMilliseconds:F1} ms" };
+        if (_ambient is { Draws: > 0 } && frame.Output == NativeOutput.Live)
+            result = result with { Summary = $"{result.Summary} · {_ambient.Draws} arena emitters" };
         if (_cascade.Active > 0)
             result = result with { Summary = $"{result.Summary} · C# {_cascade.Active} emitters / {_cascade.Particles} particles" +
                 $" · sim {Stopwatch.GetElapsedTime(start, resolved).TotalMilliseconds:F2} ms" };

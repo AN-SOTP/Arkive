@@ -2,6 +2,7 @@ using System.Collections.Concurrent;
 using System.IO;
 using System.Numerics;
 using System.Text.Json;
+using Arkive.Core.Discovery;
 using Arkive.Core.Particles;
 using Arkive.Core.Viewer;
 using Arkive.Core.Viewer.Shaders;
@@ -15,6 +16,14 @@ namespace Arkive.App;
 
 public sealed class NativeSceneSource(string json, string directory) : IDisposable
 {
+    // Opt in at model loading time. Boss encounters and map previews share
+    // this renderer but must not inherit the player selection scene.
+    internal bool PlayerCloseup { get; init; }
+    internal CharacterCreatorLighting? Creator { get; init; }
+    internal static bool IsPlayerModel(ModelViewerRequest request) =>
+        request.ClassName.Equals("SkeletalMesh", StringComparison.OrdinalIgnoreCase) &&
+        request.ObjectName.StartsWith("PC_", StringComparison.OrdinalIgnoreCase);
+
     public string Json { get; } = json;
     public string Directory { get; } = directory;
     private NativeParticleRenderer? _idle;
@@ -62,7 +71,7 @@ public sealed partial class NativeParticleRenderer
                 float4 sun;
                 float4 sunColour;
                 float4 zoneAmbient, zoneFog, zoneFogColour, oppositeFog, cue, platform;
-                float4 character;
+                float4 character, sceneClock;
             };
             struct Vertex {
                 float3 pos : POSITION;
@@ -109,24 +118,40 @@ public sealed partial class NativeParticleRenderer
             Texture2D depth : register(t3);
             Texture2D environment : register(t4);
             TextureCube gameEnvironment : register(t25);
-            cbuffer Incident : register(b8) { float4 cubeParams, shR, shG, shB, shR2, shG2, shB2, shFinal; };
+            cbuffer Incident : register(b8) { float4 cubeParams, shR, shG, shB, shR2, shG2, shB2, shFinal, incidentOverride; };
             Texture2D backdrop : register(t5);
             Texture2D materialData : register(t6);
             Texture2D characterLight : register(t7);
+            Texture2D<float2> occlusion : register(t14);
             Texture2D bakedPosition : register(t24);
             SamplerState filtered : register(s0);
             cbuffer ShadowFrame : register(b5) { row_major float4x4 lightProjection; };
             Texture2D<float> shadowDepth : register(t15);
             SamplerComparisonState shadowFilter : register(s2);
+            // A creator key is a point light. Its position and falloff occupy
+            // the otherwise unused platform vector outside of arenas.
+            float3 primaryDirection(float3 world) {
+                if (character.w <= 0) return sun.xyz;
+                float3 delta = platform.xyz-world;
+                return delta * rsqrt(max(1e-8,dot(delta,delta)));
+            }
+            float primaryFalloff(float3 world) {
+                if (character.w <= 0) return 1;
+                float3 delta = platform.xyz-world;
+                float range = 1-dot(delta,delta)*character.w;
+                return range <= 0 ? 0 : pow(range,platform.w);
+            }
             float visibility(float3 world, float3 n) {
                 // Offset grazing surfaces by the radius of the comparison filter in world units.
-                float cosine = saturate(dot(n,sun.xyz));
+                float cosine = saturate(dot(n,primaryDirection(world)));
                 float normalBias = character.y > 0 ? character.y * (1 + 1.5 * sqrt(1 - cosine*cosine)) : .035;
-                float3 p = mul(float4(world+n*normalBias,1),lightProjection).xyz;
+                float4 projected = mul(float4(world+n*normalBias,1),lightProjection);
+                if (projected.w <= 0) return 1;
+                float3 p = projected.xyz / projected.w;
                 float edge = max(abs(p.x),abs(p.y));
                 if (edge>=1 || p.z<=0 || p.z>=1) return 1;
                 float2 uv = p.xy*float2(.5,-.5)+.5;
-                float bias = .00025+.00055*(1-cosine);
+                float bias = character.w > 0 ? max(2e-7,(1-p.z)*normalBias/projected.w*.5) : .00025+.00055*(1-cosine);
                 // Combine adjacent taps of a 1:3:4:3:1 tent in the comparison sampler.
                 // Nine bilinear comparisons cover a five-texel kernel that follows the subpixel centre.
                 uint w,h;
@@ -145,7 +170,11 @@ public sealed partial class NativeParticleRenderer
                 return lerp(lit/144,1,smoothstep(.90,1,edge));
             }
             float3 fogColour(float3 ray) {
-                float toward = smoothstep(oppositeFog.w-.15,oppositeFog.w+.15,dot(ray,sun.xyz));
+                // The terminator is the angle of equal contribution, not a
+                // hard cutoff. UE3's per-pixel pass raises the cosine lobe
+                // to a power, using world up when no sun is active.
+                float3 direction = any(sunColour.rgb) ? sun.xyz : float3(0,1,0);
+                float toward = pow(saturate(.5+.499*dot(ray,direction)),oppositeFog.w);
                 return lerp(oppositeFog.rgb,zoneFogColour.rgb,toward);
             }
             float3 probeTint(float3 light, float3 d);
@@ -171,16 +200,57 @@ public sealed partial class NativeParticleRenderer
             }
             // Avoid tinting an unassigned arena with the default sunset probe.
             float3 probeTint(float3 light, float3 d) {
+                if (incidentOverride.w) return light*incidentOverride.rgb;
                 if (zoneAmbient.w == 2) {
                     float3 ambient = zoneAmbient.rgb*3.14159;
-                    float3 sky = lerp(max(ambient,fogColour(d)),ambient,saturate(d.y));
-                    float3 tint = sky/max(.001,max(sky.x,max(sky.y,sky.z)));
+                    // Height fog attenuates the ray downstream. Its inscattering
+                    // colour is not the radiance of an unassigned reflection probe.
+                    float3 tint = ambient/max(.001,max(ambient.x,max(ambient.y,ambient.z)));
                     return max(ambient,dot(light,float3(.2126,.7152,.0722))*tint);
                 }
                 return light;
             }
             struct MapLight { float4 position, colour, axis, cone; };
-            cbuffer MapLights : register(b3) { float4 lightCount; MapLight lamps[32]; float4 arenaBounce; };
+            struct SkyLight { float4 upper, lower; };
+            cbuffer MapLights : register(b3) {
+                float4 lightCount; MapLight lamps[32]; float4 arenaBounce;
+                float4 skyCount; SkyLight hemispheres[8]; float4 arenaLighting;
+            };
+            // Baked UE3 character lighting, sampled in arena-local coordinates.
+            // Each plane is a coefficient image. Sample at LOD 0, clamping to
+            // texel centres so bilinear filtering never crosses into another plane.
+            Texture2D volumeLight : register(t26);
+            float3 volumeCoordinates(float3 p) {
+                float2 d = abs(p.xz);
+                float edge = 1 - smoothstep(.42,.50,max(d.x,d.y)*skyCount.w);
+                float2 uv = clamp(.5 + p.xz*skyCount.w,skyCount.z*.5,1-skyCount.z*.5);
+                return float3(uv,edge);
+            }
+            float4 volumeTerm(float2 uv,float plane) {
+                return volumeLight.SampleLevel(filtered,float2(uv.x,(uv.y+plane)/11),0);
+            }
+            float4 actorIndirect(float3 pos,float3 n,float contrast) {
+                float3 uv = volumeCoordinates(pos);
+                float4 mean = volumeTerm(uv.xy,0);
+                float3 light = volumeTerm(uv.xy,1).rgb*n.x + volumeTerm(uv.xy,2).rgb*n.y
+                             + volumeTerm(uv.xy,3).rgb*n.z + volumeTerm(uv.xy,4).rgb*n.x*n.x
+                             + volumeTerm(uv.xy,5).rgb*n.y*n.y + volumeTerm(uv.xy,6).rgb*n.z*n.z
+                             + volumeTerm(uv.xy,7).rgb*n.x*n.y + volumeTerm(uv.xy,8).rgb*n.y*n.z
+                             + volumeTerm(uv.xy,9).rgb*n.z*n.x;
+                return float4(max(0,mean.rgb+light*contrast)/max(.0001,mean.w),mean.w*uv.z);
+            }
+            float3 skyIrradiance(float3 n, uint channels) {
+                // The legacy base pass squares each hemisphere's half-Lambert weight.
+                float2 w = saturate(.5 + float2(.5,-.5)*n.y);
+                w *= w;
+                float3 sum = 0;
+                [loop] for (int i=0; i<(int)skyCount.x; i++) {
+                    SkyLight sky = hemispheres[i];
+                    if ((asuint(sky.upper.w) & channels) != 0)
+                        sum += w.x*sky.upper.rgb + w.y*sky.lower.rgb;
+                }
+                return sum;
+            }
             float3 cubeDirection(float3 d) {
                 d.xz = d.xz*cubeParams.x + float2(-d.z,d.x)*cubeParams.y;
                 return d;
@@ -241,9 +311,8 @@ public sealed partial class NativeParticleRenderer
                 f += (1-f)*pow(1-saturate(dot(h,v)),5);
                 return ((1-metal)*base*(1-f)+d*vis*f)*nl/3.14159;
             }
-            // Linear direct light from a directional source only. This returns the game-normalised
-            // result. When preserving Arkive's light units, divide by pi once at the call site.
-            // Only for known model-0 RealPBR pixels; use another path for other shading models.
+            // The client's directional, point and spot programs share the model-0 RealPBR lobe.
+            // Apply falloff outside it and convert to the viewer's light units once.
             float3 realDirect(float3 base, float rough, float metal, float specular,
                               float3 n, float3 v, float3 l, float thickness, float weight) {
                 float nl = saturate(dot(n, l));
@@ -275,21 +344,30 @@ public sealed partial class NativeParticleRenderer
             // Negative tags distinguish authored RealPBR data (-2) from ordinary surfaces (-1).
             // A successful light shader writes its own non-negative alpha, including zero on opaque skin.
             float4 RealPbrTag() : SV_Target { return float4(0,0,0,-2); }
-            float3 particleLighting(float3 pos, float3 base, float r, float metal, float3 n, float3 v, float specular = .5) {
+            // A zero lighting weight is valid. Only a negative value selects the legacy lobe.
+            float3 localResponse(float3 base, float r, float metal, float3 n, float3 v, float3 l,
+                                 float specular, float thickness, float weight) {
+                if (weight >= 0)
+                    return realDirect(base,r,metal,specular,n,v,l,thickness,weight) / 3.14159265;
+                return direct(base,r,metal,n,v,l,specular);
+            }
+            float3 particleLighting(float3 pos, float3 base, float r, float metal, float3 n, float3 v,
+                                    float specular = .5, float thickness = 0, float weight = -1) {
                 float3 sum = 0;
                 for (int j=0; j<(int)viewport.z; j++) {
                     float4 light = lights[j*2];
                     float3 dir = light.xyz-pos;
                     float d2 = dot(dir,dir);
-                    if (d2 < 1e-8 || d2 >= light.w*light.w || dot(n,dir) <= 0) continue;
+                    if (d2 < 1e-8 || d2 >= light.w*light.w) continue;
+                    if (dot(n,dir) <= 0 && (weight < 0 || thickness <= 0)) continue;
                     float attenuation = 1-d2/(light.w*light.w);
                     float4 colour = lights[j*2+1];
                     float falloff = colour.w == 2 ? attenuation * attenuation : pow(attenuation, max(.001, colour.w));
-                    sum += colour.rgb * falloff * direct(base,r,metal,n,v,dir,specular);
+                    sum += colour.rgb * falloff * localResponse(base,r,metal,n,v,dir*rsqrt(d2),specular,thickness,weight);
                 }
                 return sum;
             }
-            float3 mapLighting(float3 pos, float3 base, float r, float metal, float3 n, float3 v, uint channels, float specular = .5, float thickness = 0, float weight = 0) {
+            float3 mapLighting(float3 pos, float3 base, float r, float metal, float3 n, float3 v, uint channels, float specular = .5, float thickness = 0, float weight = -1) {
                 float3 sum = 0;
                 [loop] for (int i=0; i<(int)lightCount.x; i++) {
                     MapLight lamp = lamps[i];
@@ -308,26 +386,47 @@ public sealed partial class NativeParticleRenderer
                             intensity *= spot*spot;
                         }
                     }
-                    if (weight > 0 && lamp.position.w <= 0)
-                        sum += realDirect(base,r,metal,specular,n,v,l,thickness,weight) * lamp.colour.rgb / 3.14159265;
-                    else if (intensity>0 && dot(n,l)>0)
-                        sum += direct(base,r,metal,n,v,l,specular)*lamp.colour.rgb*intensity;
+                    if (intensity > 0 && (dot(n,l) > 0 || (weight >= 0 && thickness > 0)))
+                        sum += localResponse(base,r,metal,n,v,l,specular,thickness,weight)*lamp.colour.rgb*intensity;
                 }
                 return sum;
             }
             float3 fogged(float3 lit, float3 world) {
                 float3 delta = world-eye.xyz;
                 float dist = max(.0001,length(delta));
-                float travel = max(0,dist-zoneFog.z);
-                float start = eye.y + delta.y*(1-travel/dist);
-                float slope = max(0,zoneFog.y)*.05;
-                float a = clamp((zoneFogColour.w-start)*slope,-15,10);
-                float b = clamp((zoneFogColour.w-world.y)*slope,-15,10);
-                float density = abs(b-a)<.001 ? exp(a) : (exp(b)-exp(a))/(b-a);
-                float amount = min(1-exp(-zoneFog.x*.003*travel*density),zoneFog.w);
+                // In Boss Attacks the orbit camera can pull well behind the player
+                // camera. Integrate fog from the corresponding point on this ray.
+                float travel = max(0,dist-sceneClock.y-zoneFog.z);
+                if (travel <= 0 || zoneFog.x <= 0) return lit;
+                // Integrate exponential height along the full ray. The
+                // start distance shortens optical length only. The level
+                // values use a thousand UE units, ten viewer metres.
+                float slope = max(0,zoneFog.y)*.1;
+                float fogEye = eye.y + delta.y*(sceneClock.y/dist);
+                float start = clamp((zoneFogColour.w-fogEye)*slope,-60,32);
+                float end = clamp((zoneFogColour.w-world.y)*slope,-60,32);
+                float depthScale = abs(end-start)<.001 ? exp2(start)*.69314718 :
+                    (exp2(end)-exp2(start))/(end-start);
+                float amount = min(1-exp2(-zoneFog.x*.1*travel*depthScale),zoneFog.w);
                 return lerp(lit,fogColour(delta/dist),saturate(amount));
             }
-            float4 Shade(float4 p : SV_Position, out float z : SV_Depth) : SV_Target {
+            float contactVisibility(float2 uv, float distance) {
+                uint w,h;
+                occlusion.GetDimensions(w,h);
+                float2 texel = uv*float2(w,h)-.5;
+                int2 center = int2(round(texel));
+                float2 total = 0;
+                // A depth-aware tent avoids leaking occlusion over a silhouette.
+                [unroll] for (int y=-1;y<=1;y++) [unroll] for (int x=-1;x<=1;x++) {
+                    int2 pixel = center+int2(x,y);
+                    float2 d = max(0,1.5-abs(texel-pixel));
+                    float2 tap = occlusion.Load(int3(pixel,0));
+                    float weight = d.x*d.y*saturate(1-abs(distance-tap.y)/max(.65,distance*.018));
+                    total += float2(tap.x,1)*weight;
+                }
+                return total.y > .001 ? saturate(total.x/total.y) : 1;
+            }
+            float4 shadeMaterial(float4 p, out float z, bool opaque) {
                 int3 at = int3(p.xy,0);
                 float2 ndc = p.xy * viewport.xy * float2(2,-2) + float2(-1,1);
                 z = depth.Load(at).x;
@@ -380,8 +479,15 @@ public sealed partial class NativeParticleRenderer
                     if (zoneAmbient.w > 0) {
                         float2 settings = lerp(platform.zw,float2(sunColour.w,bg.w),shadow);
                         float3 sky = zoneAmbient.rgb*3.14159 + sunColour.rgb*.12 + arenaBounce.rgb*arenaBounce.w;
-                        float3 indirect = ambient+sky*(.725+.275*n.y);
-                        ambient = max(0,lerp(sky*.725,indirect,settings.y))*settings.x;
+                        float3 skyLight = skyIrradiance(n,channels);
+                        float3 indirect = ambient+sky*(.725+.275*n.y)+skyLight;
+                        float3 fallback = max(0,lerp(sky*.725,indirect,settings.y));
+                        if (skyCount.z > 0) {
+                            float4 baked = actorIndirect(pos,n,settings.y);
+                            float3 local = baked.rgb + skyLight + (cubeParams.w ? ambient : 0);
+                            fallback = lerp(fallback,local,baked.a);
+                        }
+                        ambient = fallback*settings.x;
                     }
                     if (viewport.w != 3) ambient += lerp(float3(.051,.051,.065),1,.5+.5*n.y)*1.2/3.14159;
                     float3 reflected = pbr ? reflect(-v,n) : normalize(lerp(reflect(-v,n), n, r*r));
@@ -399,15 +505,28 @@ public sealed partial class NativeParticleRenderer
                         ambient *= multiBounce(ao,base);
                         reflection *= multiBounce(specAo,dot(f0,float3(.30,.59,.11)));
                     }
-                    lit = diffuse*(1-fresnel)*ambient + reflection + particleLighting(pos,base,r,metal,n,v,specular);
-                    float3 l = viewport.w == 1 ? v : sun.xyz;
-                    float3 primary = viewport.w == 1 ? float3(2.6,2.6,2.6) : sunColour.rgb*shadow;
-                    if (pbr && (channels & 6u) == 0) primary = 0;
+                    // Only modulate indirect light. Direct lights, emissive, layers
+                    // and baked material channels must stay independent of the screen.
+                    if (opaque && character.z > 0) {
+                        float contact = character.z > 1.5 ? saturate(occlusion.Load(at).x)
+                            : contactVisibility(p.xy*viewport.xy,100/max(1e-6,wp.w));
+                        // The client's AO lighting pass compensates for colour
+                        // bleeding using the same multi-bounce curve as RealPBR.
+                        ambient *= multiBounce(contact,saturate(base));
+                        reflection *= lerp(1,multiBounce(contact,saturate(f0)),reflectionRoughness);
+                    }
+                    float weight = pbr ? data.z : -1;
+                    lit = diffuse*(1-fresnel)*ambient + reflection + particleLighting(pos,base,r,metal,n,v,specular,data.x,weight);
+                    float3 l = viewport.w == 1 ? v : primaryDirection(pos);
+                    float3 primary = viewport.w == 1 ? float3(2.6,2.6,2.6) : sunColour.rgb*(shadow*primaryFalloff(pos));
+                    if ((pbr && (channels & 6u) == 0) || (zoneAmbient.w > 0 && (asuint(skyCount.y) & channels) == 0))
+                        primary = 0;
                     if (key.a >= 0) lit += key.rgb * primary / 3.14159265;
                     else if (pbr) lit += realDirect(base,r,metal,specular,n,v,l,data.x,data.z) * primary / 3.14159265;
                     else lit += direct(base,r,metal,n,v,l)*primary;
-                    if (zoneAmbient.w > 0) lit += mapLighting(pos,base,r,metal,n,v,channels,specular,data.x,pbr ? data.z : 0);
-                    if (viewport.w == 0) {
+                    if (zoneAmbient.w > 0 || character.w > 0)
+                        lit += mapLighting(pos,base,r,metal,n,v,channels,specular,data.x,weight);
+                    if (viewport.w == 0 && character.w == 0) {
                         float3 fill = normalize(float3(-4,1,2)), rim = normalize(float3(0,3,-4));
                         float3 tint = float3(.59,.65,.8);
                         if (pbr) {
@@ -430,10 +549,18 @@ public sealed partial class NativeParticleRenderer
                 if (zoneAmbient.w > 0) return float4(fogged(lit+glow,pos),1);
                 return float4(lit+glow,1);
             }
+            float4 Shade(float4 p : SV_Position, out float z : SV_Depth) : SV_Target {
+                return shadeMaterial(p,z,true);
+            }
+            // Hair cards may overlap within the same material section. Peel
+            // in hardware depth, before the client resolves each card's opacity.
+            void PeelDepth(float4 p : SV_Position) {
+                if (p.z <= emission.Load(int3(p.xy,0)).x) discard;
+            }
             float4 ShadeLayer(float4 p : SV_Position, out float z : SV_Depth) : SV_Target {
                 float opacity = saturate(abs(emission.Load(int3(p.xy,0)).w));
                 clip(depth.Load(int3(p.xy,0)).x < 1 ? 1 : -1);
-                return float4(Shade(p,z).rgb,opacity);
+                return float4(shadeMaterial(p,z,false).rgb,opacity);
             }
             """;
 
@@ -460,9 +587,9 @@ public sealed partial class NativeParticleRenderer
         private Section[] _sections = [];
         private ID3D11VertexShader? _quad, _overlay;
         private ID3D11PixelShader? _paint, _shade, _layer;
-        private ID3D11DepthStencilView? _layerView;
-        private ID3D11ShaderResourceView? _layerInput;
-        private ID3D11Texture2D? _layerDepth;
+        private sealed record LayerSurface(ID3D11DepthStencilView Depth, ID3D11ShaderResourceView Input);
+        private readonly List<LayerSurface> _layerSurfaces = [];
+        private ID3D11PixelShader? _peelDepth;
         private ID3D11InputLayout? _layout, _flatLayout;
         private ID3D11RenderTargetView? _sceneView;
         private ID3D11RenderTargetView[] _gbuffer = [];
@@ -499,8 +626,11 @@ public sealed partial class NativeParticleRenderer
             _groundFxInput = null;
             foreach (var resource in _sceneTargets) resource.Dispose();
             _sceneTargets.Clear();
+            _layerSurfaces.Clear();
             _lightTarget = null;
             _lightInput = null;
+            _distanceTarget = _occlusionTarget = _coarseTarget = null;
+            _distanceInput = _occlusionInput = _coarseInput = null;
             _sceneView = null;
         }
 
@@ -561,12 +691,21 @@ public sealed partial class NativeParticleRenderer
                 _sceneTargets.Add(_floorDepth = device.CreateShaderResourceView(floor));
                 _arenaTargets = [_sceneView, _floorTarget];
             }
-            _sceneTargets.Add(_layerDepth = device.CreateTexture2D(Format.R32_Typeless, _width, _height, mipLevels: 1,
-                bindFlags: BindFlags.DepthStencil | BindFlags.ShaderResource));
-            _sceneTargets.Add(_layerView = device.CreateDepthStencilView(_layerDepth,
-                new DepthStencilViewDescription(DepthStencilViewDimension.Texture2D, Format.D32_Float)));
-            _sceneTargets.Add(_layerInput = device.CreateShaderResourceView(_layerDepth,
-                new ShaderResourceViewDescription(ShaderResourceViewDimension.Texture2D, Format.R32_Float, 0, 1)));
+            if (arena?.Map.Reflections != null)
+                _arenaTargets = [_sceneView, _floorTarget!, _gbuffer[0], _gbuffer[2], _gbuffer[3]];
+        }
+
+        private LayerSurface CreateLayerSurface()
+        {
+            using var texture = device.CreateTexture2D(Format.R32_Typeless, _width, _height, mipLevels: 1,
+                bindFlags: BindFlags.DepthStencil | BindFlags.ShaderResource);
+            var depth = device.CreateDepthStencilView(texture,
+                new DepthStencilViewDescription(DepthStencilViewDimension.Texture2D, Format.D32_Float));
+            _sceneTargets.Add(depth);
+            var input = device.CreateShaderResourceView(texture,
+                new ShaderResourceViewDescription(ShaderResourceViewDimension.Texture2D, Format.R32_Float, 0, 1));
+            _sceneTargets.Add(input);
+            return new(depth, input);
         }
 
         private Surface Resolve(int slot)
@@ -578,7 +717,7 @@ public sealed partial class NativeParticleRenderer
             if (shading != 0 || info?.GameShader is not { } plan || index?.ReadShader(plan.ShaderId) is not { } bytes ||
                 DxbcStageSignature.Read(bytes, false) is not { } inputs)
                 return _materials[(slot, modeKey)] = PreviewSurface(info, slot, shading);
-            var vertex = SkinVertex(inputs, info.Name, false);
+            var vertex = SkinVertex(inputs, info.Name, false, LegacyMaterials ? null : plan.SkinLayout);
             var assembly = DxbcDisassembler.Disassemble(bytes);
             var flag = LegacyMaterials || !plan.MaterialMap.Contains("AutoSorting", StringComparison.OrdinalIgnoreCase)
                 ? -1 : plan.SortingSlot ?? CharacterShaderLayout.SortingSlot(assembly) ?? -1;
@@ -611,47 +750,13 @@ public sealed partial class NativeParticleRenderer
             };
         }
 
-        private ID3D11VertexShader SkinVertex(DxbcStageParameter[] inputs, string name, bool directional)
+        private ID3D11VertexShader SkinVertex(DxbcStageParameter[] inputs, string name, bool directional, SkinShaderLayout? layout)
         {
-            var key = (directional ? "light:" : "base:") + string.Join(",", inputs.Select(p => $"{p.Name}{p.Index}:{p.Register}:{p.Mask}"));
+            var key = $"{directional}:{layout?.UvSets}:{layout?.TangentUp}:{layout?.ClipPosition}:" +
+                string.Join(",", inputs.Select(p => $"{p.Name}{p.Index}:{p.Register}:{p.Mask}"));
             if (!_skinShaders.TryGetValue(key, out var vertex))
             {
-                var fields = new List<string>();
-                var assign = new List<string>();
-                foreach (var p in inputs)
-                {
-                    if (p.Name.StartsWith("SV_", StringComparison.Ordinal)) continue;
-                    var semantic = p.Name + p.Index;
-                    var value = semantic switch
-                    {
-                        "TEXCOORD10" => "float4(t.xzy,0)",
-                        "TEXCOORD11" => "float4(n.xzy,-i.t.w)",
-                        "TEXCOORD0" => "i.uv",
-                        "TEXCOORD1" => "i.uv2",
-                        "TEXCOORD4" when directional => "float4(dot(l,t),dot(l,cross(n,t))*i.t.w,dot(l,n),1)",
-                        "TEXCOORD5" when directional => "float4(0,0,0,1)",
-                        "TEXCOORD7" when directional => "float4(w.xzy*100,1)",
-                        "TEXCOORD4" => "float4(0,0,0,1)",
-                        "TEXCOORD5" => "float4(w.xzy*100,1)",
-                        "TEXCOORD6" => "float4(dot(v,t),dot(v,cross(n,t))*i.t.w,dot(v,n),0)",
-                        "TEXCOORD7" => "float4(v.xzy,0)",
-                        "COLOR0" => "i.colour",
-                        "COLOR1" => "float4(0,0,0,0)",
-                        _ => throw new InvalidDataException("Unsupported scene input " + semantic)
-                    };
-                    fields.Add($"float4 f{p.Register} : {semantic};");
-                    assign.Add($"o.f{p.Register} = {value};");
-                }
-                var vs = SceneShader + "\nstruct Result { " + string.Join(" ", fields) + """
-                     float4 pos : SV_Position; };
-                    Result VS(Vertex i) {
-                        float4 w; float3 n,t;
-                        skin(i,w,n,t);
-                        float3 v = (eye.xyz-w.xyz)*100;
-                        float3 l = viewport.w == 1 ? normalize(v) : sun.xyz;
-                        Result o;
-                        o.pos = projectVertex(i,w);
-                    """ + string.Join(" ", assign) + " return o; }";
+                var vs = SkinVertexSource(inputs, directional, layout);
                 var code = Compiler.Compile(vs, "VS", "NativeSkin", "vs_5_0", ShaderFlags.OptimizationLevel0).ToArray();
                 if (DxbcStageSignature.Read(code, true) is not { } signature || !DxbcStageSignature.Covers(signature, inputs))
                     throw new InvalidDataException($"Unsupported vertex signature for {name}.");
@@ -661,6 +766,61 @@ public sealed partial class NativeParticleRenderer
             return vertex;
         }
 
+        private static string SkinVertexSource(DxbcStageParameter[] inputs, bool directional, SkinShaderLayout? layout)
+        {
+            string Uv(string field, int first) => layout == null ? field
+                : layout.UvSets <= first ? "float4(0,0,0,0)"
+                : layout.UvSets == first + 1 ? $"float4({field}.xy,0,0)" : $"{field}.xywz";
+            var fields = new List<string>();
+            var assign = new List<string>();
+            foreach (var p in inputs)
+            {
+                if (p.Name.StartsWith("SV_", StringComparison.Ordinal)) continue;
+                var semantic = p.Name + p.Index;
+                var value = semantic switch
+                {
+                    // Unreal X/Z are viewer X/Y. The Y/Z swap reverses the determinant.
+                    "TEXCOORD10" when layout != null => "float4(t.x,b.x,n.x,0)",
+                    "TEXCOORD11" when layout != null => "float4(t.y,b.y,n.y,-i.t.w)",
+                    "TEXCOORD10" => "float4(t.xzy,0)",
+                    "TEXCOORD11" => "float4(n.xzy,-i.t.w)",
+                    "TEXCOORD0" => Uv("i.uv", 0),
+                    "TEXCOORD1" => Uv("i.uv2", 2),
+                    "TEXCOORD4" when directional => "float4(dot(l,t),dot(l,b),dot(l,n),1)",
+                    "TEXCOORD5" when directional && layout != null => "float4(0,0,0,0)",
+                    "TEXCOORD5" when directional => "float4(0,0,0,1)",
+                    "TEXCOORD7" when directional && layout?.ClipPosition == true => "clip",
+                    "TEXCOORD7" when directional => "float4(w.xzy*100,1)",
+                    "TEXCOORD4" => "float4(0,0,0,1)",
+                    "TEXCOORD5" when layout?.ClipPosition == true => "clip",
+                    "TEXCOORD5" => "float4(w.xzy*100,1)",
+                    "TEXCOORD6" when layout != null => "float4(dot(v,t),dot(v,b),dot(v,n),1)",
+                    "TEXCOORD6" => "float4(dot(v,t),dot(v,b),dot(v,n),0)",
+                    "TEXCOORD7" when layout?.TangentUp == true => "float4(t.y,b.y,n.y,0)",
+                    "TEXCOORD7" => "float4(v.xzy,0)",
+                    "COLOR0" => "i.colour",
+                    "COLOR1" => "float4(0,0,0,0)",
+                    _ => throw new InvalidDataException("Unsupported scene input " + semantic)
+                };
+                fields.Add($"float4 f{p.Register} : {semantic};");
+                assign.Add($"o.f{p.Register} = {value};");
+            }
+            return SceneShader + "\nstruct Result { " + string.Join(" ", fields) + """
+                 float4 pos : SV_Position; };
+                Result VS(Vertex i) {
+                    float4 w; float3 n,t;
+                    skin(i,w,n,t);
+                    float3 b = cross(n,t)*i.t.w;
+                    float3 v = (eye.xyz-w.xyz)*100;
+                    // Perspective W is a distance in UE centimetres. For orthographic
+                    // projection W remains 1. A UV bake only changes raster position.
+                    float4 clip = mul(w,viewProjection) * (any(viewProjection._14_24_34) ? 100 : 1);
+                    float3 l = viewport.w == 1 ? normalize(v) : primaryDirection(w.xyz);
+                    Result o;
+                    o.pos = projectVertex(i,w);
+                """ + string.Join(" ", assign) + " return o; }";
+        }
+
         private DirectionalPass? ResolveDirectional(ModelViewerMaterial info)
         {
             if (info.GameShader?.Directional is not { } light || index?.ReadShader(light.ShaderId) is not { } bytes ||
@@ -668,7 +828,7 @@ public sealed partial class NativeParticleRenderer
             try
             {
                 var slots = DxbcGlslTranslator.SamplerSlots(DxbcDisassembler.Disassemble(bytes));
-                var vertex = SkinVertex(inputs, info.Name, true);
+                var vertex = SkinVertex(inputs, info.Name, true, light.SkinLayout);
                 return new(vertex, Keep(device.CreatePixelShader(bytes)), slots, light);
             }
             catch (InvalidDataException)
@@ -816,11 +976,7 @@ public sealed partial class NativeParticleRenderer
             foreach (var group in frame.Groups)
             {
                 if (!group.Mesh || assets.Textures.GetValueOrDefault(group.Material)?.Shader is not { } material ||
-                    !(material.BlendMode.Equals("blend_masked", StringComparison.OrdinalIgnoreCase) ||
-                      material.BlendMode.Equals("blend_opaque", StringComparison.OrdinalIgnoreCase)) ||
-                    !material.Factories.TryGetValue(group.Factory, out var id) ||
-                    !material.Shaders.TryGetValue(id, out var shader) || !shader.WritesSurface ||
-                    shader.Samplers.Values.Any(ParticleShaderPlanner.IsSceneTexture)) continue;
+                    !material.CanDrawSurface(group.Factory)) continue;
                 token.ThrowIfCancellationRequested();
                 // The surface normal must be in the same world space as the character, not particle view space.
                 camera ??= Buffer(frame.ViewConstants(true), BindFlags.ConstantBuffer, 17);
@@ -850,7 +1006,8 @@ public sealed partial class NativeParticleRenderer
             UpdateMap(ref _sky, light.Sky);
             if (_environment == null && scene.Poses.Length > 0 || light.Background == 2 && _sky == null)
                 throw new InvalidDataException("Missing native environment map.");
-            var values = new Vector4[84];
+            var values = new Vector4[85];
+            values[84].X = frame.Time;
             var matrices = System.Runtime.InteropServices.MemoryMarshal.Cast<Vector4, Matrix4x4>(values.AsSpan(0, 8));
             matrices[0] = vp;
             matrices[1] = inverse;
@@ -866,6 +1023,7 @@ public sealed partial class NativeParticleRenderer
             {
                 if (arena.FullMap) UpdateMapView(arena, light.Map, token);
                 PrepareArena(arena, values, token);
+                if (!arena.FullMap) values[84].Y = Math.Max(0, scene.OrbitDistance - _arenaCameraDistance);
             }
             if ((_flags & 7) is 3 or 4) values[10].W = 2;
             _poseViews.Clear();
@@ -875,6 +1033,9 @@ public sealed partial class NativeParticleRenderer
                 _bakeConstants = Buffer(values, BindFlags.ConstantBuffer, 20);
                 return;
             }
+            bool creator = light.Creator && arena == null && source?.Creator != null && !LegacyMaterials &&
+                light.Mode == 0 && light.Channel == 0 && (_flags & 15) is 0 or 1;
+            if (creator) PrepareCreatorLights(source!.Creator!, values);
             if (!LegacyMaterials && light.Mode != 2 && light.Channel == 0)
                 for (int i = 0; i < _sections.Length; i++)
                     if (scene.Poses[i] != null && Resolve(_sections[i].Slot) is { RealPbr: true } or { Directional: not null })
@@ -882,6 +1043,9 @@ public sealed partial class NativeParticleRenderer
                         values[83].X = 1;
                         break;
                     }
+            _occlusionSettings = values[83].X > 0 && (_flags & 15) == 0 && light.Mode is 0 or 3
+                ? PrepareOcclusion(projection, view, creator ? source?.Creator?.OcclusionPower : null) : null;
+            if (_occlusionSettings != null) values[83].Z = _closeupOcclusion ? 2 : 1;
             DrawShadows(scene, values, frame, assets, token);
             var constants = _sceneLighting = Buffer(values, BindFlags.ConstantBuffer, 20);
             context.VSSetConstantBuffer(1, constants);
@@ -921,21 +1085,54 @@ public sealed partial class NativeParticleRenderer
             foreach (var layer in layers)
             {
                 DrawForward(layer.Depth);
-                context.OMSetRenderTargets(_gbuffer, _layerView);
-                context.ClearDepthStencilView(_layerView!, DepthStencilClearFlags.Depth, 1, 0);
-                context.OMSetDepthStencilState(null);
-                context.OMSetBlendState(null);
-                foreach (var target in _gbuffer)
-                    if (target != null) context.ClearRenderTargetView(target, new Color4(0, 0, 0, 0));
-                DrawSections(scene, SurfacePass.Layer, layer.Index);
-                if (values[83].X > 0) DrawCharacterLights(scene, _layerView!, layer.Index);
-                ShadeScene(constants, Resolve(_sections[layer.Index].Slot).Info?.BlendMode ?? "blend_translucent");
+                DrawTransparentSection(scene, layer.Index, constants, values[83].X > 0);
             }
             DrawForward(float.PositiveInfinity);
             context.OMSetDepthStencilState(_depthState ??= device.CreateDepthStencilState(DepthStencilDescription.DepthRead));
             DrawOverlays(scene);
             context.ClearState();
             context.CopyResource(_sampled!, _depth!);
+        }
+
+        private void DrawTransparentSection(NativeSceneFrame scene, int index, ID3D11Buffer constants, bool lighting)
+        {
+            var material = Resolve(_sections[index].Slot);
+            int count = 1;
+            if (lighting && source?.PlayerCloseup == true && material.Directional != null &&
+                material.Info?.GameShader?.MaterialMap.ToLowerInvariant() is "pc_hair_trn" or "pc_hair_trn_autosorting")
+            {
+                // Bound the extra surfaces to 32 MiB at all supported resolutions.
+                count += (int)Math.Min(3u, (8u * 1024 * 1024) / (_width * _height));
+            }
+            while (_layerSurfaces.Count < count) _layerSurfaces.Add(CreateLayerSurface());
+            if (count > 1)
+            {
+                _peelDepth ??= Keep(device.CreatePixelShader(NativeShaders.Compile(SceneShader, "PeelDepth")));
+                context.OMSetDepthStencilState(null);
+                for (int i = 0; i < count; i++)
+                {
+                    var view = _layerSurfaces[i].Depth;
+                    context.OMSetRenderTargets(System.Array.Empty<ID3D11RenderTargetView>(), view);
+                    context.ClearDepthStencilView(view, DepthStencilClearFlags.Depth, 1, 0);
+                    DrawSections(scene, SurfacePass.Peel, index, i == 0 ? null : _layerSurfaces[i-1].Input);
+                }
+                context.PSUnsetShaderResources(0, 1);
+            }
+            // Use exactly the same transform for peeling and material evaluation.
+            // The original opaque depth still rejects layers behind the face.
+            for (int i = count - 1; i >= 0; i--)
+            {
+                var layer = _layerSurfaces[i];
+                context.OMSetRenderTargets(_gbuffer, layer.Depth);
+                if (count == 1) context.ClearDepthStencilView(layer.Depth, DepthStencilClearFlags.Depth, 1, 0);
+                context.OMSetDepthStencilState(count == 1 ? null : _lightDepth);
+                context.OMSetBlendState(null);
+                foreach (var target in _gbuffer)
+                    if (target != null) context.ClearRenderTargetView(target, new Color4(0, 0, 0, 0));
+                DrawSections(scene, SurfacePass.Layer, index);
+                if (lighting) DrawCharacterLights(scene, layer.Depth, index);
+                ShadeScene(constants, material.Info?.BlendMode ?? "blend_translucent", layer.Input);
+            }
         }
 
         // Keep light output separate from scene colour, opacity and baked material data. Replay only
@@ -961,13 +1158,41 @@ public sealed partial class NativeParticleRenderer
             DrawSections(scene, SurfacePass.Directional, only);
         }
 
-        private void ShadeScene(ID3D11Buffer constants, string? mode = null)
+        private void PrepareCreatorLights(CharacterCreatorLighting rig, Vector4[] values)
+        {
+            var key = rig.Lights[0];
+            var position = Rgb(key.Position);
+            values[75] = new(position.LengthSquared() > 1e-8f ? Vector3.Normalize(position) : Vector3.UnitY, 0);
+            values[76] = new(LinearRgb(key.Colour) * key.Brightness, 0);
+            values[82] = new(position, key.Falloff);
+            values[83].W = 1 / (key.Radius * key.Radius);
+
+            // The stage never changes during this renderer's lifetime. Keep its
+            // other lights separate from the budget for animated particle lights.
+            if (_mapLights != null) return;
+            var data = new Vector4[MapLightVectors];
+            int offset = 1;
+            for (int i = 1; i < rig.Lights.Length; i++)
+            {
+                var light = rig.Lights[i];
+                WriteLamp(data, ref offset, light, Rgb(light.Position));
+            }
+            data[0].X = rig.Lights.Length - 1;
+            _mapLights = Keep(device.CreateBuffer<Vector4>(data, BindFlags.ConstantBuffer));
+        }
+
+        private void ShadeScene(ID3D11Buffer constants, string? mode = null, ID3D11ShaderResourceView? layerInput = null)
         {
             bool layer = mode != null;
+            if (!layer)
+            {
+                context.CopyResource(_sampled!, _depth!);
+                if (_occlusionSettings != null) DrawOcclusion();
+            }
             BindShadows();
             if (_mapLights != null) context.PSSetConstantBuffer(3, _mapLights);
             context.OMSetRenderTargets(_sceneView!, _depthView);
-            if (!layer) context.CopyResource(_sampled!, _depth!);
+            if (!layer && _occlusionSettings != null) context.PSSetShaderResource(14, _occlusionInput!);
             context.OMSetDepthStencilState(layer ? _depthState ??= device.CreateDepthStencilState(DepthStencilDescription.DepthRead) : _always);
             if (layer) context.OMSetBlendState(BlendFor(mode!));
             context.RSSetState(_raster ??= device.CreateRasterizerState(RasterizerDescription.CullNone));
@@ -976,14 +1201,15 @@ public sealed partial class NativeParticleRenderer
             context.PSSetShader(layer ? _layer : _shade);
             context.PSSetConstantBuffer(1, constants);
             for (uint i = 0; i < 3; i++) context.PSSetShaderResource(i, _inputs[i]);
-            context.PSSetShaderResource(3, layer ? _layerInput! : _textures[(ParticleShaderPlanner.SceneDepth, false)]);
+            context.PSSetShaderResource(3, layer ? layerInput! : _textures[(ParticleShaderPlanner.SceneDepth, false)]);
             BindEnvironment();
             if (_sky != null) context.PSSetShaderResource(5, _sky);
             context.PSSetShaderResource(6, _inputs[3]);
             if (_lightInput != null) context.PSSetShaderResource(7, _lightInput);
+            if (_volumeIrradiance != null) context.PSSetShaderResource(26, _volumeIrradiance);
             context.PSSetSampler(0, _filtered!);
             context.Draw(3, 0);
-            context.PSUnsetShaderResources(0, 26);
+            context.PSUnsetShaderResources(0, 27);
         }
 
         private void DrawOverlays(NativeSceneFrame scene)
@@ -1009,9 +1235,9 @@ public sealed partial class NativeParticleRenderer
         private readonly List<(float Depth, int Index)> _layers = [];
         private readonly List<(float Depth, int Index)> _forwardLayers = [];
         private static readonly float[] Identity = [1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1];
-        private enum SurfacePass { Opaque, Layer, Emissive, Bake, Coverage, Directional, Shadow }
+        private enum SurfacePass { Opaque, Layer, Emissive, Bake, Coverage, Directional, Shadow, Peel }
 
-        private void DrawSections(NativeSceneFrame scene, SurfacePass pass, int only = -1)
+        private void DrawSections(NativeSceneFrame scene, SurfacePass pass, int only = -1, ID3D11ShaderResourceView? peelAfter = null)
         {
             var baking = pass is SurfacePass.Bake or SurfacePass.Coverage;
             int end = only < 0 ? scene.Poses.Length : only + 1;
@@ -1024,8 +1250,8 @@ public sealed partial class NativeParticleRenderer
                 if (lighting && !material.RealPbr && material.Directional == null) continue;
                 var translucent = baking ? material.Transparent : lighting ? only >= 0 : pass is not (SurfacePass.Opaque or SurfacePass.Shadow);
                 if (!baking && translucent != material.Transparent && (translucent || material.PassFlag < 0)) continue;
-                if (!baking && translucent && material.Deferred != (pass == SurfacePass.Layer || lighting)) continue;
-                bool depthOnly = pass == SurfacePass.Shadow && material.DepthOnlyShadow;
+                if (!baking && translucent && material.Deferred != (pass is SurfacePass.Layer or SurfacePass.Peel || lighting)) continue;
+                bool depthOnly = pass == SurfacePass.Peel || pass == SurfacePass.Shadow && material.DepthOnlyShadow;
                 if (lighting || depthOnly || pass == SurfacePass.Coverage) context.OMSetBlendState(null);
                 else if (pass == SurfacePass.Emissive) context.OMSetBlendState(BlendFor(material.Info!.BlendMode));
                 else context.OMSetBlendState(material.Preview == null && !material.EyeReflection && material.Info?.GameShader is
@@ -1061,10 +1287,11 @@ public sealed partial class NativeParticleRenderer
                 context.IASetIndexBuffer(section.Indices, Format.R32_UInt, 0);
                 context.VSSetShader(lighting ? material.Directional?.Vertex ?? material.Vertex :
                     pass == SurfacePass.Coverage ? _coverageVertex : material.Vertex);
-                context.PSSetShader(depthOnly ? null : lighting ? material.Directional?.Pixel ?? _realPbrTag :
+                if (peelAfter != null) context.PSSetShaderResource(0, peelAfter);
+                context.PSSetShader(peelAfter != null ? _peelDepth : depthOnly ? null : lighting ? material.Directional?.Pixel ?? _realPbrTag :
                     pass == SurfacePass.Coverage ? _coveragePixel : material.Pixel);
                 context.DrawIndexed(section.Count, 0, 0);
-                if (!lighting && (baking || material.Directional == null) && pass is not (SurfacePass.Coverage or SurfacePass.Shadow) &&
+                if (!lighting && !depthOnly && (baking || material.Directional == null) && pass is not (SurfacePass.Coverage or SurfacePass.Shadow) &&
                     (material.GlossSlot != null || (!baking && material.Hair != null)))
                     DrawGloss(material, section.Count, baking);
             }
@@ -1084,8 +1311,8 @@ public sealed partial class NativeParticleRenderer
                 !info.Scalars.TryGetValue("specular_power", out var power) ||
                 !info.Vectors.TryGetValue("rimlight_color", out var rim) || rim.Length < 3) return null;
             float gain = info.Scalars.GetValueOrDefault("var_base_hairspecularintensity_ui", 1);
-            // Masked strands lack the directional hair pass. Use the dye parameters rather
-            // than a white highlight which makes the inner layer look like grey ribbons.
+            // For strands without a verified directional pass, tint the fallback
+            // highlight with the dye to avoid flat grey ribbons.
             var dye = Vector3.One;
             if (info.Vectors.GetValueOrDefault("var_base_haircolor_base_ui") is [var red, var green, var blue, ..])
                 dye = Vector3.SquareRoot(Vector3.Clamp(new(red, green, blue), Vector3.Zero, Vector3.One));
@@ -1126,11 +1353,12 @@ public sealed partial class NativeParticleRenderer
                         float3 v = normalize(eye.xyz-world.xyz/world.w);
                         float3 n = normalize(i.n);
                         float3 strand = normalize(cross(n,i.tangent.xyz))*i.tangent.w;
-                        float3 l = viewport.w == 1 ? v : sun.xyz;
+                        float3 l = viewport.w == 1 ? v : primaryDirection(world.xyz/world.w);
                         float3 halfDir = normalize(v+l);
                         float2 d = float2(dot(normalize(strand+.08*n),halfDir),dot(normalize(strand-.18*n),halfDir));
                         float2 lobes = pow(saturate(1-d*d),max(1,spec.xz)*.5);
-                        float3 light = sunColour.rgb * saturate(dot(n,l)) * dot(lobes,spec.yw) * .12;
+                        float3 light = sunColour.rgb * primaryFalloff(world.xyz/world.w) *
+                            saturate(dot(n,l)) * dot(lobes,spec.yw) * .12;
                         light += rim.rgb * pow(saturate(1-abs(dot(n,v))),max(.1,rim.a));
                         return float4(viewport.w == 2 || eye.w > 1 ? 0 : light*dye.rgb,0);
                     }
@@ -1210,7 +1438,8 @@ public sealed partial class NativeParticleRenderer
                     cb[1] = -.5f;
                 }
                 // Masked two-sided hair multiplies its face sign by the engine's handedness before normalising.
-                var handedness = slot == 0 && material.Hair is not null && material.Info.Masked && material.Info.TwoSided &&
+                var handedness = slot == 0 && material.Info.Masked && material.Info.TwoSided &&
+                    (material.Hair != null || material.Directional != null && material.Info.RootMaterial.Contains("hair", StringComparison.OrdinalIgnoreCase)) &&
                     plan.FirstParameterRegister > 0 && cb.Length > 0 && cb[0] == 0;
                 if (slot == 0 && (handedness || material.PassFlag >= 0 || material.EyeReflection || plan.RoughnessFloorSlot != null))
                 {
@@ -1218,11 +1447,10 @@ public sealed partial class NativeParticleRenderer
                     var values = material.PassConstants ??= new float[cb.Length];
                     cb.CopyTo(values, 0);
                     if (handedness) values[0] = 1;
-                    if (material.EyeReflection)
+                    if (material.EyeReflection && plan.SkinLayout == null)
                     {
-                        // The viewer lacks the eye-specific reflection basis. Use
-                        // the shader's iris UV input and scale about its centre to
-                        // avoid stretching the catchlight across the pupil.
+                        // Only fall back to centred iris UVs when we cannot
+                        // reconstruct the factory's tangent-space eye vector.
                         values[44] = 0;
                         values[12] = (1 - values[8]) * .5f;
                         values[13] = (1 - values[9]) * .5f;
@@ -1254,7 +1482,8 @@ public sealed partial class NativeParticleRenderer
             BindTextures(light.Slots, plan.Samplers, plan.Sampling, plan.Defaults);
         }
 
-        private static readonly float[] LightScreen = [.5f,-.5f,.5f,.5f, 0,0,0,0, 0,0,0,0, 0,0,0,1];
+        // Neutral diffuse and specular overrides for materials reading b2[3:4].
+        private static readonly float[] LightScreen = [.5f,-.5f,.5f,.5f, 0,0,0,0, 0,0,0,0, 0,0,0,1, 0,0,0,1];
 
         private void BindTextures(IReadOnlyDictionary<uint, uint[]> slots, IReadOnlyDictionary<string, string> samplers,
             IReadOnlyDictionary<string, TextureSamplingInfo>? settings, IReadOnlyDictionary<int, TextureDefault>? defaults)

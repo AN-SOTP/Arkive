@@ -12,6 +12,178 @@ registerHooks({
 });
 
 const THREE = await import('three');
+const { trackRaidCamera } = await import(new URL('playback-tools.js', viewer));
+{
+  function track(fps) {
+    const pos = { x: 0, z: 0 };
+    const target = { x: 12, z: -5 };
+    const camera = new THREE.PerspectiveCamera();
+    camera.position.set(3, 10, -5);
+    const controls = { target: new THREE.Vector3(2, 1, 0), update() {} };
+    const viewer = { camera, controls, requestRender() {} };
+    for (let i = 0; i < fps; i++) {
+      const before = { ...pos };
+      trackRaidCamera(viewer, pos, target, 1 / fps);
+      assert.ok(Math.hypot(pos.x - before.x, pos.z - before.z) <= 44 / fps + 1e-8);
+      assert.ok(camera.position.clone().sub(controls.target).distanceTo(new THREE.Vector3(1, 9, -5)) < 1e-8);
+      if (i === fps / 5 - 1) assert.ok(pos.x > 6 && pos.x < target.x);
+    }
+    assert.ok(!trackRaidCamera(viewer, pos, target, 1 / fps));
+    assert.deepEqual(pos, target);
+    assert.ok(trackRaidCamera(viewer, pos, { x: 0, z: 0 }, 5) && pos.x > 10);
+  }
+  for (const fps of [30, 60, 120]) track(fps);
+}
+const { bodyMotion } = await import(new URL('body-motion.js', viewer));
+{
+  const root = new THREE.Group();
+  const [drive, firm, soft, passive] = [901, 902, 903, 904].map(n => {
+    const bone = new THREE.Bone();
+    bone.name = 'bip001-spine_' + n;
+    return bone;
+  });
+  root.add(drive, passive);
+  drive.add(firm, soft);
+  const geometry = new THREE.BufferGeometry();
+  geometry.setAttribute('skinIndex', new THREE.Uint16BufferAttribute([0,1,2,3], 4));
+  geometry.setAttribute('skinWeight', new THREE.Float32BufferAttribute([.25,.25,.25,.25], 4));
+  const mesh = new THREE.SkinnedMesh(geometry);
+  mesh.bind(new THREE.Skeleton([drive, firm, soft, passive]));
+  root.add(mesh);
+  const spec = { translateX: true, translateY: true, translateZ: true, travelCm: 10, resetCm: 256 };
+  const solver = bodyMotion(root, [{ part: 0, drivers: [{ bone: drive.name, axis: 2, strokeCm: 8, periodSeconds: .65 }],
+    springs: [{ ...spec, bone: firm.name, stiffness: 95, damping: 10 },
+              { ...spec, bone: soft.name, stiffness: 20, damping: 1.5 }] }], {});
+  for (let repeat = 0; repeat < 2; repeat++) {
+    let difference = 0, firmPeak = 0, softPeak = 0;
+    for (let tick = 1; tick <= 624; tick++) {
+      solver.restore();
+      solver.step(1/240);
+      if (tick % 156 === 39) assert(Math.abs(drive.position.y - .08) < 1e-6);
+      if (tick % 156 === 117) assert(Math.abs(drive.position.y + .08) < 1e-6);
+      assert.equal(passive.position.length(), 0);
+      for (const bone of [firm, soft]) assert(bone.position.length() <= .100001);
+      difference = Math.max(difference, firm.position.distanceTo(soft.position));
+      if (tick > 312) {
+        firmPeak = Math.max(firmPeak, Math.abs(drive.position.y + firm.position.y));
+        softPeak = Math.max(softPeak, Math.abs(drive.position.y + soft.position.y));
+      }
+    }
+    assert(difference > .02);
+    assert(firmPeak > .08 && softPeak < .05, 'expected firm overshoot and a smaller soft response');
+    solver.reset();
+    for (const bone of [drive, firm, soft]) assert.equal(bone.position.length(), 0);
+  }
+}
+{
+  const root = new THREE.Group(), base = new THREE.Bone(), chest = new THREE.Bone(), hip = new THREE.Bone(), tip = new THREE.Bone();
+  root.add(base); base.add(chest, hip); hip.add(tip);
+  tip.position.x = .067;
+  chest.name = 'B_L_Bust_01__ARKIVE_123';
+  hip.name = 'b_hipmorphing_l_00';
+  const geometry = new THREE.BufferGeometry();
+  geometry.setAttribute('skinIndex', new THREE.Uint16BufferAttribute([1, 3, 0, 0], 4));
+  geometry.setAttribute('skinWeight', new THREE.Float32BufferAttribute([.5, .5, 0, 0], 4));
+  const mesh = new THREE.SkinnedMesh(geometry);
+  mesh.bind(new THREE.Skeleton([base, chest, hip, tip]));
+  root.add(mesh);
+  const common = { resetCm: 256, translateY: true, translateX: false };
+  const bindings = [
+    { part: 0, chest: true, springs: [{ ...common, bone: 'b_l_bust_01', stiffness: 30, damping: 4, travelCm: 1.5 }] },
+    { part: 0, chest: false, springs: [{ ...common, bone: hip.name, stiffness: 60, damping: 3, travelCm: 4, translateZ: true, rotateX: true, rotateY: true, rotateZ: true }] }
+  ];
+  assert.equal(bodyMotion(root, bindings.map(x => ({ ...x, part: 1 })), {}).channels.size, 0);
+  function scaledPulse(scale) {
+    root.scale.setScalar(scale);
+    const solver = bodyMotion(root, bindings, { chest: 100, hips: 100 });
+    solver.pulse();
+    for (let i = 0; i < 7; i++) { solver.restore(); solver.step(1 / 60); }
+    const distance = chest.getWorldPosition(new THREE.Vector3()).length();
+    solver.reset();
+    root.scale.setScalar(1);
+    return distance;
+  }
+  assert(Math.abs(scaledPulse(.01) - scaledPulse(1)) < 1e-8);
+  function measure(fps, response) {
+    const solver = bodyMotion(root, bindings, response);
+    assert.deepEqual(solver.channels, new Set(['hips', 'chest']));
+    solver.step(0);
+    solver.pulse();
+    let upper = 0, lower = 0, rotation = 0, upperEnergy = 0, lowerEnergy = 0;
+    for (let i = 0; i < 3 * fps; i++) {
+      solver.restore();
+      solver.step(1 / fps);
+      assert.equal(Math.abs(chest.position.y), 0);
+      upper = Math.max(upper, chest.position.length());
+      lower = Math.max(lower, hip.position.length());
+      upperEnergy += chest.position.lengthSq();
+      lowerEnergy += hip.position.lengthSq();
+      rotation = Math.max(rotation, hip.quaternion.angleTo(base.quaternion));
+    }
+    assert(!solver.pulsing && rotation > .05);
+    solver.reset();
+    assert.equal(chest.position.length() + hip.position.length(), 0);
+    assert.equal(hip.quaternion.angleTo(base.quaternion), 0);
+    solver.step(0);
+    solver.restore();
+    base.position.z += .01;
+    solver.step(1 / fps);
+    assert(chest.position.z < 0 && hip.position.z < 0);
+    solver.restore();
+    base.position.z += 10;
+    solver.step(1 / fps);
+    assert.equal(hip.position.length(), 0);
+    solver.reset();
+    base.position.z = 0;
+    return [upper, lower, upperEnergy, lowerEnergy];
+  }
+  for (const fps of [30, 60, 120]) {
+    const [chestBase, hipBase] = measure(fps, { chest: 100, hips: 100 });
+    const [chestMore, hipSame] = measure(fps, { chest: 175, hips: 100 });
+    const [chestSame, hipLess] = measure(fps, { chest: 100, hips: 50 });
+    assert(chestMore > chestBase && hipBase > hipLess && hipSame === hipBase && chestSame === chestBase);
+    assert(hipBase <= .040001 && chestBase <= .015001);
+    const neutral = { chest: 100, hips: 100 };
+    const [, , u, l] = measure(fps, neutral);
+    const [, , u1, l1] = measure(fps, { ...neutral, hipsDamping: 185 });
+    const [, , u2, l2] = measure(fps, { ...neutral, chestStiffness: 130 });
+    const [, , u3, l3] = measure(fps, { ...neutral, hipsStiffness: 120 });
+    assert(u1 === u && l1 < l && u2 !== u && l2 === l && u3 === u && l3 !== l,
+      'tuning must affect only the intended channel');
+    // The rig's free local axis points vertically. Moving forward on a
+    // locked axis must not consume the travel of a simultaneous bounce.
+    chest.rotation.x = -Math.PI / 2;
+    function bounce(forward) {
+      const solver = bodyMotion(root, bindings, { chest: 100, hips: 100 });
+      solver.step(0);
+      solver.restore();
+      base.position.set(0, .012, forward);
+      solver.step(1 / fps);
+      const offset = chest.position.clone();
+      solver.reset();
+      base.position.setScalar(0);
+      return offset;
+    }
+    const vertical = bounce(0);
+    assert(vertical.y < -.01 && vertical.distanceTo(bounce(.75)) < 1e-8);
+    chest.rotation.x = 0;
+    for (const sign of [-1, 1]) {
+      const joint = { bone: 'b_l_bust_01', offset: [-10,0,0], extents: [8,10,10],
+        minimum: [-5,-15,-10], maximum: [5,15,40], gravity: 0, angularSpring: 100000, damping: 1 };
+      const solver = bodyMotion(root, [{ ...bindings[0], springs: [], joints: [joint] }, bindings[1]],
+        { chest: 100, hips: 100 });
+      solver.step(0);
+      solver.restore();
+      base.position.y = sign;
+      solver.step(1 / fps);
+      const angle = new THREE.Euler().setFromQuaternion(chest.quaternion).z;
+      assert(Math.abs(angle + sign * Math.PI / 12) < 1e-6);
+      solver.reset();
+      assert.equal(chest.quaternion.angleTo(base.quaternion), 0);
+      base.position.y = 0;
+    }
+  }
+}
 const { secondaryMotion } = await import(new URL('secondary-motion.js', viewer));
 {
   const root = new THREE.Group(), parent = new THREE.Bone(), hair = new THREE.Bone(), tip = new THREE.Bone();
@@ -133,7 +305,16 @@ for (const t of [0, 0.25, 1, -1.25, 0.125]) {
   animate(t);
   assert.deepEqual(register.toArray(), [1, 2, t % 0.5, 4]);
 }
-const { ParticleEffect, EffectAssets, sample: sampleTable, surfaceHeight } = await import(new URL('particle-sim.js', viewer));
+const { ParticleEffect, EffectAssets, particleSection, attachedTurn, ueRotator, sample: sampleTable, surfaceHeight } = await import(new URL('particle-sim.js', viewer));
+{
+  // Giant Akkan's FX_02 socket and the common +30 yaw of the sweep and dust.
+  const socket = [0, -20250, 16384], yaw = 5461 * 360 / 65536;
+  const q = attachedTurn(socket, [0, yaw, 0]);
+  const local = new THREE.Vector3(1, 0, 0).applyQuaternion(q).applyQuaternion(ueRotator(socket, 65536).invert());
+  assert.ok(local.distanceTo(new THREE.Vector3(Math.cos(yaw * Math.PI / 180), -Math.sin(yaw * Math.PI / 180), 0)) < 1e-6);
+  assert.ok(attachedTurn([0, 16384, 0], [0, -90, 0]).angleTo(new THREE.Quaternion()) < 1e-6);
+  assert.deepEqual(socket, [0, -20250, 16384]);
+}
 
 const table = (...values) => ({ values: [0, 0, ...values], dimensions: values.length, chunkSize: values.length, timeScale: 0, startTime: 0 });
 const moduleOf = (type, values) => ({ class: 'particlemodule' + type, values });
@@ -195,6 +376,16 @@ const fx = new ParticleEffect({ model, root, parent, assets });
   assert.equal(burst.emitters[0].pickShader().id, 'atlas');
   assert.equal(burst.emitters[0].material.defines.ARK_COPY_SPRITE, 1);
   burst.dispose();
+  const pivot = new EffectAssets();
+  pivot.textures.spark = { shader: { factories: { fparticledynamicparametervertexfactory: 'plain',
+    fparticleoffsetcenterdynamicparametervertexfactory: 'end', fparticlesubuvoffsetcenterdynamicparametervertexfactory: 'animated' },
+    shaders: { plain: shader, end: shader, animated: shader } } };
+  const anchored = new ParticleEffect({ root, parent, assets: pivot, model: { emitters: [emitter('fixed', 1)] } });
+  const card = anchored.emitters[0];
+  assert.equal(card.pickShader().id, 'end');
+  card.interpolation = 'psuvim_linear_blend';
+  assert.equal(card.pickShader().id, 'animated');
+  anchored.dispose();
 }
 {
   const same = new ParticleEffect({ root, parent, assets, model: { emitters: [
@@ -275,7 +466,41 @@ const groundFx = new ParticleEffect({ root, parent, assets, model: { emitters: [
   emitter('surface', 1, moduleOf('orientationaxislock', { lockaxisflags: 'epal_z' }))
 ] } });
 assert.equal(groundFx.emitters[0].material.defines.ARK_WORLD_POSITION, 1);
+assert.equal(groundFx.emitters[0].alignMode, 2);
 groundFx.dispose();
+const lockedStrip = emitter('strip', 1, moduleOf('orientationaxislock', { lockaxisflags: 'epal_z' }),
+  moduleOf('velocity', { startvelocity: table(20, 0, 0) }));
+lockedStrip.modules.find(m => m.class === 'particlemodulerequired').values.screenalignment = 'psa_velocity';
+const stripFx = new ParticleEffect({ root, parent, assets, model: { emitters: [lockedStrip] } });
+assert.equal(stripFx.emitters[0].alignMode, 4);
+assert.equal(stripFx.emitters[0].planar, true);
+assert.equal(stripFx.emitters[0].material.defines.ARK_WORLD_POSITION, 1);
+stripFx.dispose();
+// Crossed beam layers should both extend along the travel axis. Keep
+// stationary, diagonal, world-space and ground-facing cards unchanged.
+for (const [lock, x, y, local, u] of [
+  ['epal_x', 10, 0, true, [1, 0, 0]], ['epal_negative_y', 0, 8, true, [0, 0, -1]],
+  ['epal_x', 0, 0, true, [0, 0, 1]], ['epal_x', 10, 1, true, [0, 0, 1]],
+  ['epal_x', 10, 0, false, [0, 0, 1]], ['epal_z', 10, 0, true, [1, 0, 0]],
+]) {
+  const strip = emitter('beam', 1, moduleOf('orientationaxislock', { lockaxisflags: lock }),
+    moduleOf('velocity', { startvelocity: { ...table(x, y, 0), values: [0, 10, x, y, 0, x, y, 0] } }));
+  Object.assign(strip.modules[0].values, { screenalignment: 'psa_velocity', buselocalspace: local });
+  const effect = new ParticleEffect({ root, parent, assets, model: { emitters: [strip] } });
+  assert.deepEqual(effect.emitters[0].lockU, u);
+  assert.deepEqual(effect.emitters[0].lockV, lock === 'epal_z' ? [0, 0, 1] : [0, 1, 0]);
+  effect.dispose();
+}
+// Dark beam core with a negative 7 m long axis and a pivot 15% from the end.
+for (const [length, flip, expected] of [[-700, false, .35], [-700, true, -.35], [700, false, -.35]]) {
+  const beam = emitter('signed strip', 1, moduleOf('size', { startsize: {
+    ...table(30, length, 0), values: [Math.min(0, length), Math.max(30, length), 30, length, 0, 30, length, 0],
+  }}), moduleOf('velocity', { startvelocity: table(10, 0, 0) }));
+  Object.assign(beam.modules[0].values, { screenalignment: 'psa_velocity', offsetcentery: .15, ballowimageflipping: flip });
+  const fx = new ParticleEffect({ root, parent, assets, model: { emitters: [beam] } });
+  assert.equal(fx.emitters[0].pivotOffset.y, expected);
+  fx.dispose();
+}
 assert.equal(source.visible, false);
 assert.equal(source.positions[0], 0);
 assert.equal(attached.positions[0], 5);
@@ -430,6 +655,44 @@ overlap.dispose();
   paired.dispose();
   assert.ok(paired.drawEmitters.every(e => e.disposed));
 }
+// Distinct imported materials with the same name retain their bindings in the native frame.
+{
+  const shared = new EffectAssets();
+  const entry = { shader: { factories: { fparticlevertexfactory: 'p' }, shaders: { p: shader } } };
+  shared.textures = { 'spark@a': entry, 'spark@b': entry };
+  const dup = new ParticleEffect({ root, parent, assets: shared, model: { emitters: [
+    { ...emitter('left', 1), materialPackage: 'A' }, { ...emitter('right', 2), materialPackage: 'b' },
+  ] } });
+  dup.update(.1); dup.write();
+  const frame = captureFrame({ camera: nativeCamera, renderer: { domElement: { width: 4 } } },
+    { time: .1, effects: [{ effect: dup }] }, true, {});
+  assert.deepEqual(frame.groups.map(g => g.material).sort(), ['spark@a', 'spark@b']);
+  dup.dispose();
+  // Switching from a skill with two imports to a short key must retire both
+  // qualified aliases, even if the next skill reuses one package.
+  shared.add({ meshes: { 'ring@a': 'a.glb', 'ring@b': 'b.glb' } });
+  shared.replace({ textures: { spark: entry }, meshes: { ring: 'a.glb' } });
+  assert.equal(shared.key(shared.textures, 'spark', 'A'), 'spark');
+  assert.equal(shared.key(shared.meshes, 'ring', 'A'), 'ring');
+  assert.equal(shared.textures['spark@b'], undefined);
+  shared.replace({});
+  assert.equal(shared.textures.spark, undefined);
+  assert.equal(shared.meshes.ring, undefined);
+}
+// A material section indexes its own range inside a shared glTF buffer.
+{
+  const original = new THREE.PlaneGeometry(3, 1, 3, 1);
+  original.setAttribute('uv2', original.attributes.uv.clone());
+  original.setAttribute('color', new THREE.Uint8BufferAttribute(new Uint8Array(8 * 4).fill(174), 4, true));
+  original.setIndex([5, 4, 7, 5, 7, 6]);
+  const section = particleSection(original);
+  assert.equal(section.attributes.position.count, 4);
+  assert.deepEqual([...section.index.array], [1, 0, 3, 1, 3, 2]);
+  assert.deepEqual([...section.attributes.uv2.array], [...original.attributes.uv2.array.slice(8)]);
+  assert.equal(section.attributes.color.normalized, true);
+  assert.equal(section.attributes.color.array[0], 174);
+  assert.equal(original.attributes.position.count, 8);
+}
 // Repeated rotated meshes must fit the native frame budget without combining their particles.
 {
   const meshes = new EffectAssets();
@@ -442,6 +705,43 @@ overlap.dispose();
   const slab = (i, yaw, mesh = 'slab') => ({
     ...emitter('slab' + i, i, moduleOf('typedatamesh', { yaw, roll: yaw ? 90 : 0 })), mesh,
   });
+  const dart = slab(12, 0);
+  dart.modules[0].values.screenalignment = 'psa_velocity';
+  const moving = new ParticleEffect({ root, parent, assets: meshes, model: { emitters: [dart] } });
+  moving.update(.1);
+  const flight = moving.emitters[0];
+  for (const [x, y, z] of [[0, 0, .00001], [-2, 1, 3], [0, -1, 0], [0, 0, 0]]) {
+    const v = flight.particles[0].vel.set(x, y, z);
+    moving.write();
+    const aim = new THREE.Vector3(1, 0, 0).applyQuaternion(new THREE.Quaternion().fromArray(flight.quats));
+    assert(aim.distanceTo(v.lengthSq() ? v.clone().normalize() : new THREE.Vector3(1, 0, 0)) < .0001);
+  }
+  moving.dispose();
+  for (const [option, eye, x, y] of [
+    ['', [0, 3, 0], [0, 1, 0]],
+    ['xaxisfacing_negativezup', [0, 0, 2], [0, 0, 1], [0, -1, 0]],
+    ['velocityaligned_yaxisfacing', [0, -3, 0], [0, 0, 1], [-1, 0, 0]],
+    ['lockedaxis_negativezaxisfacing', [1, 0, 0], [0, 1, 0], [-1, 0, 0]],
+  ]) {
+    const spec = slab(12, 0);
+    Object.assign(spec.modules[0].values, { screenalignment: 'psa_typespecific', sortmode: option ? 'psortmode_viewprojdepth' : 'psortmode_none' });
+    if (option) Object.assign(spec.modules.at(-1).values, { bcamerafacing: true, camerafacingoption: option, axislockoption: 'epal_z' });
+    const facing = new ParticleEffect({ root, parent, assets: meshes, model: { emitters: [spec] } });
+    facing.update(.1);
+    const draw = facing.emitters[0], cam = new THREE.PerspectiveCamera();
+    draw.particles[0].pos.set(0, 0, 0);
+    draw.particles[0].vel.set(0, 0, .001);
+    facing.write();
+    draw.object.updateWorldMatrix(true, false);
+    cam.position.fromArray(eye).applyMatrix4(draw.object.matrixWorld);
+    cam.updateMatrixWorld();
+    draw.object.userData.prepareParticles(cam);
+    const q = new THREE.Quaternion().fromArray(draw.quats);
+    assert(new THREE.Vector3(1, 0, 0).applyQuaternion(q).distanceTo(new THREE.Vector3(...x)) < .0001, option);
+    if (y) assert(new THREE.Vector3(0, 1, 0).applyQuaternion(q).distanceTo(new THREE.Vector3(...y)) < .0001, option);
+    assert.deepEqual(draw.particles[0].pos.toArray(), [0, 0, 0]);
+    facing.dispose();
+  }
   const repeat = new ParticleEffect({ root, parent, assets: meshes, model: { emitters: [
     ...Array.from({ length: 8 }, (_, i) => slab(i + 1, 90)), slab(9, -90), slab(10, 0), slab(11, 90, 'other'),
   ] } });
@@ -451,23 +751,30 @@ overlap.dispose();
   const frame = captureFrame({ camera: nativeCamera, renderer: { domElement: { width: 4 } } },
     { time: 0.1, effects: [{ effect: repeat }] }, true, {});
   assert.equal(frame.omitted, 0);
-  assert.equal(frame.meshes.length, 4);
+  assert.equal(frame.meshes.length, 2);
   assert.equal(frame.groups.length, 11);
-  assert.equal(frame.groups.filter(g => g.meshIndex === 0).length, 8);
+  assert.equal(frame.groups.filter(g => g.meshIndex === 0).length, 10);
+  assert.equal(frame.groups.filter(g => g.meshTurn).length, 10);
+  assert.equal(frame.groups.filter(g => g.meshIndex === 0 && g.meshTurn).length, 9);
+  assert.equal(new Set(frame.groups.map(g => JSON.stringify(g.meshTurn))).size, 3);
   assert.equal(frame.groups.filter(g => g.instances[0] === 10).length, 1);
   assert.deepEqual(base.attributes.position.array, original);
-  assert.notDeepEqual(frame.meshes[0].vertices, frame.meshes[1].vertices);
+  assert.deepEqual(frame.meshes[0].vertices, frame.meshes[1].vertices);
+  const rotated = repeat.emitters[0];
+  const expected = new THREE.Vector3().fromBufferAttribute(rotated.geometry.attributes.position, 0);
+  const authored = new THREE.Vector3().fromArray(frame.meshes[0].vertices).applyQuaternion(new THREE.Quaternion().fromArray(rotated.meshTurn));
+  assert.ok(authored.distanceTo(expected) < 1e-6);
   const wire = new ArrayBuffer(4 * 1024 * 1024);
   const packet = { ...frame, scene: null, depth: new Uint8Array(32), colour: new Uint8Array(32) };
   const initial = writeFrame(wire, packet);
   const prior = new Map(packet.meshes.map((mesh, i) => [mesh, i]));
   const next = writeFrame(wire, packet, prior);
   assert.ok(next < initial / 10);
-  assert.equal(new Int32Array(wire)[0], 17);
-  assert.deepEqual([...new Int32Array(wire, 38 * 4, 4)], [1, 2, 3, 4]);
-  const swapped = { ...packet, meshes: [packet.meshes[2], { ...packet.meshes[1] }] };
+  assert.equal(new Int32Array(wire)[0], 17 | 2048);
+  assert.deepEqual([...new Int32Array(wire, 38 * 4, 2)], [1, 2]);
+  const swapped = { ...packet, meshes: [packet.meshes[1], { ...packet.meshes[0] }] };
   writeFrame(wire, swapped, prior);
-  assert.deepEqual([...new Int32Array(wire, 38 * 4, 2)], [3, 0]);
+  assert.deepEqual([...new Int32Array(wire, 38 * 4, 2)], [2, 0]);
   assert.equal(writeFrame(wire, packet, new Map()), initial);
   const extended = new THREE.PlaneGeometry(1, 1);
   const mirror = new THREE.PlaneGeometry(1, 1, 220, 220);
@@ -500,7 +807,7 @@ overlap.dispose();
   assert.equal(wide.stride, 24);
   assert.deepEqual(wide.vertices.slice(20, 24), [0, 0, 0, 1]);
   writeFrame(wire, { ...packet, meshes: [packet.meshes[0], wide] }, prior);
-  assert.equal(new Int32Array(wire)[0], 145);
+  assert.equal(new Int32Array(wire)[0], 145 | 2048);
   assert.deepEqual([...new Int32Array(wire, 38 * 4, 4)], [1, 0, 24, 96]);
   extra.dispose();
   repeat.dispose();
@@ -539,6 +846,46 @@ special.update(0.1);
 special.write();
 const sample = { effects: [{ effect: special }], time: 0.1 };
 const initial = captureScene(sceneViewer, sample);
+{
+  const geometry = new THREE.BoxGeometry();
+  geometry.userData.arkiveNative = true;
+  const n = geometry.attributes.position.count;
+  geometry.setAttribute('tangent', new THREE.BufferAttribute(new Float32Array(n * 4).fill(1), 4));
+  geometry.setAttribute('uv1', new THREE.BufferAttribute(new Float32Array(n * 2).fill(11), 2));
+  geometry.setAttribute('uv2', new THREE.BufferAttribute(new Float32Array(n * 2).fill(42), 2));
+  const mesh = new THREE.Mesh(geometry);
+  mesh.userData.arkiveStableVertexIdUvSet = 2;
+  const state = { ...sceneViewer.state, lods: new Map([[0, [mesh]]]), light: 'creator', creatorLighting: true };
+  const capture = previous => captureScene({ ...sceneViewer, state }, sample, previous);
+  function firstVertex(frame) {
+    let vertex;
+    const skip = () => {};
+    writeScene(frame, skip, skip, values => {
+      if (values.length === n * 30) vertex = [values[9], values[12], values[14], values[15]];
+    }, skip, skip);
+    return vertex;
+  }
+  const player = capture();
+  assert.deepEqual(firstVertex(player), [-1, 11, 0, 0]);
+  assert.equal(player.lighting.creator, true);
+  assert.equal(capture(player.scene).upload, false);
+  state.legacyMaterials = true;
+  const legacy = capture(player.scene);
+  assert.deepEqual(firstVertex(legacy), [1, 11, 42, 42]);
+  state.legacyMaterials = false;
+  state.light = 'studio';
+  const restored = capture(legacy.scene);
+  assert.deepEqual(firstVertex(restored), [-1, 11, 0, 0]);
+  assert.equal(restored.lighting.creator, false);
+  state.shading = 'recipe';
+  assert.deepEqual(firstVertex(capture(restored.scene)), [1, 11, 42, 42]);
+  geometry.userData.arkiveNative = false;
+  state.shading = 'game';
+  assert.deepEqual(firstVertex(capture()), [1, 11, 42, 42]);
+  assert.equal(geometry.attributes.tangent.getW(0), 1);
+  assert.equal(geometry.attributes.uv2.getX(0), 42);
+  geometry.dispose();
+}
 {
   const geometry = new THREE.BoxGeometry();
   const positions = geometry.attributes.position;
@@ -780,6 +1127,28 @@ const offsets = assets.textures.distortion.shader;
 }
 offsets.factories.fparticlevertexfactory = 'base';
 offsets.shaders.base = shader;
+// Untagged heat shimmer (Infernas KZSD breath). The colour and offset
+// passes bind the same texture, but only the second one actually reads it.
+for (const [colour, zeroOffset, blendMode, shift] of [
+  ['ark_o0.xyz = ark_in5.www;', false, 'BLEND_Additive', true],
+  ['ark_o0 = texture(ark_gt1, uv);', false, 'BLEND_Additive', false],
+  ['ark_o0.xyz = ark_in5.www;', true, 'BLEND_Additive', false],
+  ['ark_o0.xyz = ark_in5.www;', false, 'BLEND_Translucent', false],
+]) {
+  assets.textures.heat = { shader: { ...offsets, blendMode, shaders: {
+    base: { ...shader, function: colour }, shift: { ...offsets.shaders.shift, zeroOffset, function: 'ark_o0 = texture(ark_gt1, uv);' },
+  } } };
+  const effect = new ParticleEffect({ root, parent, assets, model: { emitters: [
+    { ...emitter('heat', 1), material: 'heat' },
+  ] } });
+  effect.update(.1);
+  effect.write();
+  const frame = captureFrame(sceneViewer, { effects: [{ effect }], time: .1 }, true, initial);
+  assert.equal(frame.groups.length, 1);
+  assert.equal(frame.groups[0].distortion, shift);
+  effect.dispose();
+}
+delete assets.textures.heat;
 offsets.shaders.shift.zeroOffset = true;
 const restored = new ParticleEffect({ root, parent, assets, model: { emitters: [
   { ...emitter('distortion', 1), material: 'distortion' },
@@ -1511,6 +1880,26 @@ assert.equal(frost.player.fired.size, 138);
 assert.equal(frost.player.stages[1].notifies.length, 138);
 assert.ok(frost.player.effects.every(item => Number.isFinite(item.anchor.position.x)));
 wave(0);
+// A replacement can also be an original effect on the same path. Toggle by the
+// authored path so the live original survives, including a seek while paused.
+storm.handle({ type: 'skill', name: 'Missing take', animations: { list: [] },
+  systems: { 'FX.Group.Old': { system: 'new', emitters: [snow] }, 'FX.Group.New': { system: 'new', emitters: [snow] } },
+  substitutions: { 'FX.Group.Old': { asset: 'FX.Group.New', skill: 83 } },
+  stages: [{ timed: true, duration: 4, notifies: [
+    { start: .1, duration: 2, system: 'fx.group.old' }, { start: .2, duration: 2, system: 'FX.Group.New' }
+  ] }] });
+assert.deepEqual(wave(1), [1, 1]);
+frost.external.solo = { system: 'FX.Group.Old', index: 0 };
+frost.external.setSubstitutions(false);
+assert.equal(frost.external.solo, null);
+assert.deepEqual(wave(1), [1]);
+assert.equal(frost.player.effects[0].effect.systemKey, 'FX.Group.New');
+assert.deepEqual(wave(.15), []);
+frost.external.setSubstitutions(true);
+assert.deepEqual(wave(.15), [1]);
+assert.equal(frost.player.effects[0].effect.systemKey, 'FX.Group.Old');
+assert.deepEqual(wave(1), [1, 1]);
+wave(0);
 const longLight = emitter('light', 1);
 Object.assign(longLight.modules[0].values, { emitterduration: 10, emitterloops: 1 });
 storm.handle({ type: 'skill', name: 'Sustained', animations: { list: [] },
@@ -1629,6 +2018,49 @@ wave(0);
   assert.deepEqual(visible(.7), []);
   assert.equal(wing.visible, false);
 }
+{
+  const boss = new THREE.Group(), hips = new THREE.Bone(), prop = new THREE.Group();
+  hips.name = 'hips';
+  prop.userData.partName = 'lantern';
+  boss.add(hips, prop);
+  let weaponTime;
+  function pose(clip, time) {
+    if (clip.weapon) weaponTime = time;
+    else hips.position.x = 2 * time;
+  }
+  const test = createSkillPreview({ world: root, model: () => boss, scene: () => ({}),
+    $: previewControl, requestRender() {},
+    animation: {
+      begin() {}, end() {}, pose, posePart: pose,
+      async load() { return { frames: 3, rate: 2, bones: [[hips]] }; },
+      async loadPart() { return { frames: 3, rate: 2, weapon: true }; },
+    } });
+  const animations = { list: [{ name: 'walk' }] };
+  test.handle({ type: 'skill', name: 'looping pursuit', systems: {}, animations,
+    weapons: [{ part: 'lantern', socket: 'hips', animations }],
+    stages: [
+      { anim: 'walk', duration: 1.25, rate: 2, loop: true, notifies: [],
+        ground: [{ kind: 'hit', start: 1.125, duration: .1, shape: 'circle', range: 100, x: 0, y: 0, angle: 0 }] },
+      { anim: 'walk', duration: 1.5, rate: 1, notifies: [] },
+      { anim: 'walk', duration: .25, rate: .5, notifies: [] },
+    ] });
+  const { player, external } = window.arkiveSkills;
+  await player.loading;
+  external.setGround(player.stages[0].ground.map(item => ({ ...item, time: item.start })), () => null);
+  assert.ok(Math.abs(player.ground.items[0].at.x - 450) < .0001);
+  function position(time, expected, phase) {
+    external.setTime(time);
+    tick(time * 1000);
+    assert.ok(Math.abs(hips.getWorldPosition(new THREE.Vector3()).x - expected) < 1e-5, 'ground travel at ' + time);
+    assert.ok(Math.abs(weaponTime - phase) < 1e-5, 'held part at ' + time);
+  }
+  position(.5, 2, 0);
+  position(1.125, 4.5, .25);
+  position(1.25, 5, 0);
+  position(2.5, 7, 1);
+  position(3.5, 7.25, .125);
+  position(.625, 2.5, .25);
+}
 let resolveClip;
 const delayed = createSkillPreview({ world: root, model: () => parent, $: previewControl, requestRender() {},
   animation: { begin() {}, end() {}, load: () => new Promise(resolve => { resolveClip = resolve; }) } });
@@ -1646,6 +2078,22 @@ assert.equal(delayedPlayer.clips.has('first'), false);
 window.arkiveSkills = { player, external };
 
 const { createNativePlayback, createEffectPreview } = await import(new URL('native-playback.js', viewer));
+{
+  const { stepTime, adjacentFrame } = await import(new URL('playback-tools.js', viewer));
+  const player = {
+    stages: [{ begins: 0, anim: 'windup', rate: .5 }, { begins: 1.05, anim: 'hit', rate: 2 }],
+    clips: new Map([['windup', { rate: 20 }], ['hit', { rate: 25 }]]),
+  };
+  assert.equal(adjacentFrame(3.1, -1), 3);
+  assert.equal(adjacentFrame(3 - 1e-12, 1), 4);
+  assert.equal(stepTime(0, -1, 2, player), 0);
+  assert.equal(stepTime(0, 1, 2), 1 / 60);
+  assert.equal(stepTime(1, 1, 2, player), 1.05);
+  assert.equal(stepTime(1.05, -1, 2, player), 1);
+  assert.equal(stepTime(1.05, 1, 2, player), 1.07);
+  assert.equal(stepTime(1.07, -1, 2, player), 1.05);
+  assert.equal(stepTime(1.99, 1, 2, player), 2);
+}
 const messages = [], released = [];
 let receive, toggle, shown = 0;
 window.addEventListener = () => {};
@@ -1794,14 +2242,28 @@ playback.stop();
   assert.equal(shown, before + 3);
   assert.equal(released.at(-1), shared);
   assert.match(button.title, /Unexpected frame order/);
+  assert.match(playback.diagnostics, /WebGL · Unexpected frame order/);
   assert.equal(playback.enabled, false);
   playback.switchAttack();
+  assert.doesNotMatch(playback.diagnostics, /Unexpected frame order/);
   assert.equal(playback.enabled, true);
   playback.start();
   assert.equal(messages.at(-1).type, 'nativeStart');
   toggle();
   playback.switchAttack();
   assert.equal(playback.enabled, false);
+  playback.stop();
+}
+{
+  playback.enable();
+  const session = messages.at(-1).session;
+  receive({ additionalData: { type: 'nativeLive', session }, getBuffer: () => exchange });
+  render();
+  playback.show({ session, sceneError: 'Unsupported scene' });
+  render();
+  playback.show({ session, composed: true, text: 'Hardware · 2 emitter draws' });
+  assert.match(playback.diagnostics, /Hybrid · WebGL scene \+ D3D11 effects · Hardware/);
+  assert.match(playback.diagnostics, /Direct3D issue: Unsupported scene/);
   playback.stop();
 }
 {

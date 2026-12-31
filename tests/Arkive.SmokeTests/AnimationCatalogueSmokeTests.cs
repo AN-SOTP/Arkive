@@ -16,6 +16,7 @@ internal static class AnimationCatalogueSmokeTests
         new("motion catalogue resolves callers, variants and stance alternatives conservatively", Resolve),
         new("motion catalogue checks tracks, time and event constraints before comparison", Constraints),
         new("full motion follows variant-local links, rates, repeated sections and cycles", Paths),
+        new("looping clips carry root travel into the next section without stretching held poses", LoopTravel),
         new("GLB and FBX motion sample and map humanoid rigs and reject malformed data", FbxMotionChecks.Verify),
         new("GLB and FBX motion on local class rigs", () => FbxMotionChecks.Installed().GetAwaiter().GetResult(),
             () => Environment.GetEnvironmentVariable("ARKIVE_FBX_CLASSES") is null
@@ -151,6 +152,33 @@ internal static class AnimationCatalogueSmokeTests
         var effects = playback.Stages.Select(s => s.Notifies.Where(n => n.IsParticle).ToList()).ToList();
         Require(effects[0].Count == 1 && effects[0][0].Start == 0 && effects[1].Select(n => n.Start).SequenceEqual([0f, .25f]) &&
             effects[1][1] == (fx with { Start = .25f, Duration = .3f }), "Dropped, repeated or mistimed a section effect.");
+    }
+
+    private static void LoopTravel()
+    {
+        var clip = Sample();
+        var folder = SmokeTestEnvironment.fixtureDirectory;
+        var cache = new ModelViewerAnimationSet("sample", folder, ["root"], [new("First", "", 3, 2, "walk.bin")]);
+        using (var writer = new BinaryWriter(File.Create(Path.Combine(folder, "walk.bin"))))
+        {
+            writer.Write(3); writer.Write(1); writer.Write((byte)2);
+            writer.Write(0); writer.Write((short)0); writer.Write(short.MaxValue);
+            for (int x = 0; x <= 2; x++) { writer.Write((float)x); writer.Write(0f); writer.Write(0f); }
+        }
+        var path = new MotionPath(1, [new(1, clip, 1.25, 2) { Loop = true }, new(2, clip, 1.5, 1)]);
+        using var preview = new ActionPreview(path, new Dictionary<MotionSet, ModelViewerAnimationSet>
+            { [clip.Set] = cache }, "", default);
+        var anim = preview.Offer.Set.Animations.Single();
+        using var reader = new BinaryReader(File.OpenRead(Path.Combine(folder, anim.File)));
+        Require(reader.ReadInt32() == 166 && reader.ReadInt32() == 1 && reader.ReadByte() == 2, "Bad looped output.");
+        reader.ReadInt64();
+        for (int i = 0; i < anim.Frames; i++)
+        {
+            double t = i / anim.Rate;
+            double x = t < 1.25 ? t * 4 : 5 + Math.Min(2, (t - 1.25) * 2);
+            Require(Math.Abs(reader.ReadSingle() - x) < .00001 && reader.ReadInt64() == 0,
+                $"Lost ground motion at {t} seconds.");
+        }
     }
 
     private static void Constraints()

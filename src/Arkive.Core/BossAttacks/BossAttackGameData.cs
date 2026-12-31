@@ -1,4 +1,5 @@
 using Arkive.Core.Databases;
+using Arkive.Core.Discovery;
 using Arkive.Core.GameData;
 using Arkive.Core.Skills;
 using System.Text.Json;
@@ -11,7 +12,7 @@ namespace Arkive.Core.BossAttacks;
 /// into a cache folder named after data2.lpk's size and date, as they are large), the action files from data3.lpk and
 /// the projectile files from data1.lpk. One instance serves one game folder; calls are serialised.
 /// </summary>
-public sealed class BossAttackGameData : IDisposable
+public sealed partial class BossAttackGameData : IDisposable
 {
     private const string Tables = "EFGame_Extra/ClientData/TableData/";
     private const string ProjectileFolder = "/XMLData/Projectile/";
@@ -115,7 +116,9 @@ public sealed class BossAttackGameData : IDisposable
     {
         lock (_gate)
         {
-            var saved = Path.Combine(_folder, $"bosses2-{string.Concat(language.Where(char.IsAsciiLetterOrDigit))}.json");
+            var level = ZoneMapSidecar.FindArchive(Packages) is { } source ? new FileInfo(source) : null;
+            var saved = Path.Combine(_folder, $"bosses4-{level?.Length:x}-{level?.LastWriteTimeUtc.Ticks:x}-" +
+                $"{string.Concat(language.Where(char.IsAsciiLetterOrDigit))}.json");
             try
             {
                 if (File.Exists(saved) && JsonSerializer.Deserialize<BossEntry[]>(File.ReadAllText(saved)) is { Length: > 0 } known) return known;
@@ -168,18 +171,42 @@ public sealed class BossAttackGameData : IDisposable
                 if (wanted.Contains(reader.GetString(0)) && reader.GetString(1).Trim() is { Length: > 0 } message)
                     names[reader.GetString(0)] = message;
         }
-        return npcs.GroupBy(npc => npc.Group, StringComparer.OrdinalIgnoreCase).Select(group =>
+        Dictionary<long, int> ranks;
+        try
         {
-            // Named after the NPCs that use the file: the highest grade first, a real name before the developers' test
-            // names (Petus_Test), then the name most of them go by. The other names stay searchable.
-            var named = group.Where(npc => names.ContainsKey(npc.Key)).ToArray();
-            var ranked = named.GroupBy(npc => names[npc.Key]).OrderByDescending(item => item.Max(npc => npc.Grade))
-                .ThenBy(item => IsTestName(item.Key) ? 1 : 0).ThenByDescending(item => item.Count()).ToArray();
-            var name = ranked.FirstOrDefault()?.Key ?? group.Key;
-            var top = ranked.FirstOrDefault()?.OrderByDescending(npc => npc.Grade).First() ?? group.OrderByDescending(npc => npc.Grade).First();
-            return new BossEntry(name, _actions[group.Key].Path.Split('/')[^1][..^4], top.Model, top.Grade,
-                group.Select(npc => npc.Id).Order().ToArray()) { OtherNames = ranked.Skip(1).Select(item => item.Key).ToArray() };
-        }).OrderBy(boss => boss.Name, StringComparer.CurrentCultureIgnoreCase).ThenBy(boss => boss.ActionFile, StringComparer.OrdinalIgnoreCase).ToArray();
+            // Multiple Guardian fields share a single action file and can have different names.
+            // Use raid placements only when choosing the catalogue model.
+            ranks = Placements(cancellationToken).Where(p => p.ZoneId is >= 37001 and < 37600).GroupBy(p => (long)p.NpcId)
+                .ToDictionary(g => g.Key, g => Math.Min(0, g.Min(p => BossArenas.EncounterRank(p))));
+        }
+        catch (Exception ex) when (ex is IOException or InvalidDataException or UnauthorizedAccessException)
+        {
+            ranks = [];
+        }
+        return npcs.GroupBy(npc => npc.Group, StringComparer.OrdinalIgnoreCase)
+            .Select(group => ChooseBoss(_actions[group.Key].Path.Split('/')[^1][..^4], group.Select(n =>
+                new BossCandidate(n.Id, names.GetValueOrDefault(n.Key), n.Model, n.Grade, ranks.GetValueOrDefault(n.Id))).ToArray()))
+            .OrderBy(boss => boss.Name, StringComparer.CurrentCultureIgnoreCase)
+            .ThenBy(boss => boss.ActionFile, StringComparer.OrdinalIgnoreCase).ToArray();
+    }
+
+    internal readonly record struct BossCandidate(long Id, string? Name, string Model, int Grade, int Rank);
+
+    internal static BossEntry ChooseBoss(string actionFile, IReadOnlyList<BossCandidate> group)
+    {
+        // Multiple summons or detached parts can outnumber the NPC that uses
+        // the attack. Prefer its placed look among equally ranked, named NPCs.
+        // Preserve the table's ordering when there is no evidence for a change.
+        var named = group.Where(n => n.Name != null).GroupBy(n => n.Name!).ToArray();
+        var ranked = named.Select(g => (Top: g.OrderByDescending(n => n.Grade)
+                .ThenBy(n => n.Model.Length == 0 ? 0 : n.Rank).First(), Count: g.Count()))
+            .OrderByDescending(g => g.Top.Grade).ThenBy(g => IsTestName(g.Top.Name!))
+            .ThenBy(g => g.Top.Model.Length == 0 ? 0 : g.Top.Rank).ThenByDescending(g => g.Count).ToArray();
+        var top = ranked.Length > 0 ? ranked[0].Top : group.OrderByDescending(n => n.Grade).First();
+        return new BossEntry(top.Name ?? actionFile, actionFile, top.Model, top.Grade, group.Select(n => n.Id).Order().ToArray())
+        {
+            OtherNames = ranked.Skip(1).Select(n => n.Top.Name!).ToArray()
+        };
     }
 
     private static bool IsTestName(string name) =>
@@ -243,8 +270,7 @@ public sealed class BossAttackGameData : IDisposable
                 foreach (var home in homes)
                 {
                     if (!_spots[home.ZoneId].TryGetValue(spawn.Hit.SpawnPoint, out var spot)) return spawn;
-                    var offset = new BossSpot(spot.X - home.Origin.X * 100, spot.Y - home.Origin.Z * 100,
-                        spot.Z - home.Origin.Y * 100, spot.Facing);
+                    var offset = spot.RelativeTo(home);
                     if (Math.Abs(offset.Z) > 100 || Math.Abs(offset.X) > 10000 || Math.Abs(offset.Y) > 10000 ||
                         relative != null && relative != offset) return spawn;
                     relative = offset;

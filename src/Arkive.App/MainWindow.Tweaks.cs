@@ -87,7 +87,7 @@ public partial class MainWindow
         FasterLaunchState.Background = (System.Windows.Media.Brush)FindResource(launch ? "SuccessSurfaceBrush" : "SurfaceAltBrush");
         FasterLaunchStateText.Foreground = (System.Windows.Media.Brush)FindResource(launch ? "SuccessTextBrush" : "TextSecondaryBrush");
         TweaksFasterLaunchButton.Content = launch ? "Remove Faster Launch" : "Install Faster Launch";
-        UpdateTweakActions();
+        UpdateTweakActions(installed);
     }
 
     private TweakAudioLimits AudioLimits => new(_arkiveModLibrary, _projectRoot, new LostArkProcessGuard());
@@ -97,20 +97,27 @@ public partial class MainWindow
         try
         {
             var state = AudioLimits.Inspect(_arkiveModLibraryManifest);
-            AudioLimitsInstall.Visibility = state.Installed ? Visibility.Collapsed : Visibility.Visible;
-            AudioLimitsRemove.Visibility = state.HasChanges ? Visibility.Visible : Visibility.Collapsed;
-            AudioLimitsInstall.Content = state.HasChanges ? "Repair Audio Limits" : "Install Audio Limits";
-            AudioLimitsStatus.Text = state.Installed ? "Installed · Sliders and mixer at 140%"
-                : state.HasChanges ? "Partial installation · Repair or remove both changes here."
-                : "Not installed";
+            ShowAudioLimits(state);
             return state.Installed ? true : state.HasChanges || !state.Supported ? null : false;
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException)
         {
             AudioLimitsStatus.Text = ex.Message;
-            AudioLimitsInstall.Visibility = AudioLimitsRemove.Visibility = Visibility.Collapsed;
+            AudioLimitsActionGap.Visibility = AudioLimitsInstall.Visibility = AudioLimitsRemove.Visibility = Visibility.Collapsed;
             return null;
         }
+    }
+
+    internal void ShowAudioLimits(AudioLimitsState state)
+    {
+        AudioLimitsInstall.Visibility = state.Installed ? Visibility.Collapsed : Visibility.Visible;
+        AudioLimitsRemove.Visibility = state.HasChanges ? Visibility.Visible : Visibility.Collapsed;
+        AudioLimitsActionGap.Visibility = state.HasChanges && !state.Installed ? Visibility.Visible : Visibility.Collapsed;
+        AudioLimitsInstall.Content = state.HasChanges ? "Repair Audio Limits" : "Install Audio Limits";
+        AudioLimitsStatus.Text = state.Installed ? "Installed · Sliders and mixer at 140%"
+            : state.Mixer ? "Mixer at 140% · Repair to restore the slider limits, or remove the mixer change."
+            : state.Sliders ? "Sliders at 140% · Repair to restore the mixer, or remove the slider changes."
+            : "Not installed";
     }
 
     private async void AudioLimits_Click(object sender, RoutedEventArgs e)
@@ -119,7 +126,7 @@ public partial class MainWindow
         var install = sender == AudioLimitsInstall;
         var title = install ? "Set playback limits to 140%" : "Restore playback limits to 100%";
         if (ArkiveDialog.Show(this,
-                "This changes the settings archive and audio mixer together. Close Lost Ark first. " +
+                "Arkive will check the slider limits and audio mixer and change only what’s needed. Close Lost Ark first. " +
                 "Other pending mod changes will not be applied. Continue?", title,
                 MessageBoxButton.YesNo, MessageBoxImage.Question, MessageBoxResult.No) != MessageBoxResult.Yes) return;
         _tweaksBusy = _modLibraryBusy = true;
@@ -127,7 +134,11 @@ public partial class MainWindow
         string status;
         try
         {
-            await EnsureGamePackagesDirectoryAsync();
+            if (_arkiveModLibraryManifest?.GamePackagesDirectory is null)
+            {
+                await EnsureGamePackagesDirectoryAsync();
+                _arkiveModLibraryManifest = await _arkiveModLibrary.LoadAsync();
+            }
             var limits = AudioLimits;
             using (ShowBusy(title, "Verifying the game files, slider limits and mixer…"))
                 await Task.Run(() => limits.ApplyAsync(install));
@@ -197,13 +208,13 @@ public partial class MainWindow
         RefreshTweaks(status);
     }
 
-    private void UpdateTweakActions()
+    private void UpdateTweakActions(bool? installed = null)
     {
         TweaksInstallAllButton.IsEnabled = !_tweaksBusy && ModLibraryIdle;
         TweaksFasterLaunchButton.IsEnabled = !_tweaksBusy && ModLibraryIdle;
         AudioLimitsInstall.IsEnabled = AudioLimitsRemove.IsEnabled = !_tweaksBusy && ModLibraryIdle;
         TweaksRemoveAllButton.IsEnabled = !_tweaksBusy && ModLibraryIdle &&
-                                           (Tweaks.LoadState().ModId is not null || _arkiveModLibraryManifest?.Mods.Any(TweakModService.IsTweakMod) == true);
+                                           ((installed ?? (Tweaks.LoadState().ModId is not null)) || _arkiveModLibraryManifest?.Mods.Any(TweakModService.IsTweakMod) == true);
     }
 
     private async void TweaksInstallAllButton_Click(object sender, RoutedEventArgs e) => await BuildTweaksAsync(Tweaks.EveryTweak());

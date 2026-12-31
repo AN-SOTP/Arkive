@@ -8,6 +8,7 @@ internal static class OutfitLookSmokeTests
     public static IReadOnlyList<SmokeTestCase> Cases { get; } =
     [
         new("reads an item look and changes, adds and checks its material slots", TestLookPatch),
+        new("links a Swimwear item look only to its matching Naturewear motion group", TestMotionLink),
         new("writes item looks into data4.lpk and puts the game's file back byte for byte", TestLookArchive),
         new("resolves item looks between mods, notices a game update and rebases the mod", TestLookMods),
         new("post-patch repair restores only the missing outfit archive and rejects a stale review", TestLookRepair),
@@ -70,6 +71,27 @@ internal static class OutfitLookSmokeTests
     private static byte[] DonorUpper() => Look("PC_D_Upper_SK",
         [Mat("PC_D_Upper_MI"), Mat("PC_D_Upper1_MI"), Mat("PC_C_Base_Upper_MI")],
         [Mat("PC_D_Upper_MI_DYE"), "", Mat("PC_C_Base_Upper_MI")]);
+
+    private static void TestMotionLink()
+    {
+        foreach (var part in new[] { "Upper", "Lower" })
+        {
+            var target = $"PC_WR_F_AV_142A_{part}";
+            var entry = $"{OutfitLooks.Folder}EFDLItem_{target}.{target}.loa";
+            var material = Mat(target + "_MI");
+            var bytes = Look(target + "_SK", [material], [material]);
+            var controller = $"EFData_SkelControlGroup'PC_WR_F_AV_237B.Mesh.PC_WR_F_AV_237B_{part}_SkelControl'";
+            var edit = new OutfitLookEdit(entry, OutfitLooks.ControllerSlot, controller, "", "", "");
+            var output = OutfitLooks.Patch(entry, bytes, [edit]);
+            var read = OutfitLooks.Read(entry, output);
+            Assert(read?.Controller == controller && read.Materials.Single() == material && read.DyeMaterials.Single() == material &&
+                output.Length == bytes.Length + controller.Length + 1 && !edit.Added, "motion link preserved both material lists");
+            Refused(() => OutfitLooks.Patch(entry, output, [edit]), "overwriting an existing controller");
+            Refused(() => OutfitLooks.Patch(entry, bytes, [edit with { Material = controller.Replace("237B", "237A") }]),
+                "unverified donor");
+            Refused(() => OutfitLooks.Patch(entry, TargetUpper(), [edit]), "unrelated mesh");
+        }
+    }
 
     private static void TestLookPatch()
     {

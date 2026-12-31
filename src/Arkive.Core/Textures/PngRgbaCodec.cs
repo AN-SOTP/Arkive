@@ -31,11 +31,13 @@ public static class PngRgbaCodec
     private static readonly byte[] Signature = [137, 80, 78, 71, 13, 10, 26, 10];
 
     /// <param name="overwrite">Replaces a file already at <paramref name="path"/>; by default one there is an error.</param>
+    /// <param name="fast">Use light compression for disposable preview images.</param>
     public static async Task WriteAsync(
         string path,
         RgbaImage image,
         CancellationToken cancellationToken = default,
-        bool overwrite = false)
+        bool overwrite = false,
+        bool fast = false)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(path);
         ArgumentNullException.ThrowIfNull(image);
@@ -61,7 +63,7 @@ public static class PngRgbaCodec
         {
             await using (var zlib = new ZLibStream(
                              compressedStream,
-                             CompressionLevel.SmallestSize,
+                             fast ? CompressionLevel.Fastest : CompressionLevel.SmallestSize,
                              leaveOpen: true))
             {
                 await zlib.WriteAsync(filtered, cancellationToken).ConfigureAwait(false);

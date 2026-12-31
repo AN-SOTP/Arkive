@@ -9,8 +9,18 @@ public sealed record RaidPosition(int Gate, int Section, int Cue, string? Area =
     public bool Denouement => Album == RaidMusic.Denouement;
     public bool Legacy => RaidMusic.IsLegacy(Album);
     public bool LegacyBrelshaza => Album == RaidMusic.BrelshazaLegacy;
-    public string OrderLabel => Legacy ? $"Original G{Gate} · {Cue:00} · " : Denouement && Gate == 2
-        ? $"Gate 2-{Section - 3} · " + (Cue > 0 ? $"{Cue:00} · " : "")
+    // Gate 2-3 starts with The Final Hour on death_05, before the move to
+    // death_06. Keep Section and Cue tied to the map for ordering and titles.
+    internal int? Subgate => Denouement && Gate == 2 ? (Section, Cue) switch
+    {
+        (4, _) => 1,
+        (5, 6 or 7) or (6, _) => 3,
+        (5, _) => 2,
+        _ => null
+    } : null;
+
+    public string OrderLabel => Legacy ? $"Original G{Gate} · {Cue:00} · " : Subgate is { } subgate
+        ? $"Gate {Gate}-{subgate} · " + (Cue > 0 ? $"{Cue:00} · " : "")
         : (Gate > 0 ? $"Gate {Gate} · " : "") +
           (Cue > 0 ? (Section > 0 ? $"{Section:00}.{Cue:00} · " : $"{Cue:00} · ") : "");
 }
@@ -78,7 +88,12 @@ public static class RaidMusic
         // Split at the named approaches, keeping the old 2nd/5th gate events out of current queues.
         switch (key[..separator].ToLowerInvariant())
         {
-            case "pandemcl" when map == 2 && cue >= 7: gate = 3; break;
+            case "pandemcl" when map == 2 && cue >= 7:
+                // The giant form is part of Gate 3, not another checkpoint.
+                if (key == MusicActivities.KartheonSkip || key.Contains("giantilliakan3rdphase", StringComparison.OrdinalIgnoreCase))
+                    return new(3, section, cue, "Lord of Kartheon Akkan");
+                gate = 3;
+                break;
             case "astalgiap":
                 if (map == 1 && cue >= 16) return new(2, map, cue, "Prokel", BrelshazaLegacy);
                 if (map == 4 && cue is > 0 and < 6) return new(5, map, cue, "Brelshaza, Monarch of Nightmares", BrelshazaLegacy);
@@ -132,9 +147,9 @@ public static class RaidMusic
             (5, 1) => "Land of Death and Order",
             (5, 3) => "Death Incarnate Kazeros",
             (5, 4) => "Death Incarnate Kazeros · Battle",
-            (5, 5) => "Kazeros · Light · Mechanic",
-            (5, 6) => "Brilliance of Twisted Order",
-            (5, 7) => "Death Incarnate Kazeros · Final battle",
+            (5, 5) => "Kazeros · Time Reversal · Mechanic",
+            (5, 6) => "The Final Hour",
+            (5, 7) => "Protector of Order Kazeros",
             (6, 1) => "Diaspero Collapses · Falling Castle",
             (6, 2) => "Collapsed Diaspero · Aftermath",
             _ when name.EndsWith("_ready") => p.Area + " · Ready",

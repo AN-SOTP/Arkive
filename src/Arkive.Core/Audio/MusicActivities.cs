@@ -156,6 +156,10 @@ internal static class MusicActivities
         return e.Raid.Cue;
     }
 
+    private const string AkkanMap = "pandemcl_ed_02_";
+    private const string RedMoon = AkkanMap + "m11_scene_illiakan2ndphasedeath";
+    internal const string KartheonSkip = RedMoon + "_skipend";
+
     internal const string SwordIntro = "bgm_valhatrond_ed_03_m06_battle_sword";
     internal const string SwordScene = "bgm_valhatrond_ed_03_m07_scene_kamenwithsword";
     internal const string SwordBattle = SwordScene + "_battlemusicstart";
@@ -281,7 +285,6 @@ internal static class MusicActivities
         ["pandemcl_ed_01_m01_scene_entry"] = "Enter Corrupt Lord's Pandemonium",
         ["pandemcl_ed_01_m04_scene_meetmaurg"] = "Reunion with Griefbringer",
         ["pandemcl_ed_02_m04_scene_meetilliakan1stphase"] = "Empowered Akkan",
-        ["pandemcl_ed_02_m14_scene_giantilliakan3rdphasedeath"] = "Akkan and the Disappearing Red Moon",
         ["valhatrond_ed_01_m01_scene_entry"] = "Dark Baratron",
         ["valhatrond_ed_01_m05_scene_meetkhilinesa"] = "Encounter with Killineza",
         ["valhatrond_ed_01_m14_scene_khilinesadeath"] = "Killineza's Fall",
@@ -338,7 +341,7 @@ internal static class MusicActivities
         ["scene_moodchange"] = "Change of mood", ["scene_3rdphaseentry"] = "Phase 3 entrance",
         ["scene_weaknessfail1phase"] = "Phase 1 · Failed stagger", ["scene_weaknessfail2phase"] = "Phase 2 · Failed stagger",
         ["scene_giantcrawlingup"] = "The giant rises", ["scene_giantstroke"] = "Giant strike",
-        ["scene_giantilliakan3rdphasedeath"] = "Final defeat", ["scene_entersectionb"] = "Entry to section B",
+        ["scene_entersectionb"] = "Entry to section B",
         ["scene_openthedoor"] = "Opening the door", ["scene_beforedestroy_whitemood"] = "Before destruction",
         ["scene_finishprologue"] = "Prologue ending", ["scene_5thgatestart"] = "Opening",
         ["scene_primevalnightmare_finish"] = "The Seed of a Nightmare Is Sown",
@@ -369,14 +372,44 @@ internal static class MusicActivities
         ["devilcreepwall"] = "Demons on the wall", ["clearzone"] = "Aftermath"
     };
 
-    public static string Label(string name, string album, string stage)
+    public static string Label(string name, string album, string stage, MusicReference[]? links = null)
     {
-        // Keep "The Sword of Thaemine" on the scene reference. The scene
-        // posts two different recordings, each with its own listening title.
+        // Listening titles can differ from the replay. Keep the original scene
+        // reference on the entry for search and the "Where this plays" panel.
         if (name == SwordIntro) return "Thaemine the Lightqueller · Intro";
         if (name == SwordScene) return "Thaemine the Lightqueller · Approach";
         if (name is SwordBattle or SwordScene + "_skip") return LightquellerBattle;
         var clean = name.StartsWith("bgm_") ? name[4..] : name;
+        // Akkan's phase numbers distinguish named forms and stay in the cue
+        // column. The Red Moon skip starts the same playlist as M13 (298949921).
+        if (clean == RedMoon) return "Akkan and the Red Moon";
+        if (clean.StartsWith(AkkanMap) && RaidMusic.Position(name).Area is { } boss)
+        {
+            if (clean is AkkanMap + "m05_battle_illiakan1stphase" or
+                AkkanMap + "m10_battle_illiakan2ndphase" or AkkanMap + "m10_battle_illiakan2ndphase_fromsolo" or
+                AkkanMap + "m13_battle_giantilliakan3rdphase" or KartheonSkip) return boss;
+            if (clean == AkkanMap + "m14_scene_giantilliakan3rdphasedeath") return boss + " · Defeat";
+        }
+
+        var title = RaidMusic.Title(name) ?? EventLabel(name, clean, album, stage);
+        // Replay 3755112 names the scene, not the listening track or its skip variant.
+        if (clean is "death_05_m06_scene_tohl" or "death_05_m06_scene_tohl_skip") return title;
+        if (links is not { Length: > 0 } || !name.Contains("_scene_") ||
+            links.Select(r => r.Scene).OfType<string>().Distinct().ToArray() is not [var replay] ||
+            title.Contains(replay, StringComparison.OrdinalIgnoreCase)) return title;
+        return replay + (name switch
+        {
+            "bgm_death_03_m07_scene_to3rdphase_3rdphaseintro" => " · Phase 3 with intro",
+            _ when name.EndsWith("_musicstart") => " · Music start",
+            _ when name.EndsWith("_end") => " · Ending",
+            _ when name.EndsWith("_normal") => " · Normal ending",
+            _ when name.EndsWith("_battlemusicstart") => " · Battle start",
+            _ => ""
+        });
+    }
+
+    private static string EventLabel(string name, string clean, string album, string stage)
+    {
         var core = Regex.Replace(clean, "_(skipend|endskip|skip|stopskip)$", "");
         if (Scenes.TryGetValue(core, out var scene)) return scene;
         var pos = RaidMusic.Position(name);

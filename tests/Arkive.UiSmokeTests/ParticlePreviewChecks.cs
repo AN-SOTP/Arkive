@@ -19,6 +19,65 @@ using Vortice.DXGI;
 
 internal static class ParticlePreviewChecks
 {
+    private static void CheckBossParticleFallbacks()
+    {
+        const string roar = "FX_MN_BOSS_02.RPAT.Par_V_RPAT_Voice_02";
+        Program.Check(BossParticleFallbacks.Lookup("mn_rpat_00", 538600, roar.ToLowerInvariant()) is
+                { Asset: "FX_MN_BOSS_02.RPAT.Par_M_RPAT_Voice_01", Skill: 538919 } &&
+            BossParticleFallbacks.Lookup("MN_RPAT_00", 538600, roar.Replace(".RPAT.", ".")) == null &&
+            BossParticleFallbacks.Lookup("MN_RPAT_00", 538600, roar.Replace(".RPAT.", ".RRAT.")) == null &&
+            BossParticleFallbacks.Lookup("MN_RPAT_00", 538601, roar) == null &&
+            BossParticleFallbacks.Lookup("MN_RPAT_01", 538600, roar) == null,
+            "A substitute crossed an action, skill or package group.");
+
+        var floor = BossParticleFallbacks.Lookup("MN_TSLC_03", 4242568, "FX_MN_TSLC_03_Z.Par_Z_TSLC_Sk15_01")
+            ?? throw new InvalidOperationException("Akkan's breath has no ground fallback.");
+        foreach (var y in new[] { -400, 400 })
+        {
+            var lane = new BossHitArea(BossAreaShape.Rectangle, 1800, 0, 800, 0, y, 0, 0);
+            var hit = new BossAttackEvent("hit", 0, 0) { Hit = new BossHit(1, 1, BossHitKind.Damage, 1, 0, lane, 0) };
+            var stage = new BossAttackStage(0, "lane", 1, null, [hit]);
+            float[] authored = [600, y + 400, 15];
+            Program.Check(floor.PlaybackOffset(authored, stage) is [900, var centre, 15] && centre == y &&
+                authored[1] == y + 400 && floor.PlaybackOffset(authored, null) == authored &&
+                floor.PlaybackOffset([0, y, 0], stage) is [0, var unchanged, 0] && unchanged == y,
+                "A breath substitute missed its lane or moved an unconfirmed cue.");
+        }
+
+        var look = new ClassLook("MN_Test", null, new Dictionary<string, LookMesh>(), []);
+        var mesh = new LookMesh("MN_Test", "WP_Test_SK");
+        SkillActionNotify Hand(string socket) => new("PlaySkeletalMesh", 0, 1, null, null, null, [])
+        {
+            Mount = (new LookWeapon("Blade", mesh, socket, "MN_Test", socket + "_Ani") { BattleSocket = socket }, "Cast")
+        };
+        var clip = new SkillActionNotify("Anim", 0, 1, null, "Cast", null, []);
+        var pair = new SkillActionStage("pair", 1, 1, [clip, Hand("WP_2"), Hand("WP_1")]);
+        var cut = pair with { Notifies = [clip, Hand("WP_1"), Hand("WP_2") with { Duration = .5f }] };
+        var equipped = SkillPreviewService.WithActionWeapons(look, "MN_Test", [pair, pair]);
+        Program.Check(equipped.Weapons is [{ BattleSocket: "WP_1" }, { BattleSocket: "WP_2" }] &&
+            SkillPreviewService.WithActionWeapons(look, "MN_Test", [pair, cut]) == look &&
+            SkillPreviewService.WithActionWeapons(look, "MN_Other", [pair]) == look &&
+            SkillPreviewService.WithActionWeapons(equipped, "MN_Test", [pair]) == equipped,
+            "A pair of action props was missing, doubled or left visible outside its timeline.");
+    }
+
+    private static void CheckDecalParent()
+    {
+        var decal = new MaterialInstanceDescription("mark", "MaterialInstanceConstant", [], "mark",
+            new Dictionary<string, float> { ["tile"] = 3 }, new Dictionary<string, float[]>(),
+            new Dictionary<string, string> { ["decal"] = "stamp" }, new Dictionary<string, bool>(), false, false, "", .33f);
+        var source = decal with { ParentChain = ["line"], RootMaterial = "line", BlendMode = "BLEND_Translucent",
+            Scalars = new Dictionary<string, float> { ["Tile"] = 1, ["amount"] = .25f },
+            Textures = new Dictionary<string, string> { ["Decal"] = "base", ["noise"] = "clouds" } };
+        var resolved = ParticleShaderCache.CompleteChain(decal, source);
+        if (resolved.RootMaterial != "line" || resolved.BlendMode != "BLEND_Translucent" ||
+            resolved.Scalars["TILE"] != 3 || resolved.Scalars["amount"] != .25f ||
+            resolved.Textures["Decal"] != "stamp" || resolved.Textures["noise"] != "clouds" ||
+            ParticleShaderCache.CompleteChain(source, source with { ParentChain = ["spot", "line"] }) != source ||
+            ParticleShaderCache.CompleteChain(decal, source with { Name = "other" }) != decal)
+            throw new InvalidOperationException("Particle material inheritance lost a binding or crossed a different parent.");
+    }
+
     private static void CheckParticleLimits()
     {
         DxbcStageParameter[] layout = [new("BLENDWEIGHT", 0, 0, 0, 0, 0)];
@@ -53,10 +112,36 @@ internal static class ParticlePreviewChecks
 
     private static void CheckGroundProjection()
     {
+        var field = new ArenaHeightField();
+        Vector3[] ledge = [new(1,0,-5), new(15,0,-5), new(15,0,5), new(1,0,5)];
+        ushort[] faces = [0,1,2,2,3,0];
+        field.Add(ledge, faces, Matrix4x4.CreateTranslation(0,-4,0), false, default);
+        Program.Check(field.PlatformHeight() == null, "An unrelated lower storey counted as the arena.");
+        var distant = new ArenaHeightField();
+        distant.Add(ledge, faces, Matrix4x4.CreateTranslation(9,.02f,0), false, default);
+        Program.Check(distant.PlatformHeight() == null && distant.PlatformHeight(8) is > .01f and < .03f,
+            "A giant's platform was not sampled in front of the off-edge spawn.");
+        field.Add(ledge, faces, Matrix4x4.CreateTranslation(0,-.18f,0), false, default);
+        Program.Check(field.PlatformHeight() is > -.19f and < -.17f, "Platform beside the boss was missed.");
         float[] matrix = [.01f, 0, 0, 0, 0, .01f, 0, 0, 0, 0, .01f, 0, 3, 0, -2, 1];
         var data = new float[NativeParticleGroup.Stride * 2];
         var sprite = new NativeParticleGroup("ground", "fparticlevertexfactory", matrix, -1, data, [],
             2, [1, 0, 0], [0, 0, 1], 0, [], [1, 1], false);
+        var strip = sprite with { Alignment = 4, Factory = "fparticleoffsetcentervertexfactory", Pivot = [0, .5f] };
+        DxbcStageParameter[] weights = [new("BLENDWEIGHT", 0, 0, 3, 3, 3)];
+        var corners = new Vector4[12];
+        var camera = Matrix4x4.CreateRotationY(.71f) * Matrix4x4.CreateRotationX(-.32f);
+        data[16] = 20; // Across U, not V. The second instance is travelling in the opposite direction.
+        data[NativeParticleGroup.Stride + 16] = -20;
+        strip.WriteSprites(camera, weights, Vector3.Zero, corners);
+        Program.Check(Math.Abs(corners[0].X - MathF.PI / 2) < .0001f && Math.Abs(corners[6].X + MathF.PI / 2) < .0001f &&
+            strip.VertexConstants(camera)[16] == new Vector4(.5f, 1, 0, 0), "Locked velocity strips lost their direction or end pivot.");
+        data[16] = 0;
+        data[17] = 8; // Perpendicular to the plane. Preserve the authored spin.
+        data[3] = .43f;
+        strip.WriteSprites(camera, weights, Vector3.Zero, corners);
+        Program.Check(corners[0].X == -.43f, "A stationary planar strip must retain its rotation.");
+        Array.Clear(data);
         var decal = sprite with { Factory = "flocaldecalvertexfactory", Lift = .5f };
         Program.Check(sprite.GroundPlane() == 0 && decal.GroundPlane() == .005f, "Ground plane lost decal lift.");
         Program.Check((sprite with { Alignment = 0 }).GroundPlane() == null &&
@@ -88,6 +173,11 @@ internal static class ParticlePreviewChecks
             foreach (ushort index in new ushort[] { 0,2,1, 0,3,2 }) data.Write(index);
             foreach (var (x, y, z) in new[] { (0, .12f, 0), (3, .12f, 0), (-3, .12f, 0), (0, .12f, 3), (0, 1.2f, 3) })
                 foreach (float value in new float[] { 1,0,0,0, 0,1,0,0, 0,0,1,0, x,y,z,1 }) data.Write(value);
+            // Four extra placements in one batch. Reflect X for the right
+            // column, turn the upper row away from the camera by flipping Y.
+            foreach (var z in new[] { -2, 2 })
+                foreach (var x in new[] { -2, 2 })
+                    foreach (float value in new float[] { -x/2,0,0,0, 0,z/2,0,0, 0,0,1,0, x,0,z,1 }) data.Write(value);
         }
         Directory.CreateDirectory(Path.Combine(folder, "t"));
         // RGB565 grey matches the stone's 0.3 sRGB tint. A non-block-aligned top mip
@@ -127,6 +217,29 @@ internal static class ParticlePreviewChecks
         var ring = Draw(new NativeOverlay(NativeOverlay.Ground, [0,0,1,0, 4,2,MathF.PI,0, 1,0,0,1, .6f,0,0,0]));
         Program.Check(Change(ring,20,50) > 30 && Change(ring,80,50) > 30 && Change(ring,50,50) < 5 &&
             Change(ring,50,80) < 5, "Arena ring must leave its centre and raised obstacles clear.");
+
+        byte[] Faces(bool cull)
+        {
+            var panels = map with
+            {
+                Materials = [map.Materials[0] with { CullBackFaces = cull, Emissive = 0, EmissiveColour = [5,0,0] }],
+                Batches = [new ZoneSceneBatch(0, [0], new(76 + 5 * 64, 4))]
+            };
+            using var pass = new NativeParticleRenderer(null, folder, true, source, new(panels, folder, new BossPlacement(1, 1, default)));
+            var pixels = new byte[100 * 100 * 4];
+            var scene = new NativeSceneFrame(0, [0,0,0], [], [], [], [], [], new(0,0,0, [0,1,0], [1,1,1], null, null));
+            Program.Check(pass.Draw(frame with { Scene = scene }, assets, CancellationToken.None, pixels).Composed,
+                "Arena panel test did not compose.");
+            return pixels;
+        }
+        var both = Faces(false);
+        var single = Faces(true);
+        foreach (var x in new[] { 30, 70 })
+        {
+            int front = (70 * 100 + x) * 4, back = (30 * 100 + x) * 4;
+            Program.Check(both[back] > single[back] + 40 && both[front] > 80 && Math.Abs(both[front] - single[front]) < 5,
+                $"Incorrect arena panel visibility at X={x}, front {both[front]}/{single[front]}, back {both[back]}/{single[back]}.");
+        }
     }
 
     private static void CheckGameProbe(string root)
@@ -239,6 +352,123 @@ internal static class ParticlePreviewChecks
         }
     }
 
+    private static void CheckArenaParticles()
+    {
+        static ParticleTableModel Constant(float value) => new([value, value, value], 1, 1, 1, 0, null);
+        var sprite = new ParticleEmitterModel(1, "mist", true, "mist", null,
+        [
+            new("particlemodulerequired", "required", new Dictionary<string, object>
+                { ["emitterloops"] = 0, ["screenalignment"] = "psa_velocity" }),
+            new("particlemodulespawn", "spawn", new Dictionary<string, object> { ["rate"] = Constant(12) }),
+            new("particlemodulelifetime", "life", new Dictionary<string, object> { ["lifetime"] = Constant(1) }),
+            new("particlemoduleorientationaxislock", "lock", new Dictionary<string, object> { ["lockaxisflags"] = "epal_z" })
+        ]);
+        var leaf = sprite with
+        {
+            Index = 2, Material = "leaf", Mesh = "leaf",
+            Modules = [.. sprite.Modules.Take(3), new("particlemoduletypedatamesh", "mesh", new Dictionary<string, object>())]
+        };
+        var mesh = new NativeParticleMesh(new float[60], [0, 1, 2]);
+        mesh.Validate();
+        var anchor = Matrix4x4.CreateTranslation(1, 2, -3);
+        var mist = new ArenaEmitter(CascadeProgram.Compile(sprite)!, sprite, "arena/mist", anchor, 42, 1, .5f, 20);
+        var foliage = new ArenaEmitter(CascadeProgram.Compile(leaf)!, leaf, "arena/leaf", anchor, 43, -1, 1, 0, mesh);
+        var shader = new ParticleShader("id", "", "", new Dictionary<string, float[]>(),
+            new Dictionary<string, string>(), [], 0);
+        var set = new ParticleShaderSet("test", true, "BLEND_Translucent", true,
+            new Dictionary<string, string> { ["fparticlevertexfactory"] = "id", ["flocalvertexfactory"] = "id" },
+            new Dictionary<string, ParticleShader> { ["id"] = shader }, []);
+        var texture = new ParticleEditorTexture(null, "translucent") { Shader = set };
+        var backdrop = new NativeArenaParticles(new([mist, foliage],
+            new Dictionary<string, ParticleEditorTexture> { [mist.Material] = texture, [foliage.Material] = texture }));
+        float[] identity = [1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1];
+        var beam = sprite with { Modules =
+        [
+            new("particlemodulerequired", "required", new Dictionary<string, object>
+            {
+                ["screenalignment"] = "psa_velocity", ["buselocalspace"] = true,
+                ["boffsetcenter"] = true, ["offsetcentery"] = 1f
+            }),
+            sprite.Modules[1], sprite.Modules[2],
+            new("particlemoduleorientationaxislock", "lock", new Dictionary<string, object> { ["lockaxisflags"] = "epal_x" }),
+            new("particlemodulevelocity", "motion", new Dictionary<string, object>
+                { ["startvelocity"] = new ParticleTableModel([0,10,10,0,0,10,0,0], 3, 3, 0, 0, null) })
+        ] };
+        var end = mist with { Program = CascadeProgram.Compile(beam)!, Model = beam };
+        Program.Check(NativeArenaParticles.MakeGroup(end, set) is { Alignment: 4, U: [1,0,0], V: [0,1,0] },
+            "An upright velocity strip must include the local travel direction in its plane.");
+        var pivot = set with { Factories = new Dictionary<string, string>
+        {
+            ["fparticledynamicparametervertexfactory"] = "id",
+            ["fparticleoffsetcenterdynamicparametervertexfactory"] = "id"
+        }};
+        Program.Check(NativeArenaParticles.MakeGroup(end, pivot)?.Factory == "fparticleoffsetcenterdynamicparametervertexfactory",
+            "A dynamic input with defaults must still preserve the emitter pivot.");
+        var surface = new ParticleShader("id", "", "ark_o2.xy = a; ark_o3.rgb = b;", shader.ConstantBuffers,
+            shader.Samplers, [], 0);
+        var solid = set with
+        {
+            BlendMode = "BLEND_Masked", Shaders = new Dictionary<string, ParticleShader> { ["id"] = surface }
+        };
+        var readsScene = solid with { Shaders = new Dictionary<string, ParticleShader>
+        {
+            ["id"] = surface with { Samplers = new Dictionary<string, string> { ["ark_gt0"] = "scene:depth" } }
+        }};
+        Program.Check(NativeArenaParticles.MakeGroup(foliage, solid) != null &&
+            NativeArenaParticles.MakeGroup(foliage, solid with { BlendMode = "BLEND_Opaque" }) != null &&
+            NativeArenaParticles.MakeGroup(mist, solid) == null && NativeArenaParticles.MakeGroup(foliage, readsScene) == null &&
+            NativeArenaParticles.MakeGroup(foliage, set with { BlendMode = "BLEND_Masked" }) == null,
+            "The scenery pass only accepts lit, depth-writing meshes that can run before the scene resolve.");
+        var attack = NativeArenaParticles.MakeGroup(mist, set)! with { Material = "attack" };
+        var frame = new NativeParticleFrame(identity, identity, 1, 2, [attack], [new([], [])], 0, 64, 64, null, null);
+        var tex = new Dictionary<string, string> { ["ark_gt0"] = "noise" };
+        var glow = shader with { Function = "ark_o0 = colour;", Samplers = tex };
+        var offset = shader with
+        {
+            Function = "ark_o0 = texture(ark_gt0,uv);", Samplers = tex, ZeroOffset = false,
+            ConstantBuffers = new Dictionary<string, float[]> { ["ark_cb0"] = [4, 1, 1, 1] },
+            TimeRates = [2, 0, 0, 0]
+        };
+        NativeArenaParticles Haze(ParticleShader colour, ParticleShader distortion)
+        {
+            var pair = set with
+            {
+                BlendMode = "BLEND_Additive",
+                DistortionFactories = new Dictionary<string, string> { ["fparticlevertexfactory"] = "warp" },
+                Shaders = new Dictionary<string, ParticleShader> { ["id"] = colour, ["warp"] = distortion }
+            };
+            return new(new([mist], new Dictionary<string, ParticleEditorTexture>
+                { [mist.Material] = texture with { Shader = pair } }));
+        }
+        var haze = Haze(glow, offset);
+        const string warp = "distort:fparticlevertexfactory";
+        Program.Check(haze.Shaders is [(_, warp)] && haze.AddTo(frame, default).Groups is
+            [{ Material: "attack" }, { Factory: warp, Constants: [9, 1, 1, 1] }],
+            "Heat haze drew the unmasked additive rectangle or used the colour pass constants.");
+        var refracted = Haze(glow with { Function = offset.Function }, offset).AddTo(frame, default);
+        Program.Check(refracted.Groups is [_, { Factory: "fparticlevertexfactory", Constants.Length: 0 },
+            { Factory: warp, Constants.Length: 4 }] &&
+            ReferenceEquals(refracted.Groups[1].Instances, refracted.Groups[2].Instances) &&
+            Haze(glow, offset with { ZeroOffset = true }).AddTo(frame, default).Groups is
+                [_, { Factory: "fparticlevertexfactory" }],
+            "Tinted refraction needs two programs sharing a simulation. Inert offsets should leave the colour pass alone.");
+        var first = backdrop.AddTo(frame, default);
+        Program.Check(first.Groups is [{ MeshIndex: 1 }, { Material: "attack" }, { Alignment: 4, MeshIndex: -1 }] &&
+            first.Meshes.Length == 2 && first.Meshes[1] == mesh && first.Meshes[0] == frame.Meshes[0] &&
+            first.Groups[0].Count > 0 && first.Groups[2].Count > 0 && backdrop.Draws == 2 &&
+            NativeArenaParticles.MakeGroup(mist, set with { BlendMode = "BLEND_Opaque" }) == null,
+            "Ambient meshes and translucent sprites must preserve the attack's slots and sort priority.");
+        var particles = first.Groups[2].Instances.AsSpan(0, first.Groups[2].Count * NativeParticleGroup.Stride).ToArray();
+        _ = backdrop.AddTo(frame with { Time = 0 }, default);
+        var repeated = backdrop.AddTo(frame, default);
+        Program.Check(particles.AsSpan().SequenceEqual(repeated.Groups[2].Instances.AsSpan(0,
+            repeated.Groups[2].Count * NativeParticleGroup.Stride)), "Arena particles changed after a backward seek.");
+        var far = identity.ToArray();
+        far[14] = -50;
+        Program.Check(backdrop.AddTo(frame with { View = far }, default).Groups.Length == 2,
+            "The mist should stop drawing beyond the actor's cull distance.");
+    }
+
     private static void CheckMeshSections()
     {
         static ParticleTableModel Constant(float v) => new([v, v, v], 1, 1, 1, 0, null);
@@ -321,6 +551,23 @@ internal static class ParticlePreviewChecks
         var transform = Matrix4x4.CreateTranslation(0, 2, 3);
         var vertices = group.MeshVertices(mesh, transform, layout, 0, out var first);
         var reused = group.MeshVertices(mesh, transform, layout, 1, out var second, prepareVertices: false);
+        foreach (var emitter in new[] { group, group with { Factory = "flocalvertexfactory" } })
+        {
+            var scratch = new Vector4[emitter.InstanceStream ? NativeParticleGroup.InstanceVectors : NativeParticleGroup.ConstantVectors];
+            Array.Fill(scratch, new Vector4(float.NaN));
+            for (int instance = 0; instance < 2; ++instance)
+            {
+                var original = emitter.MeshVertices(mesh, transform, layout, instance, out var expected, instance == 0);
+                var cached = emitter.MeshVertices(mesh, transform, layout, instance, out var actual, instance == 0, scratch);
+                Program.Check(ReferenceEquals(actual, scratch) && expected.SequenceEqual(actual) && original.SequenceEqual(cached),
+                    "Reusing particle buffers must preserve all constants and vertices across instances.");
+            }
+        }
+        var rotated = group with { MeshTurn = Quaternion.CreateFromAxisAngle(Vector3.UnitZ, MathF.PI / 2) };
+        var shared = rotated.MeshVertices(mesh, transform, layout, 1, out var turned);
+        Program.Check(shared[0] == vertices[0] && Vector4.Distance(turned[2], new Vector4(0, 3, 0, 0)) < .00001f &&
+            Vector4.Distance(turned[3], new Vector4(2, 0, 0, 0)) < .00001f && turned[1] == second[1],
+            "Emitter rotation must act before nonuniform scale without moving the particle or changing shared vertices.");
         Program.Check(group.InstanceStream && vertices.Length == 3 * layout.Length && vertices[0] == new Vector4(1, 0, 0, 1)
             && reused.Length == 0 && first[1] == new Vector4(0, 2, 3, 0) && second[1] == new Vector4(2, 2, 3, 0)
             && second[0].Y == .75f && second[2].X == -2 && second[3].Y == 3 && second[4].Z == 1
@@ -374,6 +621,12 @@ internal static class ParticlePreviewChecks
 
     internal static async Task VerifyAsync(string root, string[] args)
     {
+        Program.Check(SkillPreviewService.DefaultClass("pc_ft_m_00_sk") == "BATTLEMASTER_MALE" &&
+                      SkillPreviewService.DefaultClass("pc_gn_00_sk") == "HUNTER" &&
+                      SkillPreviewService.DefaultClass("PC_GN_F_AV_120_LOWER_SK") == "HUNTER_FEMALE" &&
+                      SkillPreviewService.DefaultClass("pc_dl_av_151_upper_sk") == "BLADE" &&
+                      SkillPreviewService.DefaultClass("mn_tslc_03_sk") == null,
+            "Skills must start on the model's class family even for shared body profiles.");
         var left = new SkillActionNotify("PlaySkeletalMesh", 0, 1, "L", null, null, []) { Group = "FX-WP" };
         var right = left with { Name = "R" };
         var stage = new SkillActionStage("swing", 1, 1, [left, right]);
@@ -415,16 +668,31 @@ internal static class ParticlePreviewChecks
         if (NativeCascade.LightTint(new(4, 2.5f, 1), 2) != new Vector3(1, .625f, .25f) ||
             NativeCascade.LightTint(new(.5f, .25f, 0), .5f) != new Vector3(.25f, .125f, 0))
             throw new InvalidOperationException("Particle light tint lost its hue or fade.");
+        var lookups = ParticleAssetFinder.Requests([new("Mist", "FX_R"), new("mist", "fx_s"), new("mist", "FX_S"),
+            new("mist", null), new("ring", "fx_s"), new("ring", null)]).ToArray();
+        Program.Check(lookups.Select(v => v.Key).SequenceEqual(["mist@fx_r", "mist@fx_s", "ring"]) &&
+            lookups[2].Package == "fx_s", "Same-named particle assets crossed package boundaries.");
+        CheckBossParticleFallbacks();
+        CheckDecalParent();
         CheckMeshSections();
         CheckAtlasMesh();
         CheckInstancedMesh();
         CheckRibbonSheets();
         CheckParticleActor();
         CheckParticleLimits();
+        CheckArenaParticles();
         CheckGroundProjection();
         Program.Check(NativeParticleRenderer.ParticleBudget(0) == 64L << 20 &&
             NativeParticleRenderer.ParticleBudget(4UL << 30) == 128L << 20 &&
             NativeParticleRenderer.ParticleBudget(ulong.MaxValue) == 192L << 20, "Invalid texture allowance.");
+        var packed = DdsBlockCompressedWriter.Build(256, 256, NativeTextureFormats.Dxt1.DdsFormat,
+            [new byte[32768], new byte[8192], new byte[2048]]);
+        var chain = DdsBlockTexture.Parse("mist.dds", packed);
+        Program.Check(NativeParticleRenderer.ParticleMip(chain, 512, 65536, false) == 0 &&
+            NativeParticleRenderer.ParticleMip(chain, 512, 32768, true) == 1 &&
+            NativeParticleRenderer.ParticleMip(chain, 512, 4096, true) == 2 &&
+            NativeParticleRenderer.ParticleMip(chain, 512, 32768, false) == -1 &&
+            NativeParticleRenderer.ParticleMip(chain, 512, 0, true) == -1, "Incorrect particle mip budget or reduction.");
         Program.Check(NativeParticleRenderer.ParticleScale(2048, 2048, 4194304) == 1 &&
             NativeParticleRenderer.ParticleScale(2048, 2048, 3410208) == 2 &&
             NativeParticleRenderer.ParticleScale(2048, 2048, 0) == 0, "Unexpected texture reduction.");
@@ -670,7 +938,23 @@ internal static class ParticlePreviewChecks
             await page.ExecuteScriptAsync("setFilter('difficultyFilter',''); setFilter('evidenceFilter','')");
             await page.ExecuteScriptAsync("""
                 document.querySelector('#attackList .row').click();
+                // Capture only in this test page; never touch the user's clipboard.
+                Object.defineProperty(navigator, 'clipboard', { value: { writeText: async text => window.copied = text } });
+                window.stepKey = (target, key) => target.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles:true, cancelable:true }));
+                stepKey(document.body, 'ArrowRight');
+                stepKey(document.querySelector('#attackSearch'), 'ArrowRight');
+                document.getElementById('copyAttack').click();
+                """);
+            await Expect("window.copied?.includes('skill 1') && copied.includes('Time: 0.017 s') && copied.includes('2D map')");
+            await page.ExecuteScriptAsync("""
+                stepKey(document.querySelector('#timeSlider'), 'ArrowLeft');
                 document.getElementById('view3dButton').click();
+                stepKey(document.querySelector('#view3d iframe').contentDocument.body, 'ArrowRight');
+                document.getElementById('copyAttack').click();
+                """);
+            await Expect("copied.includes('3D') && copied.includes('Time: 0.017 s')");
+            await page.ExecuteScriptAsync("""
+                stepKey(document.querySelector('#playButton'), 'ArrowLeft');
                 document.getElementById('playButton').click();
                 window.framesWaiting = 0;
                 requestAnimationFrame(function count() { if (++framesWaiting < 8) requestAnimationFrame(count); });
@@ -862,6 +1146,30 @@ internal static class ParticlePreviewChecks
                 list = new[] { new { name, frames = 3, rate = 2, file = Convert.ToBase64String(buffer.ToArray()) } } };
         }
 
+        if (!embedded)
+        {
+            var motion = JsonSerializer.SerializeToElement(Clip("Pose", "spine", 1));
+            page.PostWebMessageAsJson(JsonSerializer.Serialize(new
+            {
+                type = "animations", baseUrl = motion.GetProperty("baseUrl"),
+                bones = motion.GetProperty("bones"), animations = motion.GetProperty("list"),
+            }));
+            await expect("arkiveAnimation.animation.list.length === 1");
+            await page.ExecuteScriptAsync("""
+                window.stepClip = key => document.body.dispatchEvent(new KeyboardEvent('keydown', {key,bubbles:true,cancelable:true}));
+                document.getElementById('animationPlay').click();
+                arkiveAnimation.playAnimation(arkiveAnimation.animation.list[0].file);
+                """);
+            await expect("!!arkiveAnimation.animation.clip");
+            await page.ExecuteScriptAsync("stepClip('ArrowRight')");
+            await expect("arkiveAnimation.animation.scrub === 1 && Math.abs(testJoint.position.x - 1) < .01");
+            await page.ExecuteScriptAsync("stepClip('ArrowRight'); stepClip('ArrowRight')");
+            await expect("document.getElementById('motionFrameLabel').textContent === '3 / 3' && Math.abs(testJoint.position.x) < .01");
+            await page.ExecuteScriptAsync("stepClip('ArrowLeft')");
+            await expect("arkiveAnimation.animation.scrub === 1 && Math.abs(testJoint.position.x - 1) < .01");
+            await page.ExecuteScriptAsync("arkiveAnimation.playAnimation(''); document.getElementById('animationPlay').click()");
+        }
+
         var skill = new
         {
             type = "skill", name = "Two sets", systems = new { },
@@ -929,6 +1237,23 @@ internal static class ParticlePreviewChecks
             })()
             """);
         await expect("window.flewForward && window.reusedGround");
+        if (!embedded)
+        {
+            await page.ExecuteScriptAsync("document.querySelector('[data-render-info]').click()");
+            await expect("document.querySelector('.viewer-details pre')?.textContent.includes('No native renderer data')");
+            await page.ExecuteScriptAsync("document.querySelector('.viewer-details').close()");
+            await page.ExecuteScriptAsync("""
+                arkiveSkills.external.on = false;
+                document.getElementById('animationPlay').click();
+                stepClip('ArrowRight');
+                """);
+            await expect("arkiveSkills.player.paused && arkiveSkills.player.time === 1 && Math.abs(testJoint.position.x) < .01");
+            await page.ExecuteScriptAsync("stepClip('ArrowLeft')");
+            await expect("arkiveSkills.player.time === .5 && Math.abs(testJoint.position.x - 1) < .01");
+            await page.ExecuteScriptAsync("document.getElementById('animationPlay').click()");
+            await expect("!arkiveSkills.player.paused");
+            Console.WriteLine("PASS: paused skill steps, pose rewind and render diagnostics");
+        }
         Console.WriteLine($"PASS: {(embedded ? "Boss Attacks" : "Asset Viewer")} binds body tracks across sets, seeks and rejects root-only clips");
     }
 
@@ -961,6 +1286,9 @@ internal static class ParticlePreviewChecks
         Program.Check(composed.Composed && Enumerable.Range(0, pixels.Length).All(i =>
             i % 4 == 3 ? pixels[i] == 255 : Math.Abs(pixels[i] - 128) <= 1), "Occluded particles changed scene colour.");
         var clear = pixels.ToArray();
+        var bright = frame with { Colour = Enumerable.Repeat((byte)250, depth.Length).ToArray() };
+        Program.Check(renderer.Draw(bright, assets, CancellationToken.None, pixels).Composed &&
+            Math.Abs(pixels[0] - 250) <= 1 && pixels[3] == 255, "Display-referred highlights changed behind hidden particles.");
         var smaller = frame with { Width = 31, Height = 31, Depth = new byte[31 * 31 * 4],
             Colour = Enumerable.Repeat((byte)64, 31 * 31 * 4).ToArray() };
         Program.Check(renderer.Draw(smaller, assets, CancellationToken.None, pixels).Composed &&
